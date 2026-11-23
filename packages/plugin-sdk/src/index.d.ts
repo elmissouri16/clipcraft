@@ -26,10 +26,11 @@ export type PackMotionComboId='pulse'|'heartbeat'|'wobble'|'sway'|'vibrate'|'bou
 export interface MotionPresetContribution {id:string;name:string;transform?:ClipPictureTransform;opacity?:number;animation?:{in?:{type:PackMotionInId;duration?:number};out?:{type:PackMotionOutId;duration?:number};combo?:{type:PackMotionComboId}};curves?:Partial<Record<'scale'|'x'|'y'|'rot'|'opacity',{at:number;value:number;ease?:PackMotionEase}[]>>;}
 export interface CreativeContributions {trackTypes?:CustomTrackTypeDefinition[];clipTypes?:CustomClipTypeDefinition[];motionPresets?:MotionPresetContribution[];luts?:LutContribution[];colorPresets?:ColorPresetContribution[];textStyles?:TextStyleContribution[];sounds?:SoundContribution[];fonts?:FontContribution[];effects?:EffectDefinition[];transitions?:TransitionDefinition[];exportPresets?:ExportPreset[]}
 export type PluginManifest={permissions?:[];id:string;name:string;publisher:string;version:string;apiVersion:1;minClipcraftVersion?:string;description?:string;/** Local static PNG, at most 256 KiB and 1024×1024. */icon?:string}&(
- {main:'dist/extension.cjs';activationEvents?:string[];contributes:CreativeContributions&{commands?:CommandDefinition[];views?:{id:string;name:string}[];shortcuts?:{id:string;name:string;command:string;keys:string[];scope?:'editor'|'app'}[]}}|
+ {main:'dist/extension.cjs';activationEvents?:string[];contributes?:CreativeContributions&{commands?:CommandDefinition[];views?:{id:string;name:string}[];shortcuts?:{id:string;name:string;command:string;keys:string[];scope?:'editor'|'app'}[]}}|
  {main?:never;activationEvents?:never;contributes:CreativeContributions}
 );
-export declare function definePlugin<T extends PluginManifest>(manifest:T):T;
+/** Validates the manifest. Pass appVersion to also check compatibility with a particular host. */
+export declare function definePlugin<T extends PluginManifest>(manifest:T,options?:{appVersion?:string}):T;
 export {defineExtension,defineServiceContract,defineHookContract} from './extension.js';
 export type * from './extension.js';
 export interface Marker {time:number;label:string;}

@@ -21,15 +21,62 @@ const runNpm=(args,options)=>{const command=require('../../../scripts/npm-comman
   await fs.writeFile(entry,original);await sdk.buildPlugin(source);await fs.appendFile(path.join(built.directory,'dist/extension.cjs'),'\n// external modification');await assert.rejects(sdk.buildPlugin(source),{code:'OUTPUT_EXISTS'});await fs.rm(built.directory,{recursive:true});await sdk.buildPlugin(source);record('SDK refuses to replace externally modified build output');
   await fs.writeFile(path.join(source,'.clipcraft-build.lock'),'locked');await assert.rejects(sdk.buildPlugin(source),{code:'BUILD_BUSY'});await fs.rm(path.join(source,'.clipcraft-build.lock'));record('concurrent builders cannot share output ownership');
   assert.equal((await cliCall(['validate',built.directory,'--app-version','1.0.0'],1)).error.code,'VALIDATION_FAILED');assert.equal((await cliCall(['build',source,'--shell','bad'],1)).error.code,'INVALID_ARGUMENT');assert.equal((await cliCall(['create',path.join(evidence,'retired'),'--id','studio.retired','--name','Retired','--publisher','Studio','--template','panel'],1)).error.code,'MIGRATION_REQUIRED');record('CLI rejects incompatible hosts, unknown flags and retired executable templates with structured errors');
+  for(const template of ['extension','effect']){
+   const project=path.join(consumer,'lower-target-'+template),file=path.join(project,'plugin.json');
+   await sdk.createPlugin(project,{id:'studio.lower-'+template,name:'Lower target',publisher:'Studio',template});
+   const manifest=JSON.parse(await fs.readFile(file));
+   await fs.writeFile(file,JSON.stringify({...manifest,minClipcraftVersion:'2.1.0'}));
+   const newer=await cliCall(['build',project,'--app-version','2.1.0']);
+   assert.equal((await cliCall(['validate',newer.directory,'--app-version','2.0.0'],1)).error.code,'VALIDATION_FAILED');
+   await fs.writeFile(file,JSON.stringify(manifest));
+   const older=await cliCall(['build',project,'--app-version','2.0.0']);
+   assert.equal((await sdk.validatePlugin(older.directory)).key,older.key);
+   assert.notEqual(newer.key,older.key);
+  }
+  record('unchanged SDK builds can be replaced when retargeting an older host');
+  const cleanupProject=path.join(evidence,'cleanup-warning'),cleanupManifest=path.join(cleanupProject,'plugin.json');
+  await sdk.createPlugin(cleanupProject,{id:'studio.cleanup-test',name:'Cleanup test',publisher:'Studio',template:'effect'});
+  const cleanupValue={...JSON.parse(await fs.readFile(cleanupManifest)),minClipcraftVersion:''};
+  await fs.writeFile(cleanupManifest,JSON.stringify(cleanupValue));
+  const firstBuild=await sdk.buildPlugin(cleanupProject);
+  assert.equal((await sdk.buildPlugin(cleanupProject)).key,firstBuild.key);
+  await fs.writeFile(cleanupManifest,JSON.stringify({...cleanupValue,version:'0.1.1'}));
+  const remove=fs.rm;
+  let published;
+  try{
+   fs.rm=async(file,...args)=>{if(path.basename(file).startsWith('.clipcraft-backup-'))throw Error('Fixture backup cleanup failed');return remove(file,...args);};
+   published=await sdk.buildPlugin(cleanupProject);
+  }finally{fs.rm=remove;}
+  assert.match(published.warning,/Fixture backup cleanup failed/);
+  assert.equal((await sdk.validatePlugin(published.directory)).manifest.version,'0.1.1');
+  assert.equal((await sdk.buildPlugin(cleanupProject)).key,published.key);
+  record('blank minimum versions rebuild and post-publication cleanup reports a warning');
+  const dependency=path.join(source,'node_modules','fixture-node-only');
+  await fs.mkdir(dependency,{recursive:true});
+  await fs.writeFile(path.join(dependency,'package.json'),JSON.stringify({name:'fixture-node-only',exports:{node:{types:'./index.d.ts',default:'./index.cjs'}}}));
+  await fs.writeFile(path.join(dependency,'index.d.ts'),'export const label: string;');
+  await fs.writeFile(path.join(dependency,'index.cjs'),'exports.label="node condition";');
+  await fs.writeFile(entry,`import {label} from 'fixture-node-only';\n${original.replace("'Hello from your extension.'",'label')}`);
+  assert.equal((await cliCall(['check',source])).typecheck,'passed');
+  assert.equal((await cliCall(['build',source])).typecheck,'passed');
+  record('SDK check and build resolve Node-conditional dependencies');
   for(const template of sdk.TEMPLATES){if(template==='extension')continue;const project=path.join(evidence,template);await sdk.createPlugin(project,{id:'studio.'+template,name:'SDK '+template,publisher:'Studio',template});const value=await sdk.buildPlugin(project);assert.equal((await sdk.validatePlugin(value.directory)).key,value.key);record(template+' template builds without an executable recipe');}
   const manifests=[];for(const entry of await fs.readdir(path.join(repo,'examples/plugins'),{withFileTypes:true})){if(!entry.isDirectory())continue;const folder=path.join(repo,'examples/plugins',entry.name),value=await sdk.validatePlugin(folder);assert.equal((await native.validateFiles(await native.readFolder(folder),'2.0.0')).key,value.key);manifests.push(JSON.parse(await fs.readFile(path.join(folder,'plugin.json'))));}record('all shipped creative examples share SDK/native validation and fingerprints');
-  await fs.writeFile(path.join(consumer,'types.ts'),`import {definePlugin,defineExtension,type PluginManifest,type FontContribution,type SoundContribution} from '@clipcraft/plugin-sdk';
+  await fs.writeFile(path.join(consumer,'types.ts'),`import {definePlugin,defineExtension,defineServiceContract,type PluginManifest,type FontContribution,type SoundContribution} from '@clipcraft/plugin-sdk';
 import type {ExtensionContext,NativeUiLocation} from '@clipcraft/plugin-sdk/extension';
 import type {Template,Validation} from '@clipcraft/plugin-sdk/authoring';
 const examples=${JSON.stringify(manifests)} satisfies PluginManifest[];
 const font:FontContribution={id:'display',name:'Display',license:'OFL',faces:[{file:'assets/font.woff2',weight:400,style:'normal'}]};
 const sound:SoundContribution={id:'tone',name:'Tone',kind:'sfx',file:'assets/tone.wav',license:'CC0'};
 const location:NativeUiLocation='export';const template:Template='extension';
+const bare=definePlugin({id:'studio.bare',name:'Bare',publisher:'Studio',version:'1.0.0',apiVersion:1,main:'dist/extension.cjs'}, {appVersion:'2.1.0'});
+const contract=defineServiceContract({version:1,methods:{read:{stream:true,input:{type:'null'},output:{type:'string'}}}});
+async function checkTypes(c:ExtensionContext){
+ await c.services.registerTyped('typed',contract,{async read(){return (async function*(){yield 'ok';})();}});
+ await c.media.import({bytes:new Uint8Array([0]),name:'still.png'});
+ // @ts-expect-error Byte-backed media needs a name with the file suffix.
+ await c.media.import({bytes:new Uint8Array([0])});
+}
 defineExtension({async activate(c:ExtensionContext){await c.commands.register('hello',async()=>({message:'Hello'}));await c.services.register('ordinary',{async run(){return {ok:true};}});await c.editor.apply({documentId:'d',revision:1,operations:[]});}});
 // @ts-expect-error Retired templates are not public authoring options.
 const panel:Template='panel';
@@ -44,7 +91,26 @@ import {connectPanel} from '@clipcraft/plugin-sdk';
 `);
   const compilerPackage=require.resolve('typescript/package.json',{paths:[installed]}),tsc=path.resolve(path.dirname(compilerPackage),require(compilerPackage).bin.tsc);await runFile(process.execPath,[tsc,'--ignoreConfig','--noEmit','--strict','--target','ES2022','--module','NodeNext','--moduleResolution','NodeNext',path.join(consumer,'types.ts')]);record('clean NodeNext consumer accepts general/creative APIs and rejects retired public types');
   const watched=path.join(evidence,'effect'),events=[];let stderr='',buffer='';const child=spawn(process.execPath,[cli,'watch',watched,'--json'],{stdio:['ignore','pipe','pipe']});child.stdout.on('data',chunk=>{buffer+=chunk;const lines=buffer.split('\n');buffer=lines.pop();for(const line of lines)try{events.push(JSON.parse(line));}catch{}});child.stderr.on('data',chunk=>stderr+=chunk);
-  try{const until=async fn=>{for(let end=Date.now()+15000;Date.now()<end;){if(fn())return;await new Promise(r=>setTimeout(r,30));}throw Error('Watch timeout '+stderr);};await until(()=>events.some(e=>e.event==='watching'));const file=path.join(watched,'plugin.json'),m=JSON.parse(await fs.readFile(file));m.contributes.effects[0].name='Renamed effect';await fs.writeFile(file,JSON.stringify(m));await until(()=>events.filter(e=>e.event==='built').length===2);assert.ok(events.some(e=>e.code==='VERSION_REUSED'));await fs.writeFile(file,'{invalid');await until(()=>events.some(e=>e.ok===false));m.version='0.1.1';await fs.writeFile(file,JSON.stringify(m));await until(()=>events.some(e=>e.manifest?.version==='0.1.1'));record('watch warns for reused immutable versions and recovers from malformed input');}finally{child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}
+  try{
+   const until=async fn=>{for(let end=Date.now()+15000;Date.now()<end;){if(fn())return;await new Promise(r=>setTimeout(r,30));}throw Error('Watch timeout '+stderr);};
+   await until(()=>events.some(e=>e.event==='watching'));
+   const file=path.join(watched,'plugin.json'),m=JSON.parse(await fs.readFile(file));
+   m.contributes.effects[0].name='Renamed effect';await fs.writeFile(file,JSON.stringify(m));
+   await until(()=>events.filter(e=>e.event==='built').length===2);
+   assert.ok(events.some(e=>e.code==='VERSION_REUSED'));
+   await fs.writeFile(file,'{invalid');await until(()=>events.some(e=>e.ok===false));
+   m.version='0.1.1';await fs.writeFile(file,JSON.stringify(m));await until(()=>events.some(e=>e.manifest?.version==='0.1.1'));
+   record('watch warns for reused immutable versions and recovers from malformed input');
+   const lock=path.join(watched,'.clipcraft-build.lock'),output=path.join(watched,'dist/plugin.json');
+   await fs.writeFile(lock,'another build owns the workspace',{flag:'wx'});
+   m.version='0.1.2';await fs.writeFile(file,JSON.stringify(m));
+   await until(()=>events.some(e=>e.error?.code==='BUILD_BUSY'));
+   assert.equal(JSON.parse(await fs.readFile(output)).version,'0.1.1');
+   await fs.rm(lock);
+   await until(()=>events.some(e=>e.event==='built'&&e.manifest?.version==='0.1.2'));
+   assert.equal(JSON.parse(await fs.readFile(output)).version,'0.1.2');
+   record('watch rebuilds a queued edit after another build releases the lock');
+  }finally{child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}
   await fs.writeFile(path.join(evidence,'result.json'),JSON.stringify({ok:true,checks:records.length,passed:records},null,2));console.log('SDK authoring evidence: '+evidence);
  }catch(error){await fs.writeFile(path.join(evidence,'result.json'),JSON.stringify({ok:false,error:error.stack,passed:records},null,2));throw error;}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -4,6 +4,10 @@ const {SDK_VERSION,HOST_API_VERSION,PluginError,definePlugin,defineExtension}=sd
 assert.equal(SDK_VERSION,'0.8.0');assert.equal(HOST_API_VERSION,1);
 const manifest={id:'studio.test',name:'Test',publisher:'Studio',version:'1.0.0',apiVersion:1,main:'dist/extension.cjs',contributes:{commands:[{id:'run',name:'Run'}]}};
 const copy=definePlugin(manifest);assert.deepEqual(copy,manifest);copy.contributes.commands[0].name='Changed';assert.equal(manifest.contributes.commands[0].name,'Run');
+const future={...manifest,minClipcraftVersion:'2.1.0'};
+assert.deepEqual(definePlugin(future),future);
+assert.deepEqual(definePlugin(future,{appVersion:'2.1.0'}),future);
+assert.throws(()=>definePlugin(future,{appVersion:'2.0.0'}),/requires ClipCraft 2.1.0/);
 assert.throws(()=>definePlugin({...manifest,apiVersion:99}),error=>error instanceof PluginError&&error.code==='MANIFEST_INVALID');
 assert.throws(()=>definePlugin({...manifest,permissions:['project.read']}),error=>error.code==='MANIFEST_INVALID');
 for(const kind of ['aiProviders','localTools','panels','exportDestinations','actions'])assert.throws(()=>definePlugin({...manifest,contributes:{[kind]:[]}}),error=>error.code==='MANIFEST_INVALID');

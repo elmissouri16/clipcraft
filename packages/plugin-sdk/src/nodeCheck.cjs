@@ -6,7 +6,7 @@ async function checkNodeExtension(root,typesDirectory){
  const nodeTypes=path.dirname(path.dirname(require.resolve('@types/node/package.json')));
  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'clipcraft-node-check-'));
  try{
-  const config={compilerOptions:{strict:true,noEmit:true,target:'ES2022',module:'Preserve',moduleResolution:'Bundler',lib:['ES2022'],types:['node'],typeRoots:[path.join(root,'node_modules/@types'),nodeTypes],rootDir:root,paths:{'@clipcraft/plugin-sdk/extension':[path.join(typesDirectory,'extension.d.ts')],'@clipcraft/plugin-sdk':[path.join(typesDirectory,'index.d.ts')]}},files:[path.join(root,'src/extension.ts')]};
+  const config={compilerOptions:{strict:true,noEmit:true,target:'ES2022',module:'Preserve',moduleResolution:'Bundler',customConditions:['node'],lib:['ES2022'],types:['node'],typeRoots:[path.join(root,'node_modules/@types'),nodeTypes],rootDir:root,paths:{'@clipcraft/plugin-sdk/extension':[path.join(typesDirectory,'extension.d.ts')],'@clipcraft/plugin-sdk':[path.join(typesDirectory,'index.d.ts')]}},files:[path.join(root,'src/extension.ts')]};
   const file=path.join(directory,'tsconfig.json');await fs.writeFile(file,JSON.stringify(config));
   return await new Promise((resolve,reject)=>{
    const child=spawn(process.execPath,[compiler,'--project',file,'--pretty','false'],{cwd:root,stdio:['ignore','pipe','pipe']});let text='',timedOut=false;

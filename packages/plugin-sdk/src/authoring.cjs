@@ -38,10 +38,27 @@ async function validatePlugin(source,{appVersion=APP_VERSION}={}){
  }catch(error){if(error instanceof ToolError)throw error;fail('VALIDATION_FAILED',error.message);}
 }
 async function checkPlugin(directory,{appVersion=APP_VERSION}={}){
+ const {root,manifest,typecheck,assets,files}=await checkSource(directory,appVersion);
+ await collectDeclaredAssets(root,assets,files,'VALIDATION_FAILED');
+ const {validateContentBytes}=await import('../../../shared/pluginContent.mjs');
+ for(const [name,kind] of assets){
+  try{validateContentBytes(kind,files.get(name),name);}
+  catch(error){fail('VALIDATION_FAILED',name+': '+error.message);}
+ }
+ return {manifest,typecheck};
+}
+async function checkSource(directory,appVersion){
  const root=await workspace(directory),manifest=await manifestAt(root,appVersion);
- try{assertExtensionPaths(['plugin.json',...(await import('../../../shared/pluginContent.mjs')).contentAssets(manifest).keys()]);}catch(error){fail('VALIDATION_FAILED',error.message);}
- if(manifest.main){await regular(path.join(root,'src/extension.ts'));const result=await require('./nodeCheck.cjs').checkNodeExtension(root,__dirname);if(result.code!==0)fail('TYPECHECK_FAILED','TypeScript check failed for extension.ts.',result.text);return {manifest,typecheck:'passed'};}
- return {manifest,typecheck:'not-needed'};
+ const {contentAssets}=await import('../../../shared/pluginContent.mjs'),assets=contentAssets(manifest);
+ try{assertExtensionPaths(['plugin.json',...assets.keys()]);}catch(error){fail('VALIDATION_FAILED',error.message);}
+ let typecheck='not-needed';
+ if(manifest.main){
+  await regular(path.join(root,'src/extension.ts'));
+  const result=await require('./nodeCheck.cjs').checkNodeExtension(root,__dirname);
+  if(result.code!==0)fail('TYPECHECK_FAILED','TypeScript check failed for extension.ts.',result.text);
+  typecheck='passed';
+ }
+ return {root,manifest,typecheck,assets,files:new Map([['plugin.json',Buffer.from(JSON.stringify(manifest,null,2)+'\n')]])};
 }
 async function collectNodeAssets(root,files){
  const base=path.join(root,'src','assets');let stat;try{stat=await fs.lstat(base);}catch(error){if(error.code==='ENOENT')return;throw error;}if(!stat.isDirectory()||stat.isSymbolicLink())fail('INVALID_FILE','Node assets must be a regular directory.');
@@ -56,18 +73,27 @@ async function collectNodeAssets(root,files){
   bytes+=captured.length;files.set(name,captured);
  }}
 }
-async function collect(directory,appVersion){
- const root=await workspace(directory),{manifest,typecheck}=await checkPlugin(root,{appVersion});
- const files=new Map([['plugin.json',Buffer.from(JSON.stringify(manifest,null,2)+'\n')]]);
- if(manifest.main){const result=await require('esbuild').build({absWorkingDir:await fs.realpath(root),entryPoints:['src/extension.ts'],bundle:true,write:false,platform:'node',format:'cjs',target:'node20',sourcemap:'inline',sourcesContent:true,logLevel:'silent'});files.set(manifest.main,result.outputFiles[0].contents);await collectNodeAssets(root,files);}
- const {contentAssets,CONTENT_LIMITS}=await import('../../../shared/pluginContent.mjs');let bytes=[...files.values()].reduce((n,value)=>n+value.length,0);
- for(const [name,kind] of contentAssets(manifest)){
+async function collectDeclaredAssets(root,assets,files,readErrorCode){
+ const {CONTENT_LIMITS}=await import('../../../shared/pluginContent.mjs');let bytes=[...files.values()].reduce((n,value)=>n+value.length,0);
+ for(const [name,kind] of assets){
   if(files.has(name))continue; // Node assets already have one coherent captured snapshot.
-  const directory=path.join(root,'src','assets');if(!(await fs.lstat(directory)).isDirectory())fail('INVALID_FILE','assets must be a regular directory.');const file=path.join(root,'src',name);await regular(file);
-  if(bytes>CONTENT_LIMITS.total)fail('BUILD_FAILED','Content assets exceed package limits');
-  let captured;try{captured=await readRegularFile(file,Math.min(CONTENT_LIMITS[kind],CONTENT_LIMITS.total-bytes),'Content asset');}catch(error){fail('BUILD_FAILED',error.message);}
-  bytes+=captured.length;files.set(name,captured);
+  try{
+   if(!(await fs.lstat(path.join(root,'src','assets'))).isDirectory())fail('INVALID_FILE','assets must be a regular directory');
+   const file=path.join(root,'src',name);
+   await regular(file);
+   const captured=await readRegularFile(file,Math.min(CONTENT_LIMITS[kind],CONTENT_LIMITS.total-bytes),'Content asset');
+   bytes+=captured.length;files.set(name,captured);
+  }catch(error){
+   if(error instanceof ToolError)throw error;
+   if(error.code==='ENOENT')fail('VALIDATION_FAILED',name+': missing declared asset');
+   fail(readErrorCode,name+': '+error.message);
+  }
  }
+}
+async function collect(directory,appVersion){
+ const {root,manifest,typecheck,assets,files}=await checkSource(directory,appVersion);
+ if(manifest.main){const result=await require('esbuild').build({absWorkingDir:await fs.realpath(root),entryPoints:['src/extension.ts'],bundle:true,write:false,platform:'node',format:'cjs',target:'node20',sourcemap:'inline',sourcesContent:true,logLevel:'silent'});files.set(manifest.main,result.outputFiles[0].contents);await collectNodeAssets(root,files);}
+ await collectDeclaredAssets(root,assets,files,'BUILD_FAILED');
  try{const bundle=await validateIntake(files,appVersion);return {root,bundle,typecheck};}catch(error){if(error instanceof ToolError)throw error;fail('VALIDATION_FAILED',error.message);}
 }
 async function publishPlugin(directory,{appVersion=APP_VERSION}={}){
@@ -75,12 +101,22 @@ async function publishPlugin(directory,{appVersion=APP_VERSION}={}){
  let exists=false;
  try{await fs.lstat(output);exists=true;}catch(error){if(error.code!=='ENOENT')throw error;}
  if(exists){
-  let owned=false;try{const metadata=await readJson(marker);owned=metadata.version===1&&(await validateFiles(await readFolder(output),appVersion)).key===metadata.key;}catch{}
+  let owned=false;
+  try{
+   const metadata=await readJson(marker);
+   if(metadata.version===1){
+    const files=await readFolder(output);
+    // Validate the previous output against its own minimum. The requested
+    // host version applies only to the new build.
+    const previous=JSON.parse(files.get('plugin.json'));
+    owned=(await validateFiles(files,previous.minClipcraftVersion||APP_VERSION)).key===metadata.key;
+   }
+  }catch{}
   if(!owned)fail('OUTPUT_EXISTS','dist is not an unchanged SDK build. Move it aside before building.');
  }
  const stage=await fs.mkdtemp(path.join(root,'.clipcraft-stage-')),backup=path.join(root,'.clipcraft-backup-'+crypto.randomUUID());
  const temp=marker+'.'+crypto.randomUUID()+'.tmp';
- let moved=false,published=false;
+ let moved=false,published=false,warning;
  try{
   for(const [file,bytes] of bundle.files){await fs.mkdir(path.dirname(path.join(stage,file)),{recursive:true});await fs.writeFile(path.join(stage,file),bytes,{flag:'wx'});}
   await fs.writeFile(temp,JSON.stringify({version:1,key:bundle.key})+'\n',{flag:'wx'});
@@ -93,12 +129,15 @@ async function publishPlugin(directory,{appVersion=APP_VERSION}={}){
    if(moved)await fs.rename(backup,output);
    throw error;
   }
-  if(moved)await fs.rm(backup,{recursive:true,force:true});
+  if(moved){
+   try{await fs.rm(backup,{recursive:true,force:true});}
+   catch(error){warning=`Build published, but the previous output at ${backup} could not be removed: ${error.message}`;}
+  }
  }finally{
   await fs.rm(temp,{force:true});
   await fs.rm(stage,{recursive:true,force:true});
  }
- return {directory:output,key:bundle.key,manifest:bundle.manifest,files:[...bundle.files.keys()],typecheck};
+ return {directory:output,key:bundle.key,manifest:bundle.manifest,files:[...bundle.files.keys()],typecheck,...(warning?{warning}:{})};
 }
 async function buildPlugin(directory,options={}){
  const root=await workspace(directory),lock=path.join(root,'.clipcraft-build.lock');let handle;

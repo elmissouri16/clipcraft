@@ -5,5 +5,5 @@ export class PluginError extends Error{
  constructor(code,message,options){super(message,options);this.name='PluginError';this.code=code;}
 }
 const fail=(code,message)=>{throw new PluginError(code,message);};
-export function definePlugin(manifest){try{validateManifest(manifest);return structuredClone(manifest);}catch(error){throw new PluginError('MANIFEST_INVALID',error.message,{cause:error});}}
+export function definePlugin(manifest,{appVersion}={}){try{validateManifest(manifest,appVersion??(manifest?.minClipcraftVersion||undefined));return structuredClone(manifest);}catch(error){throw new PluginError('MANIFEST_INVALID',error.message,{cause:error});}}
 export {defineExtension,defineServiceContract,defineHookContract} from './extension.mjs';

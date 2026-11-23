@@ -16,7 +16,7 @@ function parse(args){
 function output(value,json){console.log(json?JSON.stringify({ok:true,...value}):value.message||JSON.stringify(value,null,2));}
 function diagnostic(error,json){const value={code:error.code||'TOOL_FAILED',message:error.message||String(error),...(error.details?{details:error.details}:{})};(json?console.log:console.error)(json?JSON.stringify({ok:false,error:value}):`${value.code}: ${value.message}${value.details?'\n'+(typeof value.details==='string'?value.details:JSON.stringify(value.details,null,2)):''}`);}
 async function watch(root,options){
- root=path.resolve(root);const watchers=new Map();let timer,busy=false,pending=false,closed=false,previous;
+ root=path.resolve(root);const watchers=new Map();let timer,retry,waitingForBuild=false,busy=false,pending=false,closed=false,previous;
  const refresh=()=>{
   const wanted=new Set([root]);const scan=dir=>{if(!fs.existsSync(dir)||!fs.lstatSync(dir).isDirectory()||fs.lstatSync(dir).isSymbolicLink())return;wanted.add(dir);for(const item of fs.readdirSync(dir,{withFileTypes:true}))if(item.isDirectory())scan(path.join(dir,item.name));};scan(path.join(root,'src'));
   for(const [dir,watcher] of watchers)if(!wanted.has(dir)){watcher.close();watchers.delete(dir);}
@@ -26,16 +26,29 @@ async function watch(root,options){
   }
  };
  const rebuild=async()=>{
-  if(closed)return;if(busy){pending=true;return;}busy=true;
+  if(closed)return;if(busy){pending=true;return;}busy=true;clearTimeout(retry);
   try{
    const result=await tools.buildPlugin(root,{appVersion:options['app-version']});
+   waitingForBuild=false;
+   if(closed)return;
    if(previous&&previous.key!==result.key&&previous.version===result.manifest.version)output({event:'warning',code:'VERSION_REUSED',message:'Local bytes changed. Increment plugin.json version before reinstalling.'},options.json);
    previous={key:result.key,version:result.manifest.version};output({event:'built',...result},options.json);
-  }catch(error){diagnostic(error,options.json);}finally{busy=false;if(pending){pending=false;rebuild();}}
+  }catch(error){
+   if(closed)return;
+   if(error.code==='BUILD_BUSY'){
+    if(!waitingForBuild)diagnostic(error,options.json);
+    waitingForBuild=true;
+    retry=setTimeout(rebuild,250);
+   }else{
+    waitingForBuild=false;
+    diagnostic(error,options.json);
+   }
+  }finally{busy=false;if(pending){pending=false;rebuild();}}
  };
- refresh();await rebuild();output({event:'watching',directory:root,message:'Watching src/ and plugin.json; editor windows remain untouched.'},options.json);
- const close=()=>{closed=true;clearTimeout(timer);for(const watcher of watchers.values())watcher.close();};
+ const close=()=>{closed=true;clearTimeout(timer);clearTimeout(retry);for(const watcher of watchers.values())watcher.close();};
+ refresh();
  process.once('SIGINT',close);process.once('SIGTERM',close);
+ await rebuild();if(!closed)output({event:'watching',directory:root,message:'Watching src/ and plugin.json; editor windows remain untouched.'},options.json);
 }
 async function main(args=process.argv.slice(2)){
  const {positional,options}=parse(args);

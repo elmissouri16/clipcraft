@@ -11,6 +11,9 @@ Use the CLI from a built checkout as `node packages/plugin-sdk/dist/cli.cjs`, or
 | `pack` | Built folder and an unused archive path | An installable `.tgz`. |
 | `inspect` | Built folder or archive | Identity, fingerprint, contributions and migration status. |
 
+If another build is running when you save a change, `watch` retries after that
+build releases the workspace lock.
+
 The [first extension](../../packages/plugin-sdk/README.md) and [creative pack](creative-packs.md) tutorials show both workflows from start to finish.
 
 ## Directory layout
@@ -37,8 +40,10 @@ clipcraft-plugin pack <dist-folder> <new-archive.tgz>
 `--template`, `--app-version`, `--json`, `--help` and `--version` are available.
 Strict Node type checks use the SDK's compiler configuration without rewriting
 the author's configuration. A failed build preserves the prior validated output.
-Build ownership protects externally modified output. Packing uses captured
-validated bytes, enforces the app's 64 MiB compressed-archive limit and publishes
+Build ownership protects externally modified output. If the SDK publishes a build
+and cannot remove its previous-output backup, it reports success with a warning
+identifying the backup. Packing uses captured validated bytes, enforces the app's
+64 MiB compressed-archive limit and publishes
 only the complete archive. Existing output is never overwritten, including when
 another writer creates the destination while compression is running. Failed
 compression removes private staging without publishing a partial destination.
