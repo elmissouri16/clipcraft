@@ -1,4 +1,5 @@
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
+const {renameSync}=require('node:fs');
 const {serviceContract,serviceMethod,serviceValue,matchServiceContract}=require('../../shared/extensionServices.cjs');
 const {copyPayload}=require('./extensionData.cjs');
 const {customHookName,hookOptions}=require('../../shared/extensionHookContracts.cjs');
@@ -8,16 +9,16 @@ class ExtensionRuntime{
  async trustData({installedOnly=false}={}){let data={};try{data=JSON.parse(await fs.readFile(path.join(this.root,'trust.json'),'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}const s=this.manager.development?.session;if(!installedOnly&&s?.status==='ready'&&s.manifest.main&&s.trusted)data[s.key]=true;return data;}
  async trust(key){const bundle=await this.manager.commandBundle(key);if(bundle.development)await this.manager.development.trust(key);else{const data=await this.trustData({installedOnly:true});data[key]=true;await this.write('trust.json',data);}this.events.invalidate();}
  async write(name,data){await fs.mkdir(this.root,{recursive:true});const target=path.join(this.root,name),temp=target+'.'+crypto.randomUUID()+'.tmp';await fs.writeFile(temp,JSON.stringify(data),{mode:0o600});await fs.rename(temp,target);}
- start(key,{automatic=false,operation,agentScope}={}){
+ start(key,{automatic=false,operation,agentScope,streams}={}){
   if(this.shuttingDown)return Promise.reject(Error('Extension host is shutting down'));
   if(automatic&&this.suspended.has(key))return Promise.resolve(false);
-  const retiring=this.retiring?.get(key);if(retiring)return retiring.then(()=>this.start(key,{automatic,operation,agentScope}));
+  const retiring=this.retiring?.get(key);if(retiring)return retiring.then(()=>this.start(key,{automatic,operation,agentScope,streams}));
   // A job that is shutting down is not "ready": wait for it to finish, then start a new activation.
-  const live=this.active.get(key);if(live?.state==='stopping')return Promise.resolve(live.stopping||live.commitCleanup).catch(()=>{}).then(()=>this.active.get(key)===live?false:this.start(key,{automatic,operation,agentScope}));
+  const live=this.active.get(key);if(live?.state==='stopping')return Promise.resolve(live.stopping||live.commitCleanup).catch(()=>{}).then(()=>this.active.get(key)===live?false:this.start(key,{automatic,operation,agentScope,streams}));
   if(live)return live.ready;
-  const previous=this.starting.get(key);if(previous)return previous.revoked?previous.promise.catch(()=>{}).then(()=>this.start(key,{automatic,operation,agentScope})):previous.promise;
+  const previous=this.starting.get(key);if(previous)return previous.revoked?previous.promise.catch(()=>{}).then(()=>this.start(key,{automatic,operation,agentScope,streams})):previous.promise;
   if(!automatic)this.suspended.delete(key);
-  const attempt={revoked:false,operation,agentScope};this.starting.set(key,attempt);
+  const attempt={revoked:false,operation,agentScope,streams};this.starting.set(key,attempt);
   attempt.promise=this.startJob(key,attempt).catch(error=>{if(attempt.manifest&&!this.active.has(key)&&!this.diagnostics().some(row=>row.key===key&&row.generation===attempt.generation)){this.remember({key,manifest:attempt.manifest,generation:attempt.generation,logs:[]},attempt.revoked?'stopped':'failed',error);this.changed();}throw error;}).finally(()=>{if(this.starting.get(key)===attempt)this.starting.delete(key);});return attempt.promise;
  }
  async startJob(key,attempt){
@@ -35,7 +36,7 @@ class ExtensionRuntime{
   const child=this.utilityProcess.fork(path.join(__dirname,'extensionWorker.cjs'),[],{env,cwd:directory,stdio:'pipe',serviceName:'ClipCraft extension: '+bundle.manifest.id});
   const job={key,generation:attempt.generation,manifest:bundle.manifest,storage,child,state:'activating',since:Date.now(),subscriptions:new Set(),jobs:new Map(),logs:[]};this.active.set(key,job);if(attempt.operation)this.operations.join(attempt.operation,job);
   job.exited=new Promise(resolve=>child.once('exit',resolve));child.on('message',m=>this.message(job,m));child.on('exit',code=>this.cleanup(job,Error('Extension process exited: '+code)));for(const stream of [child.stdout,child.stderr])stream?.on('data',data=>this.log(job,String(data)));
-  job.ready=this.request(job,{type:'start',manifest:job.manifest,directory,storage,generation:job.generation,entry:path.join(directory,job.manifest.main),...(attempt.operation?{operation:attempt.operation}:{})},this.activationMs,null,attempt.operation?this.operations.signal(attempt.operation):attempt.agentScope?this.agentCommands.signal(attempt.agentScope):undefined,undefined,attempt.agentScope).then(()=>{check();if(this.active.get(key)!==job)throw Error('Extension activation is no longer active');job.state='running';this.events.ready(job);this.changed();return true;}).catch(e=>{child.kill();this.cleanup(job,e);throw e;});this.changed();return job.ready;
+  job.ready=this.request(job,{type:'start',manifest:job.manifest,directory,storage,generation:job.generation,entry:path.join(directory,job.manifest.main),...(attempt.operation?{operation:attempt.operation}:{})},this.activationMs,null,attempt.operation?this.operations.signal(attempt.operation):attempt.agentScope?this.agentCommands.signal(attempt.agentScope):undefined,undefined,attempt.agentScope,attempt.streams).then(()=>{check();if(this.active.get(key)!==job)throw Error('Extension activation is no longer active');job.state='running';this.events.ready(job);this.changed();return true;}).catch(e=>{child.kill();this.cleanup(job,e);throw e;});this.changed();return job.ready;
  }
  changed(){
   if(!this.events.closed){
@@ -56,7 +57,7 @@ class ExtensionRuntime{
  diagnostics(){return [...this.status(),...[...(this.history?.values()||[])].filter(row=>!this.active.has(row.key))];}
  remember(job,state,error){this.history??=new Map();this.history.delete(job.key);this.history.set(job.key,{key:job.key,id:job.manifest.id,generation:job.generation,state,time:Date.now(),error:state==='failed'?String(error?.message||error||'Extension failed').slice(0,1000):'',logs:job.logs.slice(-50),events:this.events.stats(job)});while(this.history.size>64)this.history.delete(this.history.keys().next().value);}
  log(job,message,level='info'){const record={level,message:String(message).slice(0,4000),time:Date.now()};job.logs.push(record);if(job.logs.length>100)job.logs.shift();this.manager.development?.record(job.key,level,record.message,'extension');this.changed();}
- request(job,data,ms=300000,owner=null,signal,parentRequest,agentScope){
+ request(job,data,ms=300000,owner=null,signal,parentRequest,agentScope,streams=this.requestStreams(owner,parentRequest,data.operation)){
   agentScope??=this.executionScope(owner,parentRequest);
   return new Promise((resolve,reject)=>{
    if(this.active.get(job.key)!==job){reject(Error('Extension activation is no longer active'));return;}
@@ -67,7 +68,7 @@ class ExtensionRuntime{
    const abort=()=>{const pending=this.pending.get(id);if(!pending)return;this.pending.delete(id);clearTimeout(pending.timer);this.cancelRequest(job,id,!!data.operation||!!agentScope||!!data.managedHook);pending.reject(aborted());};
    const expire=()=>{const pending=this.pending.get(id);this.pending.delete(id);const error=Error('Extension operation timed out');if(data.kind==='view-closed'){clearTimeout(pending?.timer);this.cancelRequest(job,id,false);pending?.reject(error);return;}pending?.reject(error);job.child.kill();this.cleanup(job,error);};
    const timer=setTimeout(expire,ms);
-   const pending={job,owner,parentRequest,signal,timer,agentScope,operation:data.operation,managedHook:data.managedHook,hookPoint:data.hookPoint,resume:()=>{pending.timer=setTimeout(expire,ms);},resolve:value=>{cleanup();resolve(value);},reject:error=>{cleanup();reject(error);}};
+   const pending={job,owner,parentRequest,signal,timer,agentScope,streams,operation:data.operation,managedHook:data.managedHook,hookPoint:data.hookPoint,resume:()=>{pending.timer=setTimeout(expire,ms);},resolve:value=>{cleanup();resolve(value);},reject:error=>{cleanup();reject(error);}};
    this.pending.set(id,pending);signal?.addEventListener('abort',abort,{once:true});
    try{job.child.postMessage({...data,id});if(signal?.aborted)abort();}catch(e){clearTimeout(timer);this.pending.delete(id);pending.reject(e);}
   });
@@ -82,6 +83,7 @@ class ExtensionRuntime{
   try{job.child.postMessage({type:'cancel-request',id});}catch{}
  }
  execution(job,id){const pending=this.pending.get(id);return pending?.job===job?{signal:pending.signal}:this.events.execution(job,id);}
+ requestStreams(job,id,operation){const pending=this.pending.get(id);return operation&&pending?.job===job&&pending.operation?.id===operation.id?pending.streams:undefined;}
  executionScope(job,id,seen=new Set()){const pending=this.pending.get(id);if(!pending||pending.job!==job||seen.has(id)||seen.size>=128)return undefined;seen.add(id);return pending.agentScope||this.executionScope(pending.owner,pending.parentRequest,seen);}
  executionActive(job,id){if(id===undefined)return true;const current=this.execution(job,id);return !!current&&!current.signal?.aborted;}
  requestSignal(job,id){return id===undefined?undefined:this.execution(job,id)?.signal;}
@@ -89,7 +91,7 @@ class ExtensionRuntime{
  pauseRequest(job,id,seen=new Set()){const pending=this.pending.get(id);if(!pending)return this.events.pauseDelivery(job,id);if(pending.job!==job||seen.has(id)||seen.size>=128)return ()=>{};seen.add(id);pending.waits=(pending.waits||0)+1;clearTimeout(pending.timer);const resumeParent=pending.owner&&pending.parentRequest?this.pauseRequest(pending.owner,pending.parentRequest,seen):()=>{};let resumed=false;return ()=>{if(resumed)return;resumed=true;resumeParent();if(this.pending.get(id)!==pending)return;pending.waits--;if(pending.waits===0)pending.resume();};}
  async callService(id,method,input,{signal,timeoutMs=300000,owner=null,operation,parentRequest,jobOperation,contract:expectedContract}={}){
   if(this.hostServices.entries.has(id)){matchServiceContract(this.hostServices.entries.get(id).contract,expectedContract);return this.hostServices.call(id,method,input,{signal,timeoutMs,owner,operation,parentRequest,jobOperation});}
-  if(!this.services.has(id))await this.activate('service:'+id,{operation,agentScope:this.executionScope(owner,parentRequest)});const service=this.services.get(id);if(!service)throw Error('Service unavailable: '+id);
+  if(!this.services.has(id))await this.activate('service:'+id,{operation,agentScope:this.executionScope(owner,parentRequest),streams:this.requestStreams(owner,parentRequest,operation)});const service=this.services.get(id);if(!service)throw Error('Service unavailable: '+id);
   matchServiceContract(service.contract,expectedContract);const contract=serviceMethod(service.contract,method,service.contract?copyPayload(input,{label:'Service input'}).value:input);
   if(operation)this.operations.join(operation,service.job);const result=await this.request(service.job,{type:'invoke',kind:'service',name:service.local,method,input,...(operation?{operation}:{})},timeoutMs,owner,signal||(operation?this.operations.signal(operation):this.requestSignal(owner,parentRequest)),parentRequest);
   if(contract)serviceValue(contract.output,copyPayload(result,{label:'Service result'}).value,'Service result');return result;
@@ -97,11 +99,25 @@ class ExtensionRuntime{
 
  async message(job,m){if(this.active.get(job.key)!==job)return;if(m.type==='event-ack'){this.events.ack(job,m.id);return;}if(m.type==='result'){const canceled=this.canceled.get(m.id);if(canceled?.job===job){clearTimeout(canceled.timer);this.canceled.delete(m.id);}const p=this.pending.get(m.id);if(p?.job===job){clearTimeout(p.timer);this.pending.delete(m.id);m.error?p.reject(Error(m.error)):p.resolve(m.value);}return;}if(m.type!=='call')return;
   const operation=m.operation?this.operations?.records.get(m.operation.id):null,beforeWrites=operation?.writes||0;
-  const resume=['exports.render','ui.showOpenDialog','ui.showSaveDialog','ui.showMessage','ui.showInput','files.publish','processes.wait','processes.read','processes.serverStart','services.call','commands.execute','hooks.run','editor.tools.run','projects.create','projects.open','projects.save','projects.close'].includes(m.method)?this.pauseRequest(job,m.parentRequest):()=>{};
-  try{const value=await this.call(job,m.method,m.args,m.operation,m.parentRequest,m.jobOperation);if(m.operation&&(['editor.apply','captions.write','media.insert','markers.apply','timeline.apply'].includes(m.method)||m.method==='configuration.update'&&m.args?.scope==='project'))this.operations.wrote(m.operation);if(this.active.get(job.key)===job)job.child.postMessage({type:'reply',id:m.id,value});}catch(e){if(m.operation&&(['editor.apply','captions.write','media.insert','markers.apply','timeline.apply'].includes(m.method)||m.method==='configuration.update'&&m.args?.scope==='project'||['services.call','services.next','commands.execute','hooks.run'].includes(m.method)&&operation?.writes>beforeWrites)){const record=this.operations?.grants.get(m.operation.grant);if(record)this.operations.abort(record.op,e).catch(()=>{});}if(this.active.get(job.key)===job)job.child.postMessage({type:'reply',id:m.id,error:e.message,...(e.name==='AbortError'?{errorName:'AbortError'}:{})});}finally{resume();}
+  const resume=['exports.render','ui.showOpenDialog','ui.showSaveDialog','ui.showMessage','ui.showInput','files.publish','processes.wait','processes.read','processes.serverStart','services.call','services.openStream','services.next','services.close','commands.execute','hooks.run','editor.tools.run','projects.create','projects.open','projects.save','projects.close'].includes(m.method)?this.pauseRequest(job,m.parentRequest):()=>{};
+  const write=m.operation&&(['editor.apply','captions.write','media.insert','markers.apply','timeline.apply'].includes(m.method)||m.method==='configuration.update'&&m.args?.scope==='project');
+  if(write)for(const stream of this.requestStreams(job,m.parentRequest,m.operation)||[])stream.wrote=true;
+  try{
+   const value=await this.call(job,m.method,m.args,m.operation,m.parentRequest,m.jobOperation);
+   if(write)this.operations.wrote(m.operation);
+   if(this.active.get(job.key)===job)job.child.postMessage({type:'reply',id:m.id,value});
+  }catch(error){
+   if(write||['services.call','commands.execute','hooks.run'].includes(m.method)&&operation?.writes>beforeWrites){
+    const record=this.operations?.grants.get(m.operation.grant);
+    if(record)this.operations.abort(record.op,error).catch(()=>{});
+   }
+   if(this.active.get(job.key)===job)job.child.postMessage({type:'reply',id:m.id,error:error.message,...(error.name==='AbortError'?{errorName:'AbortError'}:{})});
+  }finally{resume();}
  }
  async call(job,method,args,operation,parentRequest,jobOperation){
   this.jobsHost.authorize(job,jobOperation,method);const signal=this.callSignal(job,parentRequest,jobOperation);
+  const storageWrite=['configuration.update','secrets.store','secrets.delete'].includes(method);
+  if(storageWrite&&!this.executionActive(job,parentRequest))throw Error('Extension callback canceled or finished');
   if(!this.executionActive(job,parentRequest)&&!['log','jobs.finish','jobs.cancel','processes.kill','processes.cancelStart','processes.closeOutput','services.close','media.release','ui.dismissMessage','ui.cancelDialog','files.cancel','events.unsubscribe','exports.cancel','configuration.get','configuration.update','secrets.get','secrets.store','secrets.delete','ui.remove','commands.register.remove','services.register.remove','hooks.register.remove','hooks.define.remove','hooks.cancel'].includes(method))throw Error('Extension callback canceled or finished');
   if(operation){if(!this.operations)throw Error('Save/export operations are unavailable');this.operations.authorize(job,operation,method);}
   if(method==='ui.registerShortcut')return this.ui.register(job,'shortcut',args);
@@ -140,8 +156,8 @@ class ExtensionRuntime{
   if(method==='commands.execute')return this.execute(args.id,args.input,{owner:job,operation,parentRequest,signal});
   if(method==='services.openStream')return this.streams.open(job,args,operation,parentRequest,signal);
   if(method==='services.next')return this.streams.next(job,args?.id,parentRequest,signal);
-  if(method==='services.close')return this.streams.close(job,args?.id);
-  if(method==='services.describe'){if(!this.services.has(args.id)&&!this.hostServices.entries.has(args.id))await this.activate('service:'+args.id,{operation,agentScope:this.executionScope(job,parentRequest)});const entry=this.hostServices.list().find(entry=>entry.id===args.id)||[...this.services].map(([id,s])=>({...s.metadata,id,extensionId:s.job.manifest.id})).find(entry=>entry.id===args.id);if(!entry)throw Error('Service unavailable');return entry;}
+  if(method==='services.close')return this.streams.close(job,args?.id,{cancel:args?.cancel===true});
+  if(method==='services.describe'){if(!this.services.has(args.id)&&!this.hostServices.entries.has(args.id))await this.activate('service:'+args.id,{operation,agentScope:this.executionScope(job,parentRequest),streams:this.requestStreams(job,parentRequest,operation)});const entry=this.hostServices.list().find(entry=>entry.id===args.id)||[...this.services].map(([id,s])=>({...s.metadata,id,extensionId:s.job.manifest.id})).find(entry=>entry.id===args.id);if(!entry)throw Error('Service unavailable');return entry;}
   if(method==='services.list')return [...this.hostServices.list(),...[...this.services].map(([id,s])=>({...s.metadata,id,extensionId:s.job.manifest.id}))];
   if(method==='services.call')return this.callService(args.id,args.method,args.input,{owner:job,operation,parentRequest,jobOperation,signal,contract:args.contract});
   if(method==='events.subscribe')return this.events.subscribe(job,args?.name,{replay:args?.replay??false,listener:args?.listener});
@@ -159,20 +175,24 @@ class ExtensionRuntime{
    return this.invoke({extensionId:job.manifest.id,key:job.key,generation:job.generation,method,args,...(parentRequest!==undefined?{execution:parentRequest}:{}),...(jobOperation!==undefined?{jobOperation}:{}),...(operation?{operation}:{}),...(this.executionScope(job,parentRequest)?{agentScope:this.executionScope(job,parentRequest)}:{})});
   }
   if(method.startsWith('configuration.')&&args&&typeof args==='object'&&(args.scope!==undefined&&args.scope!=='global'||args.documentId!==undefined))throw Error('Invalid configuration scope');
-  if(method.startsWith('configuration.')||method.startsWith('secrets.')){if(!['configuration.get','configuration.update','secrets.get','secrets.store','secrets.delete'].includes(method))throw Error('Unsupported configuration or secret operation');return this.storage(job,method,args,operation);}
+  if(method.startsWith('configuration.')||method.startsWith('secrets.')){if(!['configuration.get','configuration.update','secrets.get','secrets.store','secrets.delete'].includes(method))throw Error('Unsupported configuration or secret operation');return this.storage(job,method,args,operation,{parentRequest:storageWrite?parentRequest:undefined});}
   if(method==='jobs.start')return this.jobsHost.start(job,args,parentRequest,signal);
   if(method==='jobs.progress')return this.jobsHost.progress(job,args);
   if(method==='jobs.finish')return this.jobsHost.finish(job,args?.operation);
   if(method==='jobs.cancel')return this.jobsHost.cancel(job,args?.operation);
   if(!this.invoke)throw Error('Host API is not connected: '+method);return this.invoke({extensionId:job.manifest.id,key:job.key,generation:job.generation,method,args,...(parentRequest!==undefined?{execution:parentRequest}:{}),...(jobOperation!==undefined?{jobOperation}:{}),...(operation?{operation}:{}),...(this.executionScope(job,parentRequest)?{agentScope:this.executionScope(job,parentRequest)}:{})});
  }
- storage(job,method,args,operation,origin='extension'){const run=this.queue.then(async()=>{
-   if(this.active.get(job.key)!==job)throw Error('Extension activation is no longer active');
+ storage(job,method,args,operation,{origin='extension',parentRequest}={}){const run=this.queue.then(async()=>{
+   const verify=()=>{
+    if(this.active.get(job.key)!==job)throw Error('Extension activation is no longer active');
+    if(!this.executionActive(job,parentRequest))throw Error('Extension callback canceled or finished');
+   };
+   verify();
    const secret=method.startsWith('secrets.'),directory=job.storage||path.join(this.root,job.manifest.id),file=path.join(directory,secret?'secrets.json':'settings.json');
    // Stored settings and secrets belong to one publisher's package ID. A package with the same ID
    // from another publisher starts with empty storage; it never reads the previous owner's values.
    const ownerFile=path.join(directory,'owner.json');let owner;try{owner=JSON.parse(await fs.readFile(ownerFile,'utf8')).publisher;}catch(e){if(e.code!=='ENOENT'&&!(e instanceof SyntaxError))throw e;}
-   if(owner!==job.manifest.publisher){if(owner!==undefined)for(const name of ['settings.json','secrets.json'])await fs.rm(path.join(directory,name),{force:true});await fs.mkdir(directory,{recursive:true});await fs.writeFile(ownerFile,JSON.stringify({publisher:job.manifest.publisher}),{mode:0o600});}
+   if(owner!==job.manifest.publisher){verify();if(owner!==undefined)for(const name of ['settings.json','secrets.json'])await fs.rm(path.join(directory,name),{force:true});await fs.mkdir(directory,{recursive:true});await fs.writeFile(ownerFile,JSON.stringify({publisher:job.manifest.publisher}),{mode:0o600});}
    let data={};try{data=JSON.parse(await fs.readFile(file,'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}
    if(method==='configuration.update'&&args?.value!==undefined)args={...args,value:(await import('../../shared/extensionConfiguration.mjs')).configurationValue(args.value)};
    const key=typeof args==='string'?args:args?.key;if(typeof key!=='string'||!namespace.test(key))throw Error('Invalid configuration key');
@@ -182,16 +202,24 @@ class ExtensionRuntime{
    if(secret&&!this.safeStorage.isEncryptionAvailable())throw Error('Encrypted secret storage unavailable');
    if(secret&&method.endsWith('.store')&&Object.hasOwn(data,key)&&this.safeStorage.decryptString(Buffer.from(data[key],'base64'))===String(args.value))return true;
    if(deleted)delete data[key];else data[key]=secret?this.safeStorage.encryptString(String(args.value)).toString('base64'):args.value;
-   if(this.active.get(job.key)!==job)throw Error('Extension activation is no longer active');
-   await fs.mkdir(path.dirname(file),{recursive:true});const temp=file+'.'+crypto.randomUUID()+'.tmp';await fs.writeFile(temp,JSON.stringify(data),{mode:0o600});await fs.rename(temp,file);await this.emit('configuration.changed',{extensionId:job.manifest.id,key,scope:secret?'secrets':'settings',deleted},{source:origin==='user'?{kind:'user'}:{kind:'extension',extensionId:job.manifest.id,...(operation?{operationId:operation.id}:{})},reason:'configuration'});return true;
+   verify();
+   await fs.mkdir(path.dirname(file),{recursive:true});const temp=file+'.'+crypto.randomUUID()+'.tmp';
+   try{
+    await fs.writeFile(temp,JSON.stringify(data),{mode:0o600});
+    // Commit the staged value in the same turn as the callback check.
+    verify();renameSync(temp,file);
+   }catch(error){
+    await fs.rm(temp,{force:true}).catch(()=>{});throw error;
+   }
+   await this.emit('configuration.changed',{extensionId:job.manifest.id,key,scope:secret?'secrets':'settings',deleted},{source:origin==='user'?{kind:'user'}:{kind:'extension',extensionId:job.manifest.id,...(operation?{operationId:operation.id}:{})},reason:'configuration'});return true;
   });this.queue=run.catch(()=>{});return run;
  }
- async execute(id,input,{owner=null,operation,parentRequest,key,signal,agentScope=this.executionScope(owner,parentRequest)}={}){if(key)await this.start(key,{automatic:true,operation,agentScope});else if(!this.commands.has(id))await this.activate('command:'+id,{operation,agentScope});const c=this.commands.get(id);if(!c||key&&c.job.key!==key)throw Error('Command unavailable: '+id);if(operation)this.operations.join(operation,c.job);return this.request(c.job,{type:'invoke',kind:'command',name:c.local,input,...(operation?{operation}:{})},300000,owner,signal||(operation?this.operations.signal(operation):this.requestSignal(owner,parentRequest)),parentRequest,agentScope);}
- async activate(event,{operation,agentScope,continueOnError=false}={}){
+ async execute(id,input,{owner=null,operation,parentRequest,key,signal,agentScope=this.executionScope(owner,parentRequest)}={}){const streams=this.requestStreams(owner,parentRequest,operation);if(key)await this.start(key,{automatic:true,operation,agentScope,streams});else if(!this.commands.has(id))await this.activate('command:'+id,{operation,agentScope,streams});const c=this.commands.get(id);if(!c||key&&c.job.key!==key)throw Error('Command unavailable: '+id);if(operation)this.operations.join(operation,c.job);return this.request(c.job,{type:'invoke',kind:'command',name:c.local,input,...(operation?{operation}:{})},300000,owner,signal||(operation?this.operations.signal(operation):this.requestSignal(owner,parentRequest)),parentRequest,agentScope);}
+ async activate(event,{operation,agentScope,streams,continueOnError=false}={}){
   if(this.shuttingDown)return [];const errors=[];
   for(const row of await (this.manager.extensionRows?.()||this.manager.list()))if(row.enabled&&row.manifest?.main&&((row.manifest.activationEvents||[]).includes(event)||event.startsWith('command:')&&row.manifest.contributes.commands.some(command=>event==='command:'+row.manifest.id+'.'+command.id)||event.startsWith('view:')&&(row.manifest.contributes.views||[]).some(view=>event==='view:'+row.manifest.id+'.'+view.id))&&(await this.trustData())[row.key]){
    // One failing extension must not keep the others that match this event from starting.
-   try{await this.start(row.key,{automatic:true,operation,agentScope});}catch(error){errors.push(error);}
+   try{await this.start(row.key,{automatic:true,operation,agentScope,streams});}catch(error){errors.push(error);}
   }if(errors.length&&!continueOnError)throw errors[0];return errors;
  }
  async emit(name,value,options){try{return this.events.publish(name,value,options);}catch(error){this.events.failure(error);return {name,dropped:true};}}

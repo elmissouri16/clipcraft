@@ -820,7 +820,7 @@ ipcMain.handle('export:caps', async () => {
   return exportCapsCache;
 });
 
-ipcMain.handle('export:run', async (event, projectIn, target, textFrames) => {
+ipcMain.handle('export:run', async (event, projectIn, target, textFrames, range) => {
   let exportJob, ownsFrames = false;
   try {
     const author=target?.authorToken?pluginManager.authoring.verify(target.authorToken,event.sender):null;
@@ -848,7 +848,7 @@ ipcMain.handle('export:run', async (event, projectIn, target, textFrames) => {
       : project;
     // Low-End mode: the export yields CPU to the rest of the PC (nice +10). Other modes
     // run at normal priority. Priority never changes the encoder settings or output.
-    exportJob = runExport(withText, target.file, (p,detail) => {if(!win.isDestroyed())win.webContents.send('export:progress',p,detail);}, { nice: settings.getPerfMode() === 'low-end' ? 10 : 0, noOverwrite: !!owned?.noOverwrite, beforePublish:()=>{if(author)pluginManager.authoring.verify(target.authorToken,event.sender);if(extensionOwned)pluginManager.extensionExports.assert(extensionOwned.record);
+    exportJob = runExport(withText, target.file, (p,detail) => {if(!win.isDestroyed())win.webContents.send('export:progress',p,detail);}, { range, nice: settings.getPerfMode() === 'low-end' ? 10 : 0, noOverwrite: !!owned?.noOverwrite, beforePublish:()=>{if(author)pluginManager.authoring.verify(target.authorToken,event.sender);if(extensionOwned)pluginManager.extensionExports.assert(extensionOwned.record);
       if(owned&&!extensionOwned&&!owned.noOverwrite&&fs.existsSync(target.file)&&!agentMayReplace(event.sender.id,target.file))throw Error('The export destination already exists and this assistant did not create it. Choose a new file name.');} });
     const stopAuthor=()=>exportJob.cancel();
     author?.controller.signal.addEventListener('abort',stopAuthor,{once:true});

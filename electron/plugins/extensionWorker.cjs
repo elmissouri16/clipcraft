@@ -2,6 +2,7 @@ const {serviceContract}=require('../../shared/extensionServices.cjs');
 const {hookContract}=require('../../shared/extensionHookContracts.cjs');
 // Trusted Node extension host. Never loaded by an application renderer.
 const {EventEmitter}=require('node:events');
+const {randomUUID}=require('node:crypto');
 const {AsyncLocalStorage}=require('node:async_hooks'),contexts=new AsyncLocalStorage(),executions=new AsyncLocalStorage(),jobScopes=new AsyncLocalStorage(),exportProgress=new Map(),executionRecords=new Map();
 const pending=new Map(),commands=new Map(),services=new Map(),hooks=new Map(),views=new Map(),events=new EventEmitter(),subscriptions=[],controllers=new Map(),streams=new Map();let sequence=0,deactivate,disposed=false;
 const port=process.parentPort;
@@ -19,12 +20,40 @@ async function fileDialog(method,input={}, {signal=scopeSignal()}={}){if(signal?
 async function publishFile(input,{signal=scopeSignal()}={}){if(signal?.aborted)throw Object.assign(Error('File publication canceled'),{name:'AbortError'});const token=String(++sequence),abort=()=>call('files.cancel',{token}).catch(()=>{}),result=call('files.publish',{...input,token});signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();try{return await result;}finally{signal?.removeEventListener('abort',abort);}}
 const processSignal=()=>{const task=jobScopes.getStore();if(task&&!task.completed)return task.signal;const store=contexts.getStore();return store?.operation&&!store.activation?store.controller.signal:undefined;};
 async function inputPrompt(input, {signal=scopeSignal()}={}){if(signal?.aborted)throw Object.assign(Error('Input prompt canceled'),{name:'AbortError'});const token=String(++sequence),abort=()=>call('ui.dismissMessage',{token}).catch(()=>{}),result=call('ui.showInput',{...input,token});signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();try{return await result;}finally{signal?.removeEventListener('abort',abort);}}
+async function* serviceStream(id,method,input,{signal=scopeSignal(),contract}={}){
+ const canceled=()=>Object.assign(Error('Service stream canceled'),{name:'AbortError'});
+ if(signal?.aborted)throw canceled();
+ const streamId=randomUUID();
+ const abort=()=>call('services.close',{id:streamId,cancel:true}).catch(()=>{});
+ signal?.addEventListener('abort',abort,{once:true});
+ try{
+  await call('services.openStream',{id,method,input,streamId,...(contract?{contract}:{})});
+  while(true){
+   if(signal?.aborted)throw canceled();
+   const step=await call('services.next',{id:streamId});
+   if(signal?.aborted)throw canceled();
+   if(step.done)return;
+   yield step.value;
+  }
+ }catch(error){
+  if(signal?.aborted)throw canceled();
+  throw error;
+ }finally{
+  signal?.removeEventListener('abort',abort);
+  if(!signal?.aborted)await call('services.close',{id:streamId}).catch(()=>{});
+ }
+}
 function call(method,args){
  if(disposed)return Promise.reject(Error('Extension disposed'));
  const task=jobScopes.getStore(),execution=executions.getStore(),projectSetting=method.startsWith('configuration.')&&args?.scope==='project',cleanup=['log','jobs.finish','jobs.cancel','processes.kill','processes.cancelStart','processes.closeOutput','services.close','media.release','ui.dismissMessage','ui.cancelDialog','files.cancel','events.unsubscribe','exports.cancel','configuration.get','configuration.update','secrets.get','secrets.store','secrets.delete','ui.remove','commands.register.remove','services.register.remove','hooks.register.remove','hooks.define.remove','hooks.cancel'].includes(method)&&!projectSetting;
+ let store=contexts.getStore();
+ const storageWrite=['configuration.update','secrets.store','secrets.delete'].includes(method);
+ // A canceled job may record a receipt while its enclosing callback is still
+ // active. Only work launched from activation can outlive its callback.
+ if(storageWrite&&(execution?.canceled||store?.controller.signal.aborted||!store?.activation&&(execution?.closed||store?.closed)))return Promise.reject(Error('Extension callback canceled or finished'));
  if(task&&(task.signal.aborted||task.closed&&!task.completed)&&!cleanup)return Promise.reject(Object.assign(Error('Extension job canceled or finished'),{name:'AbortError'}));
  if(execution&&(execution.canceled||execution.closed&&!execution.completed)&&!cleanup)return Promise.reject(Error('Extension callback canceled or finished'));
- let store=contexts.getStore(),parentRequest=execution?.closed?undefined:execution?.id;if(store&&!projectSetting&&(store.closed||store.controller.signal.aborted)&&['log','jobs.finish','jobs.cancel','processes.kill','processes.cancelStart','processes.closeOutput','services.close','media.release','ui.dismissMessage','ui.cancelDialog','files.cancel','events.unsubscribe','exports.cancel','configuration.get','configuration.update','secrets.get','secrets.store','secrets.delete','ui.remove','commands.register.remove','services.register.remove','hooks.register.remove','hooks.define.remove','hooks.cancel'].includes(method)){store=null;parentRequest=undefined;}
+ let parentRequest=execution?.closed?undefined:execution?.id;if(store&&cleanup&&(store.closed||store.controller.signal.aborted)){store=null;parentRequest=undefined;}
  if(store?.closed){if(store.activation||store.task&&store.completed||store.event&&store.completed){store=null;parentRequest=undefined;}else return Promise.reject(Error('Extension callback already finished'));}
  if(store?.controller.signal.aborted)return Promise.reject(Error('Extension callback canceled'));
  const lifetimeWait=method==='processes.wait'&&(store?.activation||!store?.operation);
@@ -35,6 +64,10 @@ function call(method,args){
  return result;
 }
 async function settleScope(store){if(!store)return;store.closed=true;const results=await Promise.allSettled([...store.calls]);if(store.failure)throw store.failure;const error=results.find(result=>result.status==='rejected');if(error)throw error.reason;}
+function returnStream(stream){
+ const finish=()=>stream.iterator?.return?.();
+ return stream.scope?contexts.run(stream.scope,finish):finish();
+}
 async function scoped(m,handler,activation=false){
  const controller=new AbortController(),store={...(m.operation?{operation:m.operation}:{}),controller,calls:new Set(),closed:false,activation,task:!m.operation&&!m.managedHook,completed:false};controllers.set('request:'+m.id,controller);
  try{const value=store?await contexts.run(store,()=>handler({signal:controller.signal})):await handler({signal:controller.signal});await settleScope(store);store.completed=!controller.signal.aborted;return value;}
@@ -105,7 +138,7 @@ async function defineHook(id,contract){
   signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();try{return await result;}finally{signal?.removeEventListener('abort',abort);}
  }});
 }
-function registration(map,id,handler,method,metadata){if(map.has(id))throw Error('Duplicate registration: '+id);map.set(id,handler);const ready=call(method,{id,metadata});const disposable={dispose(){if(map.delete(id))call(method+'.remove',{id}).catch(()=>{});}};track(disposable);return ready.then(()=>disposable,err=>{forget(disposable);map.delete(id);throw err;});}
+function registration(map,id,handler,method,metadata){if(map.has(id))throw Error('Duplicate registration: '+id);map.set(id,handler);const ready=call(method,{id,metadata});let disposed=false;const disposable={dispose(){if(disposed)return;disposed=true;if(map.delete(id))call(method+'.remove',{id}).catch(()=>{});}};track(disposable);return ready.then(()=>disposable,err=>{forget(disposable);map.delete(id);throw err;});}
 port.on('message',event=>{
  if(!['start','invoke','event','stream-next','stream-close','debugger','stop'].includes(event.data.type))return handleMessage(event);
  const record={id:event.data.id,closed:false,completed:false,canceled:false,failed:false};executionRecords.set(record.id,record);
@@ -134,7 +167,7 @@ async function handleMessage({data:m}){
    const bind=(namespace,names)=>Object.fromEntries(names.map(name=>[name,args=>call(namespace+'.'+name,args)]));
    const context={extension:{id:m.manifest.id,path:m.directory,storagePath:m.storage,generation:m.generation},subscriptions,
     commands:{register:(id,handler)=>registration(commands,id,handler,'commands.register'),execute:(id,input)=>call('commands.execute',{id,input})},
-    services:{register:(id,implementation,metadata={})=>registration(services,id,implementation,'services.register',metadata),registerTyped:(id,contract,implementation,metadata={})=>{const checked=serviceContract(contract);if(Object.keys(implementation).length!==Object.keys(checked.methods).length||Object.keys(checked.methods).some(method=>typeof implementation[method]!=='function'))throw Error('Service implementation must match its contract');return registration(services,id,implementation,'services.register',{...metadata,contract:checked});},async connect(id,contract){const checked=serviceContract(contract),entry=await call('services.describe',{id});if(!entry||!entry.contract||JSON.stringify(serviceContract(entry.contract))!==JSON.stringify(checked))throw Error('Service contract is unavailable or incompatible');return {call:(method,input)=>{if(!Object.hasOwn(checked.methods,method)||checked.methods[method].stream)throw Error('Unknown service call method');return call('services.call',{id,method,input,contract:checked});},stream:(method,input,options)=>{if(!Object.hasOwn(checked.methods,method)||!checked.methods[method].stream)throw Error('Unknown service stream method');return context.services.stream(id,method,input,{...options,contract:checked});}};},list:()=>call('services.list'),call:(id,method,input)=>call('services.call',{id,method,input}),describe:id=>call('services.describe',{id}),async *stream(id,method,input,{signal=scopeSignal(),contract}={}){if(signal?.aborted)throw Error('Service stream canceled');const stream=await call('services.openStream',{id,method,input,...(contract?{contract}:{})});const close=()=>call('services.close',stream).catch(()=>{}),abort=()=>close();signal?.addEventListener('abort',abort,{once:true});try{while(true){if(signal?.aborted)throw Error('Service stream canceled');const step=await call('services.next',stream);if(step.done)return;yield step.value;}}finally{signal?.removeEventListener('abort',abort);await close();}}},
+    services:{register:(id,implementation,metadata={})=>registration(services,id,implementation,'services.register',metadata),registerTyped:(id,contract,implementation,metadata={})=>{const checked=serviceContract(contract);if(Object.keys(implementation).length!==Object.keys(checked.methods).length||Object.keys(checked.methods).some(method=>typeof implementation[method]!=='function'))throw Error('Service implementation must match its contract');return registration(services,id,implementation,'services.register',{...metadata,contract:checked});},async connect(id,contract){const checked=serviceContract(contract),entry=await call('services.describe',{id});if(!entry||!entry.contract||JSON.stringify(serviceContract(entry.contract))!==JSON.stringify(checked))throw Error('Service contract is unavailable or incompatible');return {call:(method,input)=>{if(!Object.hasOwn(checked.methods,method)||checked.methods[method].stream)throw Error('Unknown service call method');return call('services.call',{id,method,input,contract:checked});},stream:(method,input,options)=>{if(!Object.hasOwn(checked.methods,method)||!checked.methods[method].stream)throw Error('Unknown service stream method');return context.services.stream(id,method,input,{...options,contract:checked});}};},list:()=>call('services.list'),call:(id,method,input)=>call('services.call',{id,method,input}),describe:id=>call('services.describe',{id}),stream:serviceStream},
     events:{on(name,handler,options={}){
      if(!options||typeof options!=='object'||Object.keys(options).some(key=>key!=='replay')||options.replay!==undefined&&typeof options.replay!=='boolean')throw Error('Invalid event subscription options');
      if(typeof name!=='string'||typeof handler!=='function'||events.listenerCount(name)>=32||events.eventNames().length>=128&&!events.listenerCount(name))throw Error('Event listener limit or invalid subscription');
@@ -152,16 +185,40 @@ async function handleMessage({data:m}){
    if(m.kind==='command'){const handler=commands.get(m.name);if(!handler)throw Error('Command not registered');value=await scoped(m,control=>handler(m.input,control));}
    else if(m.kind==='view-message'||m.kind==='view-closed'){const record=views.get(m.name);if(!record)throw Error('View registration stopped');value=await scoped(m,async control=>{for(const listener of m.kind==='view-message'?record.messages:record.closed)await listener(m.input,control);return true;});}
    else if(m.kind==='hook'){const record=hooks.get(m.name);if(!record||m.hookInstance!==undefined&&record.instance!==m.hookInstance)throw Error('Hook registration changed');value=await scoped(m,control=>record.handler(m.input,{...control,...m.hookInfo}));}
-   else if(m.kind==='service-stream'){const service=services.get(m.name);if(!service||!Object.hasOwn(service,m.method)||typeof service[m.method]!=='function')throw Error('Unknown service method');const controller=new AbortController();controllers.set('request:'+m.id,controller);const scope=m.operation?{operation:m.operation,controller,calls:new Set(),closed:false}:null;let iterable;try{iterable=scope?await contexts.run(scope,()=>service[m.method](m.input,{signal:controller.signal})):await service[m.method](m.input,{signal:controller.signal});if(controller.signal.aborted)throw Error('Service stream canceled');if(typeof iterable?.[Symbol.asyncIterator]!=='function')throw Error('Streaming service must return an AsyncIterable');}catch(e){controller.abort();throw e;}finally{controllers.delete('request:'+m.id);}const id=String(++sequence);streams.set(id,{iterator:iterable[Symbol.asyncIterator](),controller,scope});value={id};}
+   else if(m.kind==='service-stream'){
+    const service=services.get(m.name),id=m.streamId;
+    if(!service||!Object.hasOwn(service,m.method)||typeof service[m.method]!=='function')throw Error('Unknown service method');
+    if(typeof id!=='string'||streams.has(id))throw Error('Invalid service stream ID');
+    const controller=new AbortController();
+    const scope=m.operation?{operation:m.operation,controller,calls:new Set(),closed:false}:null;
+    const stream={controller,scope};
+    // Close can arrive before the provider has produced its iterator.
+    streams.set(id,stream);controllers.set('request:'+m.id,controller);
+    try{
+     const open=()=>service[m.method](m.input,{signal:controller.signal});
+     const iterable=await (scope?contexts.run(scope,open):open());
+     if(typeof iterable?.[Symbol.asyncIterator]!=='function')throw Error('Streaming service must return an AsyncIterable');
+     stream.iterator=iterable[Symbol.asyncIterator]();
+     if(controller.signal.aborted){
+      streams.delete(id);
+      await returnStream(stream);
+      throw Error('Service stream canceled');
+     }
+     value={id};
+    }catch(error){
+     streams.delete(id);controller.abort();if(scope)scope.closed=true;
+     throw error;
+    }finally{controllers.delete('request:'+m.id);}
+   }
    else {const service=services.get(m.name);if(!service||!Object.hasOwn(service,m.method)||typeof service[m.method]!=='function')throw Error('Unknown service method');value=await scoped(m,control=>service[m.method](m.input,control));}
   }else if(m.type==='stream-next'){
-   const stream=streams.get(m.name);if(!stream)throw Error('Stream closed');
+   const stream=streams.get(m.name);if(!stream?.iterator)throw Error('Stream closed');
    try{value=stream.scope?await contexts.run(stream.scope,()=>stream.iterator.next()):await stream.iterator.next();if(stream.controller.signal.aborted)throw Error('Service stream canceled');if(value.done){await settleScope(stream.scope);streams.delete(m.name);stream.controller.abort();}else value={done:false,value:streamChunk(value.value)};}
-   catch(e){streams.delete(m.name);stream.controller.abort();if(stream.scope)stream.scope.closed=true;Promise.resolve(stream.scope?contexts.run(stream.scope,()=>stream.iterator.return?.()):stream.iterator.return?.()).catch(()=>{});throw e;}
+   catch(e){if(streams.delete(m.name)){stream.controller.abort();if(stream.scope)stream.scope.closed=true;Promise.resolve().then(()=>returnStream(stream)).catch(()=>{});}throw e;}
   }else if(m.type==='stream-close'){
-   const stream=streams.get(m.name);streams.delete(m.name);if(stream){stream.controller.abort();try{if(stream.scope)await contexts.run(stream.scope,()=>stream.iterator.return?.());else await stream.iterator.return?.();}finally{await settleScope(stream.scope);}}value=true;
+   const stream=streams.get(m.name);streams.delete(m.name);if(stream){stream.controller.abort();if(stream.iterator){try{await returnStream(stream);}finally{await settleScope(stream.scope);}}}value=true;
   }else if(m.type==='stop'&&disposed){value=true;
-  }else if(m.type==='stop'){for(const stream of streams.values())stream.controller.abort();await Promise.allSettled([...streams.values()].map(s=>s.scope?contexts.run(s.scope,()=>s.iterator.return?.()):s.iterator.return?.()));streams.clear();for(const c of controllers.values())c.abort();await deactivate?.();for(const d of subscriptions.splice(0).reverse())await d.dispose?.();disposed=true;for(const p of pending.values())p.reject(Error('Extension disposed'));pending.clear();}
+  }else if(m.type==='stop'){const closing=[...streams.values()];streams.clear();for(const stream of closing)stream.controller.abort();await Promise.allSettled(closing.map(async stream=>{if(stream.iterator)await returnStream(stream);}));for(const c of controllers.values())c.abort();await deactivate?.();for(const d of subscriptions.splice(0).reverse())await d.dispose?.();disposed=true;for(const p of pending.values())p.reject(Error('Extension disposed'));pending.clear();}
   port.postMessage({type:'result',id:m.id,value});
  }catch(error){const execution=executions.getStore();if(execution)execution.failed=true;call('log',{level:'error',message:String(error?.stack||error).slice(0,8000)}).catch(()=>{});port.postMessage({type:'result',id:m.id,error:String(error?.message||error||'Extension handler failed without an error').slice(0,2000)});}
 }

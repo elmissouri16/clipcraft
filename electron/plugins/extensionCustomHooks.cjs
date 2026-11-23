@@ -36,7 +36,7 @@ class ExtensionCustomHooks {
   const controller=new AbortController(),run={id:randomUUID(),point,controller,token:input.token,operation,handlers:[]},abort=()=>controller.abort(),timer=setTimeout(abort,timeoutMs);timer.unref?.();signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();this.runs.set(run.id,run);
   try{
    if(operation){const op=this.runtime.operations.checkRef(operation).op;(op.customPoints??=new Set()).add(point);}
-   this.assert(run);await waitActivation(this.runtime.activate('hook:'+point.id,{operation,agentScope:this.runtime.executionScope(job,parentRequest)}),controller.signal);this.assert(run);
+   this.assert(run);await waitActivation(this.runtime.activate('hook:'+point.id,{operation,agentScope:this.runtime.executionScope(job,parentRequest),streams:this.runtime.requestStreams(job,parentRequest,operation)}),controller.signal);this.assert(run);
    run.handlers=orderedHooks(this.runtime,point.id).map(job=>({job,instance:job.hookInstances?.get(point.id)}));if(run.handlers.length>128)throw Error('Too many custom hook participants');
    for(const {job} of run.handlers)if(JSON.stringify(job.hookContracts?.get(point.id))!==JSON.stringify(point.contract))throw Error('Custom hook participant contract does not match its owner');
    const results=[];for(const {job:participant,instance} of run.handlers){

@@ -24,6 +24,16 @@ try {
  let manager=new PluginManager(path.join(root,'installed'),'2.0.0');
  let rows=await manager.install(folder,true),key=rows[0].key;
  await check('folder installs immutable snapshot',()=>assert.equal(rows[0].enabled,true));
+ await check('a creative pack cannot replace another publisher under the same ID',async()=>{
+  const manifestFile=path.join(folder,'plugin.json');
+  try {
+   await fs.writeFile(manifestFile,JSON.stringify({...sample,publisher:'Another publisher',version:'2.0.0'}));
+   await assert.rejects(manager.install(folder,true),/already installed from/);
+   assert.deepEqual((await manager.list()).map(row=>[row.key,row.enabled]),[[key,true]]);
+  } finally {
+   await fs.writeFile(manifestFile,JSON.stringify(sample));
+  }
+ });
  const preset=(await manager.presets())[0];
  const project={width:1920,height:1080,fps:24,...pluginPresetPatch({},preset)};
  const effective=resolveExport(project);

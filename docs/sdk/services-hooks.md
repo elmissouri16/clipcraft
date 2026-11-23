@@ -71,7 +71,8 @@ const text = await client.call('translate', {text: 'Hello', to: 'fr'});
 Use `services.register` for an ordinary service, or `registerTyped` and
 `connect` to check a shared contract. Consumers can `list`, `describe`,
 `call` or `stream` registered services. A streaming method returns an async
-iterable. The app exposes its selected AI connection through the
+iterable directly or a promise that resolves to one. Pass `{signal}` to cancel opening the stream or waiting for its next
+chunk. The app exposes its selected AI connection through the
 `clipcraft.ai` service. [Application services](../design/plugin-extension-host-services.md)
 
 To put a service into an editor workflow, register it and call

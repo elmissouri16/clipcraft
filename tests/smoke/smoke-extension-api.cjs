@@ -45,7 +45,7 @@ module.exports=async(win,app,dir)=>{
   result.afterBatch=await q(`(()=>{const p=window.__fve.rawProject();return {texts:p.textClips.map(c=>c.text),filter:p.videoClips[0].filter,background:p.background};})()`);
   await run('toolsRolledBack','tools-run',{calls:[{name:'add_text',args:{text:'Rolled back',start_sec:3.2,duration_sec:0.5}},{name:'set_filter',args:{clip_id:'missing-clip',filter_id:'bw'}}]});
   result.afterRollback=await q(`({texts:window.__fve.rawProject().textClips.map(c=>c.text),future:window.__fve.history().future.length})`);
-  await run('toolsPartial','tools-run',{atomic:false,calls:[{name:'set_filter',args:{clip_id:'missing-clip',filter_id:'bw'}},{name:'add_text',args:{text:'Kept',start_sec:3.2,duration_sec:0.5}}]});
+  await run('toolsPartial','tools-run',{atomic:false,calls:[{name:'set_filter',args:{clip_id:'missing-clip',filter_id:'bw'}},{name:'add_text',args:{text:'Kept',start_sec:3.2,duration_sec:0.5}},{name:'add_text',args:{text:42}},{name:'add_text',args:{text:'Kept after schema error',start_sec:3.8,duration_sec:0.5}}]});
   await run('toolsRefused','tools-run',{calls:[{name:'run_plugin_command',args:{}}]});
   await run('toolsInvalid','tools-run',{calls:[{name:'add_text',args:{start_sec:1}}]});
   await q('window.__fve.dispatch({type:"undo"})');await q('window.__fve.dispatch({type:"undo"})');

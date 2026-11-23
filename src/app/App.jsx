@@ -1744,7 +1744,7 @@ export default function App() {
 
   // Saves to the project's file (asks where the first time, or always with saveAs). Returns true once saved.
   const manualSavePending=useRef(false);
-  const save = async (saveAs = false, guard = async()=>{},reportError) => {
+  const save = async (saveAs = false, guard = async()=>{},reportError,authorizeCommit) => {
     if(manualSavePending.current)return false;manualSavePending.current=true;
     try{
     const a = autosave.current;
@@ -1755,11 +1755,12 @@ export default function App() {
     if(!target)return false;if(target.error)throw Error(target.error);
     if(loadVersionRef.current!==epoch||autosave.current!==a)return false;
     await guard();
-    p=await extensionHost.before('save',{source:projectRef.current,destination:{path:target,saveAs}});await guard(p);
+    p=await extensionHost.before('save',{source:projectRef.current,destination:{path:target,saveAs},authorizeCommit});await guard(p);
     clearTimeout(a.fileTimer);a.fileTimer = null;
     const { doc, chat } = await serializeProjectParts(p);
     await a.writing?.catch(() => {});
     await guard();
+    authorizeCommit?.();
     const res = await window.api.saveProject(doc.pretty, target, { name: p.name, chat: chat ? chat.compact : null });
     if (!res) return false;
     if (res.error) {
@@ -1787,18 +1788,19 @@ export default function App() {
     try{await extensionHost.before(kind,{source,transition,allowAgent,agentToken:allowAgent?historyRef.current.agentEdit?.token:undefined});}
     catch(error){console.warn('Document lifecycle notification failed:',extensionUiError(error));}
   };
-  const runProjectTransition=async(reason,apply,{guard,allowAgent=false,path,afterPreserve}={})=>{
+  const runProjectTransition=async(reason,apply,{guard,allowAgent=false,path,afterPreserve,authorizeCommit}={})=>{
     if(projectLifecycleBusy.current||manualSavePending.current||exportRunning.current)throw Error('Another project operation or export is pending');
     projectLifecycleBusy.current=true;
     try{
       setPlaying(false);await graphicEdits.flush();const open=screenRef.current==='editor',epoch=loadVersionRef.current,source=projectRef.current,previousFile=autosave.current.file;
       const transition={reason,...(path?{path}:previousFile&&['home','quit'].includes(reason)?{path:previousFile}:{})};
-      const prepared=open?await extensionHost.before('close',{source,transition,allowAgent,agentToken:allowAgent?historyRef.current.agentEdit?.token:undefined}):null;
+      const prepared=open?await extensionHost.before('close',{source,transition,allowAgent,agentToken:allowAgent?historyRef.current.agentEdit?.token:undefined,authorizeCommit}):null;
       const base=projectRef.current;if(open&&!samePreparationDocument(prepared,base))throw Error('Prepared close target changed');
       const check=()=>{if(loadVersionRef.current!==epoch||screenRef.current!==(open?'editor':'home')||!samePreparationDocument(base,projectRef.current)||historyRef.current.gestureStart||exportRunning.current)throw Error('Project changed during document transition');};
       check();const written=open?await flushAutosave(true):true;check();if(open&&(!written||autosave.current.slotDocDirty))throw Error('Current project could not be preserved; project switch refused');if(guard)await guard(written,prepared);check();
       if(afterPreserve){await afterPreserve();check();if(guard)await guard(written,prepared);check();}
       const closedSource=projectRef.current;let result;flushSync(()=>{
+        authorizeCommit?.();
         result=apply();
         if(reason==='create'||reason==='import')resetNewProjectPreviewVolume();
       });await settle();
@@ -2253,7 +2255,7 @@ export default function App() {
       progress.start('encode');
       off = window.api.onExportProgress((fraction,detail) => progress.update(fraction,{...detail,restart:!!detail?.retry}));
       assertPluginEffects(project);
-      const res = await window.api.exportRun(toExport,target,textFrames);off();off = null;
+      const res = await window.api.exportRun(toExport,target,textFrames,preparedPlan?.range);off();off = null;
       if (res.canceled) exportCanceled.current = true;stopIfCanceled();
       if (!res.ok) throw new Error(res.error || t('app.the_video_could_not_be_exported'));
       progress.start('finish');let size = res.size, coverNote = null;
@@ -2475,15 +2477,16 @@ export default function App() {
       await settle();
       return result;
     },
-    save: async (target,guard=async()=>{}) => {
+    save: async (target,guard=async()=>{},authorizeCommit) => {
       const a=autosave.current,epoch=loadVersionRef.current;if(!target&&!a.file)return {error:'This project has no file yet. Give an absolute path ending in .clipcraft.json.'};
       try{
       const check=await window.api.preflightSaveProjectAgent(target||a.file,a.file);if(check.error)return check;await guard();
-      const p=await extensionHost.before('save',{source:projectRef.current,destination:{path:check.file,saveAs:check.file!==a.file},allowAgent:true,agentToken:historyRef.current.agentEdit?.token});await guard(p);
+      const p=await extensionHost.before('save',{source:projectRef.current,destination:{path:check.file,saveAs:check.file!==a.file},allowAgent:true,agentToken:historyRef.current.agentEdit?.token,authorizeCommit});await guard(p);
       clearTimeout(a.fileTimer); a.fileTimer = null;
       const { doc, chat } = await serializeProjectParts(p);
       await a.writing?.catch(() => {});
       await guard();
+      authorizeCommit?.();
       const res = await window.api.saveProjectAgent(doc.pretty, target||a.file, a.file, chat ? chat.compact : null);
       if (res?.error) return { error: res.error };
       if(loadVersionRef.current!==epoch||autosave.current!==a)return {saved:true,file:res.file};
@@ -2556,7 +2559,7 @@ export default function App() {
   const capturePluginEditContext=(input)=>{const snapshot=readPluginContext(input);return {snapshot,targets:pluginContext.current.read.targets(snapshot),rebase:value=>pluginContext.current.read.rebase(value,snapshot)};};
   const extensionProjectPending=useRef(false);
   const extensionProjectStatus=()=>{if(screenRef.current!=='editor')return {open:false,documentId:null,file:null};const snapshot=readPluginContext();return {open:true,documentId:snapshot.documentId,name:projectRef.current.name,file:autosave.current.file||null};};
-  const projectCommand=async(method,raw,{authorize})=>{
+  const projectCommand=async(method,raw,{authorize,authorizeCommit})=>{
     const input=projectCommandInput(method,raw);await authorize();if(method==='projects.status')return extensionProjectStatus();
     if(extensionProjectPending.current||manualSavePending.current||autosave.current.pendingRestore)throw Error('Another project operation or recovery decision is pending');
     const initial=extensionProjectStatus(),epoch=loadVersionRef.current;let base=projectRef.current;
@@ -2569,19 +2572,19 @@ export default function App() {
       await check();setPlaying(false);
       if(method==='projects.create'){
         const preset=PRESETS.find(preset=>preset.ratio===input.format);if(!preset)throw Error('Unsupported project format');
-        await startNewProject(preset,input.fps,input.name,preserved);await settle();return extensionProjectStatus();
+        await startNewProject(preset,input.fps,input.name,preserved,{authorizeCommit});await settle();return extensionProjectStatus();
       }
       if(method==='projects.open'){
-        let result;if(input.path)result=await loadFile(input.path,preserved);else{const picked=await window.api.openProject();await check();if(!picked)return {canceled:true};if(picked.error)throw Error(picked.error);result=await applyProjectOpen(picked,preserved);}
+        let result;if(input.path)result=await loadFile(input.path,preserved,{authorizeCommit});else{const picked=await window.api.openProject();await check();if(!picked)return {canceled:true};if(picked.error)throw Error(picked.error);result=await applyProjectOpen(picked,preserved,{authorizeCommit});}
         if(result?.error)throw Error(result.error);await settle();return extensionProjectStatus();
       }
       if(method==='projects.close'){
-        await closeProjectToHome({guard:preserved});return extensionProjectStatus();
+        await closeProjectToHome({guard:preserved,authorizeCommit});return extensionProjectStatus();
       }
       if(method==='projects.save'){
         if(!initial.open)throw Error('No project is open');
-        if(input.path){const result=await agentProjects.save(input.path,saveGuard);if(result?.error)throw Error(result.error);return result;}
-        let failure;const saved=await save(input.saveAs===true,saveGuard,error=>{failure=error;});if(failure)throw Error(failure);return saved?{saved:true,file:autosave.current.file}:{canceled:true};
+        if(input.path){const result=await agentProjects.save(input.path,saveGuard,authorizeCommit);if(result?.error)throw Error(result.error);return result;}
+        let failure;const saved=await save(input.saveAs===true,saveGuard,error=>{failure=error;},authorizeCommit);if(failure)throw Error(failure);return saved?{saved:true,file:autosave.current.file}:{canceled:true};
       }
       throw Error('Unknown project command');
     }finally{extensionProjectPending.current=false;}

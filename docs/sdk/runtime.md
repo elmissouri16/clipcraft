@@ -17,16 +17,19 @@ Use `context.extension.id` for your package namespace, `path` for the installed 
   start again. In-flight work is canceled, so keep long work resumable.
   Opening or canceling an Install picker does not stop running work; the restart
   begins only after a package is selected for installation.
-- **A handler has five minutes.** Commands, service methods, hooks and event
-  listeners are stopped, and the extension with them, if they run longer. Time
+- **Handler deadlines.** Commands and service calls normally have five minutes.
+  Event listeners and document hooks have a 30-second default deadline. Time
   spent waiting in `jobs.run`, `processes.spawn().result`, a dialog, a message,
-  `exports.render`, `files.publish`, another extension's command or service, or
+  `exports.render`, `files.publish`, another extension's command or service (including stream opening and reading), or
   `editor.tools.run` does not count. Put long work in `jobs.run`.
 - **Calls belong to the handler that made them.** A host call started inside a
   handler must finish before the handler returns. Work you start without
   awaiting it is cut off when the handler ends; an error it raises is written to
-  your log. For work that outlives a handler, start it from `activate` or from a
-  timer, or run it as a job.
+  your log. Schedule work for the lifetime of the extension from `activate`.
+  Use `jobs.run` for longer work that belongs to a handler. A canceled job
+  can record a cleanup receipt while its enclosing handler is still active.
+  Await configuration and secret writes inside view message callbacks. The host
+  rejects writes attempted after the callback returns or its view closes.
 - **Signals.** Every handler gets `{signal}`. It aborts when the caller cancels,
   when the extension stops, and also once the handler has finished.
 - **Errors.** Throw an `Error`. The message reaches the caller; the stack goes to

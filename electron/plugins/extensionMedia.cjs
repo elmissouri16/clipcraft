@@ -9,7 +9,7 @@ const {Transform} = require('node:stream');
 const {inspect} = require('../media/inspectArtifact.cjs');
 const SUFFIXES = new Set(['.png','.jpg','.jpeg','.webp','.bmp','.gif','.mp4','.mov','.mkv','.webm','.avi','.m4v','.wav','.mp3','.m4a','.aac','.ogg','.flac','.aiff','.opus']);
 const MAX_BYTES = 512 * 1024 * 1024;
-const check = signal => { if (signal.aborted) throw Error('Extension media operation canceled'); };
+const check = signal => { if (signal?.aborted) throw Object.assign(Error('Extension media operation canceled'), {name:'AbortError'}); };
 
 class ExtensionMedia {
   constructor({root, isActive, inspectFile = inspect, retention}) {
@@ -21,17 +21,20 @@ class ExtensionMedia {
   assertOwner(job) {
     if (!this.isActive(job)) throw Error('Extension is no longer active');
   }
-  async import(job, input) {
+  async import(job, input, {signal} = {}) {
     this.assertOwner(job);
+    check(signal);
     if (!input || typeof input !== 'object') throw Error('Provide a local path or media bytes');
     const fromPath = typeof input.path === 'string';
     if (fromPath === (input.bytes !== undefined)) throw Error('Provide exactly one of path or bytes');
     const suffix = path.extname(fromPath ? input.path : input.name || '').toLowerCase();
     if (!SUFFIXES.has(suffix)) throw Error('Unsupported extension media format');
     if (fromPath && !path.isAbsolute(input.path)) throw Error('Media source must be an absolute local path');
-    if ([...this.running.values()].reduce((total,set)=>total+set.size,0) >= 8) throw Error('Too many concurrent media imports');
-    if (this.records.size >= 256) throw Error('Release unused media artifacts before importing more');
+    const pending = [...this.running.values()].reduce((total, set) => total + set.size, 0);
+    if (pending >= 8) throw Error('Too many concurrent media imports');
+    if (this.records.size + pending >= 256) throw Error('Release unused media artifacts before importing more');
     const controller = new AbortController();
+    const importSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     const deadline = setTimeout(() => controller.abort(), 300000);
     const operations = this.running.get(job) || new Set();
     this.running.set(job, operations);operations.add(controller);
@@ -39,29 +42,39 @@ class ExtensionMedia {
     let kept = false;
     try {
       await fsp.mkdir(directory, {recursive:true});
+      check(importSignal);
       if (fromPath) {
         const stat = await fsp.lstat(input.path);
+        check(importSignal);
         if (!stat.isFile() || !stat.size || stat.size > MAX_BYTES) throw Error('Choose a regular media file of at most 512 MiB');
         let copied = 0;
         await pipeline(fs.createReadStream(input.path), new Transform({transform(chunk, _encoding, done) {
           copied += chunk.length;done(copied > MAX_BYTES ? Error('Media source exceeds 512 MiB') : null, chunk);
-        }}), fs.createWriteStream(file, {flags:'wx'}), {signal:controller.signal});
+        }}), fs.createWriteStream(file, {flags:'wx'}), {signal:importSignal});
       } else {
         if (!(input.bytes instanceof Uint8Array) || !input.bytes.byteLength || input.bytes.byteLength > 32 * 1024 * 1024) throw Error('Media bytes must contain 1–32 MiB; use a local path for larger files');
-        await fsp.writeFile(file, input.bytes, {flag:'wx'});
+        await fsp.writeFile(file, input.bytes, {flag:'wx',signal:importSignal});
       }
-      check(controller.signal);
-      const metadata = await this.inspectFile(file, controller.signal);
-      check(controller.signal);this.assertOwner(job);
+      check(importSignal);
+      const metadata = await this.inspectFile(file, importSignal);
+      const {size: bytes} = await fsp.stat(file);
+      check(importSignal);this.assertOwner(job);
       const name = typeof input.name === 'string' ? input.name : path.basename(input.path);
       if (!name || name.length > 240 || /[\u0000-\u001f]/.test(name)) throw Error('Invalid media name');
       const record = {id, job, directory, file, metadata, name, adopted:false};
       this.records.set(id, record);kept = true;
-      return {id, name, ...metadata, bytes:(await fsp.stat(file)).size};
+      return {id, name, ...metadata, bytes};
+    } catch (error) {
+      check(importSignal);
+      throw error;
     } finally {
-      clearTimeout(deadline);operations.delete(controller);
-      if (!operations.size) this.running.delete(job);
-      if (!kept) await fsp.rm(directory, {recursive:true,force:true});
+      clearTimeout(deadline);
+      try {
+        if (!kept) await fsp.rm(directory, {recursive:true,force:true});
+      } finally {
+        operations.delete(controller);
+        if (!operations.size) this.running.delete(job);
+      }
     }
   }
   get(job, id) {
@@ -90,9 +103,19 @@ class ExtensionMedia {
     this.assertOwner(job);
     return {id:record.id, path:adopt ? record.owned : record.file, name:record.name, ...record.metadata, origin:'plugin-media'};
   }
+  openPreview(job, id) {
+    const record = this.get(job, id);
+    const token = crypto.randomUUID();
+    (record.previews ??= new Set()).add(token);
+    return token;
+  }
+  closePreview(job, id, token) {
+    const record = this.get(job, id);
+    return record.previews?.delete(token) === true && !record.previews.size;
+  }
   async release(job, id) {
     const record = this.get(job,id);
-    if (record.previewing) throw Error('Close the preview before releasing its artifact');
+    if (record.previews?.size) throw Error('Close the preview before releasing its artifact');
     this.records.delete(id);
     // A hook can release its handle immediately after staging an insertion. The
     // draft still owns a lease on its bytes until commit/rollback settles.

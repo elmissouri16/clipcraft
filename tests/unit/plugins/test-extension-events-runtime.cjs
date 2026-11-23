@@ -2,20 +2,38 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
 (async()=>{
  const root=path.resolve(__dirname,'../../..'),dir=await fs.mkdtemp(path.join(os.tmpdir(),'clipcraft-extension-events-runtime-'));
  for(const [name,id,events] of [['producer','fixture.producer',[]],['observer','fixture.observer',['event:fixture.producer.ping']]]){await fs.mkdir(path.join(dir,name,'dist'),{recursive:true});await fs.writeFile(path.join(dir,name,'plugin.json'),JSON.stringify({id,name:id,publisher:'Tests',version:'0.1.0',apiVersion:1,main:'dist/extension.cjs',activationEvents:events,contributes:{}}));}
- await fs.writeFile(path.join(dir,'producer/dist/extension.cjs'),`exports.activate=async c=>{await c.commands.register('emit',input=>c.events.emit(input.name,input.value));await c.commands.register('catch-large',()=>c.events.emit('large','x'.repeat(1024*1024+1)).then(()=>false,()=>true));await c.commands.register('background',async()=>{const child=await c.processes.spawn({file:${JSON.stringify(process.execPath)},args:['-e','setTimeout(()=>{},20000)']});return {pid:child.pid};});await c.services.register('output',{render:()=>c.exports.render({}),async *between(){setTimeout(()=>{void c.editor.read().then(()=>c.configuration.update({key:'between-read',value:true})).catch(()=>{});},15);yield 1;yield 2;}});};`);
+ await fs.writeFile(path.join(dir,'producer/dist/extension.cjs'),`exports.activate=async c=>{
+  let betweenRead=false;
+  await c.commands.register('emit',input=>c.events.emit(input.name,input.value));
+  await c.commands.register('catch-large',()=>c.events.emit('large','x'.repeat(1024*1024+1)).then(()=>false,()=>true));
+  await c.commands.register('background',async()=>{const child=await c.processes.spawn({file:${JSON.stringify(process.execPath)},args:['-e','setTimeout(()=>{},20000)']});return {pid:child.pid};});
+  await c.commands.register('between-status',()=>betweenRead);
+  const delay=()=>new Promise(resolve=>setTimeout(resolve,200));
+  await c.services.register('output',{
+   render:()=>c.exports.render({}),
+   async 'slow-open'(){await delay();return (async function*(){yield 'opened';})();},
+   async *'slow-read'(){await delay();yield 'read';},
+   async *between(){setTimeout(()=>{void c.editor.read().then(()=>{betweenRead=true;}).catch(()=>{});},15);yield 1;yield 2;}
+  });
+ };`);
  await fs.writeFile(path.join(dir,'observer/dist/extension.cjs'),`exports.activate=async c=>{
-  const received=[],configEvents=[];let active=0,maximum=0,failed=0,core=0,lateRejected=false,completedRead=false,rendered=false,replayed,firstStarted=false,firstFinished=false,secondRuns=0,releaseFirst;
+  const received=[],configEvents=[],streamWaits=[];let active=0,maximum=0,failed=0,core=0,lateRejected=false,settingsRejected=false,completedRead=false,rendered=false,replayed,firstStarted=false,firstFinished=false,secondRuns=0,releaseFirst;
   const handler=async(value,context)=>{active++;maximum=Math.max(maximum,active);await new Promise(resolve=>setTimeout(resolve,5));received.push({value,sequence:context.sequence,source:context.source,missed:context.missed,frozen:Object.isFrozen(context)&&Object.isFrozen(context.source)});active--;};let subscription=c.events.on('fixture.producer.ping',handler);await subscription.ready;
   await c.commands.register('between',async()=>{const iterator=c.services.stream('fixture.producer.output','between')[Symbol.asyncIterator]();await iterator.next();await new Promise(resolve=>setTimeout(resolve,50));await iterator.return();return true;});
-  await c.commands.register('status',()=>({received,configEvents,maximum,failed,core,lateRejected,completedRead,rendered,replayed,firstStarted,firstFinished,secondRuns}));
+  await c.commands.register('status',()=>({received,configEvents,maximum,failed,core,lateRejected,settingsRejected,completedRead,rendered,replayed,firstStarted,firstFinished,secondRuns,streamWaits}));
   await c.commands.register('dispose',()=>subscription.dispose());await c.commands.register('resubscribe',async()=>{subscription=c.events.on('fixture.producer.ping',handler);await subscription.ready;});
   await c.commands.register('replay',async()=>{const s=c.events.on('playback.changed',(value,context)=>{replayed={value,replay:context.replay};},{replay:true});await s.ready;});
   c.events.on('editor.changed',()=>{core++;});
   c.events.on('configuration.changed',value=>configEvents.push(value));await c.commands.register('reset-config',async()=>{await c.configuration.update({key:'temporary',value:12});await c.configuration.update({key:'temporary',value:undefined});return {cleared:await c.configuration.get('temporary')===undefined};});
   c.events.on('fixture.producer.failure',()=>{throw Error('Expected listener failure');});c.events.on('fixture.producer.failure',()=>{failed++;});
-  c.events.on('fixture.producer.wait',async(_value,{signal})=>{await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));try{await c.editor.read();}catch{lateRejected=true;}await c.configuration.update({key:'cancellation-cleanup',value:true});});
+  c.events.on('fixture.producer.wait',async(_value,{signal})=>{
+   await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+   try{await c.editor.read();}catch{lateRejected=true;}
+   await c.configuration.update({key:'cancellation-cleanup',value:true}).catch(error=>{settingsRejected=/callback canceled or finished/.test(error.message);});
+  });
   c.events.on('fixture.producer.timer',()=>{setTimeout(()=>c.editor.read().then(()=>{completedRead=true;}).catch(()=>{}),15);});
   c.events.on('fixture.producer.render',async()=>{await c.services.call('fixture.producer.output','render');rendered=true;});
+  c.events.on('fixture.producer.stream-wait',async method=>{for await(const chunk of c.services.stream('fixture.producer.output',method))streamWaits.push(chunk);});
   c.events.on('fixture.producer.disposal',async()=>{firstStarted=true;await new Promise(resolve=>{releaseFirst=resolve;});firstFinished=true;});const second=c.events.on('fixture.producer.disposal',()=>{secondRuns++;});await c.commands.register('dispose-second',async()=>{await second.dispose();releaseFirst();});
   c.events.on('fixture.producer.hang',()=>new Promise(()=>{}));
  };`);
@@ -35,9 +53,13 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
   const forged=await emit('editor.changed',{forged:true});await wait(20);check('custom extension topics cannot forge a core event',forged.name==='fixture.producer.editor.changed'&&(await status()).core===0);await assert.rejects(emit('large','x'.repeat(1024*1024+1)),/exceeds 1 MiB/);check('oversized event data rejects without killing its publisher',host.active.get(pk).state==='running');check('invalid custom payloads reject a Promise and can be caught by authors',await host.execute('fixture.producer.catch-large'));
   await assert.rejects(host.call(host.active.get(ok),'configuration.misspelled',{key:'temporary',value:'wrong'}),/Unsupported/);
   const reset=await host.execute('fixture.observer.reset-config');await until(async()=>(await status()).configEvents.some(event=>event.key==='temporary'&&event.deleted===true));check('resetting a configuration value reports an actual deletion',reset.cleared);
-  await host.execute('fixture.observer.between');await until(async()=>await host.call(host.active.get(pk),'configuration.get','between-read')===true);check('completed stream pulls retain independent background host access',true);
+  await host.execute('fixture.observer.between');await until(()=>host.execute('fixture.producer.between-status'));check('completed stream pulls retain independent background read access',true);
   host.events.timeoutMs=60;host.events.graceMs=100;await emit('render',true);await until(async()=>(await status()).rendered);check('a nested managed render suspends its event listener deadline',host.active.get(ok).state==='running');
-  const before=reads;await emit('wait',true);await until(async()=>(await status()).lateRejected);await until(async()=>await host.call(host.active.get(ok),'configuration.get','cancellation-cleanup')===true);check('event cancellation revokes document calls and permits scoped cleanup',reads===before&&host.active.get(ok).state==='running');await emit('timer',true);await until(async()=>(await status()).completedRead);check('completed callbacks can schedule independent background work',reads===before+1);
+  await emit('stream-wait','slow-open');await until(async()=>(await status()).streamWaits.length===1);
+  await emit('stream-wait','slow-read');await until(async()=>(await status()).streamWaits.length===2);
+  assert.deepEqual((await status()).streamWaits,['opened','read']);
+  check('opening and pulling a service stream suspend the event listener deadline',host.active.get(ok).state==='running');
+  const before=reads;await emit('wait',true);await until(async()=>{const state=await status();return state.lateRejected&&state.settingsRejected;});check('event cancellation revokes document reads and persistent writes',reads===before&&host.active.get(ok).state==='running'&&await host.call(host.active.get(ok),'configuration.get','cancellation-cleanup')===undefined);await emit('timer',true);await until(async()=>(await status()).completedRead);check('completed event callbacks can schedule independent background reads',reads===before+1);
   host.active.get(pk).eventRate={tokens:64,at:Date.now()};let limited=false;for(let i=0;i<80;i++)try{await host.call(host.active.get(pk),'events.emit',{name:'rate',value:i});}catch(error){assert.match(error.message,/rate/);limited=true;break;}check('custom event publishing has a bounded rate',limited);
   const observerJob=host.active.get(ok);await host.emit('fixture.producer.hang',true);await until(()=>!host.active.has(ok));check('an ignored event deadline stops only the offending activation',host.suspended.has(ok)&&host.active.get(pk).state==='running'&&!host.events.jobs.has(observerJob));
   let timer;const background=await Promise.race([host.execute('fixture.producer.background'),new Promise((_resolve,reject)=>{timer=setTimeout(()=>reject(Error('Background process held command open')),1000);})]);clearTimeout(timer);check('ordinary commands can start activation-owned managed background processes',background.pid>0&&processes.records.size===1);

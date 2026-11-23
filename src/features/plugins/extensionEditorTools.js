@@ -26,14 +26,14 @@ export function createExtensionEditorTools(app) {
     const host = app();
     if (!input || typeof input !== 'object' || !Array.isArray(input.calls) || !input.calls.length || input.calls.length > EDITOR_TOOL_LIMITS.calls) throw new Error(`Run 1 to ${EDITOR_TOOL_LIMITS.calls} editor tool calls at a time.`);
     const tools = declarations(), atomic = input.atomic !== false;
-    // Every call is checked before anything is written.
-    const calls = input.calls.map((call, index) => {
-      if (!call || typeof call !== 'object' || typeof call.name !== 'string' || (call.args !== undefined && (!call.args || typeof call.args !== 'object' || Array.isArray(call.args)))) throw new Error(`Editor tool call ${index + 1} needs a name and an args object.`);
-      if (!tools.some((tool) => tool.name === call.name)) throw new Error(`Unknown editor tool "${call.name}". Use editor.tools.list() for the available tools.`);
+    const calls = Array.from(input.calls, (call, index) => {
+      if (!call || typeof call !== 'object' || typeof call.name !== 'string' || (call.args !== undefined && (!call.args || typeof call.args !== 'object' || Array.isArray(call.args)))) return { error: `Editor tool call ${index + 1} needs a name and an args object.` };
+      if (!tools.some((tool) => tool.name === call.name)) return { error: `Unknown editor tool "${call.name}". Use editor.tools.list() for the available tools.` };
       const args = call.args || {}, error = validateToolCall({ name: call.name, args }, tools);
-      if (error) throw new Error(`${call.name} (call ${index + 1}): ${error}`);
-      return { name: call.name, args };
+      return { name: call.name, args, error: error ? `${call.name} (call ${index + 1}): ${error}` : undefined };
     });
+    const invalid = atomic && calls.find(call => call.error);
+    if (invalid) throw new Error(invalid.error);
     if (host.screen() !== 'editor') throw new Error('No project is open.');
     if (host.craftBusy() || host.pilotApp.getAgentEdit?.()) throw new Error(BUSY);
     await check?.();
@@ -61,7 +61,7 @@ export function createExtensionEditorTools(app) {
     try {
       for (const [index, call] of calls.entries()) {
         let result;
-        try { await checkActive(); result = await runner.run(call.name, call.args); await host.settle(); }
+        try { await checkActive(); result = call.error ? { error: call.error } : await runner.run(call.name, call.args); await host.settle(); }
         catch (error) { result = { error: error.message }; }
         if (!result || typeof result !== 'object') result = { error: 'The tool returned no result.' };
         if (JSON.stringify(result).length > EDITOR_TOOL_LIMITS.resultBytes) result = { error: 'The tool result is too large to return to an extension.' };

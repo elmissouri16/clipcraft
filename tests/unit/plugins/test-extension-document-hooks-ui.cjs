@@ -9,6 +9,14 @@ export async function activate(c:ExtensionContext){
  let mode='none',staged=false,aborted=false,release:undefined|(()=>void);const events:any[]=[];
  await c.commands.register('mode',(value:string)=>{mode=value;staged=false;aborted=false;});await c.commands.register('status',()=>({mode,staged,aborted,events}));await c.commands.register('release',()=>release?.());
  await c.commands.register('project',async(input:any)=>(c.projects as any)[input.method](input.input));
+ let pickerError='',finishPicker:undefined|(()=>void);
+ await c.commands.register('pending-picker',async(input:{documentId:string})=>{
+  try{await c.projects.open(input);}
+  catch(error){await new Promise<void>(resolve=>{finishPicker=resolve;pickerError=(error as Error).message;});}
+  return pickerError;
+ });
+ await c.commands.register('picker-error',()=>pickerError);
+ await c.commands.register('finish-picker',()=>finishPicker?.());
  const marker=async(label:string)=>{const scope=await c.workspace.inspect({section:'markers'});return c.markers.apply({documentId:scope.documentId,projectRevision:scope.projectRevision,operations:[{type:'add',time_sec:0,label}]});};
  await c.commands.register('marker',()=>marker('Ordinary edit'));
  const record=async(input:DocumentHookContext)=>{const snapshot=await c.workspace.read(),status=await c.projects.status(),event={name:input.kind,phase:input.phase,transition:input.transition,documentName:snapshot.name,statusOpen:status.open};events.push(event);await c.log('lifecycle:'+JSON.stringify(event));};

@@ -71,7 +71,7 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
  const rolled=value('toolsRolledBack');
  check('a failing call rolls an atomic batch back completely',!rolled.ok&&/Nothing from this run was kept/.test(rolled.error)&&result.runs.toolsRolledBack.history===result.runs.toolsBatch.history&&!result.afterRollback.texts.includes('Rolled back')&&result.afterRollback.future===0,{rolled,after:result.afterRollback});
  const partial=value('toolsPartial');
- check('a non-atomic batch reports each result and keeps what succeeded',partial.ok&&!!partial.value.results[0].error&&!partial.value.results[1].error&&result.runs.toolsPartial.history===result.runs.toolsBatch.history+1,partial);
+ check('a non-atomic batch reports runtime and schema errors and keeps successful calls',partial.ok&&partial.value.results.length===4&&!!partial.value.results[0].error&&!partial.value.results[1].error&&/call 3/.test(partial.value.results[2].error)&&!partial.value.results[3].error&&result.runs.toolsPartial.history===result.runs.toolsBatch.history+1,partial);
  check('excluded and invalid calls are refused before anything is written',/Unknown editor tool/.test(value('toolsRefused').error)&&/add_text \(call 1\)/.test(value('toolsInvalid').error)&&result.runs.toolsInvalid.history===result.runs.toolsPartial.history);
  check('Undo removes each batch as one step',!result.afterUndo.texts.includes('Kept')&&!result.afterUndo.texts.includes('From an extension')&&result.afterUndo.filter==='none'&&result.afterUndo.background==='#000000'&&result.afterUndo.history===result.toolsBefore-0,result.afterUndo);
 

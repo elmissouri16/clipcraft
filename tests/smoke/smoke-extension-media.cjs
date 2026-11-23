@@ -26,8 +26,31 @@ module.exports=async(win,app,dir)=>{
    result.ok=true;return;
   }
   await ui.click('button[aria-label="Settings"]');await until('!!document.querySelector(".settings2")');await ui.click('[data-section=plugins]');await until('!!document.querySelector("[data-install-plugin]")&&!document.querySelector(".plugin-settings[aria-busy=true]")');await ui.click('[data-install-plugin]');await until('document.querySelectorAll(".plugin-row").length===1');await ui.click('.plugin-row');await ui.click('[data-trust-extension]');await until('(await window.api.pluginsExtensionStatus()).some(s=>s.state==="running")');key=(await q('window.api.pluginsList()'))[0].key;
+  const {ExtensionMedia}=require('../../electron/plugins/extensionMedia.cjs'),originalImport=ExtensionMedia.prototype.import;
+  let inspected,stagedFile;
+  const inspectionStarted=new Promise(resolve=>{inspected=resolve;});
+  ExtensionMedia.prototype.import=async function(...args){
+   const inspectFile=this.inspectFile;
+   this.inspectFile=(file,signal)=>new Promise((_resolve,reject)=>{
+    stagedFile=file;
+    signal.addEventListener('abort',()=>reject(Error('Fixture inspection interrupted')),{once:true});
+    inspected();
+   });
+   try{return await originalImport.apply(this,args);}finally{this.inspectFile=inspectFile;}
+  };
+  try{
+   await q(`(()=>{window.mediaImportResult=null;window.api.pluginsExtensionExecute('studio.media.cancelable-import',${JSON.stringify(fixtures.tone)}).then(value=>window.mediaImportResult=value,error=>window.mediaImportResult={error:error.message});return true;})()`);
+   await Promise.race([inspectionStarted,wait(3000).then(()=>{throw Error('Media inspection did not start');})]);
+   const job=(await q('window.api.pluginsExtensionStatus()')).find(item=>item.key===key);
+   assert.equal(await q(`window.api.pluginsExtensionCancelJob(${JSON.stringify(key)},${JSON.stringify(job.generation)},${JSON.stringify(job.jobs[0].operation)})`),true);
+   await until('!!window.mediaImportResult');
+   check('canceling a pending media inspection cleans up and keeps the activation running',await q(`window.mediaImportResult.canceled===true&&(await window.api.pluginsExtensionStatus()).some(item=>item.key===${JSON.stringify(key)}&&item.state==='running'&&item.jobs.length===0)`)&&!fs.existsSync(stagedFile)&&fs.existsSync(fixtures.tone));
+  }finally{ExtensionMedia.prototype.import=originalImport;}
   const before=await q('JSON.stringify(window.__fve.rawProject())');artifact=await command('make',{path:fixtures.tone,name:'Generated speech'});check('decoded generated audio returns an opaque handle and keeps the project unchanged',artifact.type==='audio'&&Math.abs(artifact.duration-.5)<.01&&!artifact.path&&!fs.existsSync(fixtures.tone)&&await q(`JSON.stringify(window.__fve.rawProject())===${JSON.stringify(before)}&&window.__fve.history().past.length===0`));
   await command('preview',{id:artifact.id});await until('!!document.querySelector("[data-extension-media-preview] video")&&document.querySelector("[data-extension-media-preview] video").readyState>=2');check('preview decodes the owned copy without autoplay',await q('document.querySelector("[data-extension-media-preview] video").paused'));await q('document.querySelector("[data-extension-media-preview] .play-btn").click()');await until('document.querySelector("[data-extension-media-preview] video").currentTime>.05');check('shared preview transport plays the generated audio',true);await q('document.querySelector("[data-extension-media-preview] .play-btn").click()');
+  await command('preview',{id:artifact.id});
+  await assert.rejects(command('release',{id:artifact.id}),/Close the preview/);
+  check('reopening the same artifact keeps its active preview protected',await q('!!document.querySelector("[data-extension-media-preview]")'));
   await win.webContents.capturePage({},{stayHidden:true,stayAwake:true}).then(image=>fs.writeFileSync(path.join(dir,'generated-preview.png'),image.toPNG()));
   await q('document.querySelector("[data-extension-media-preview] .peek-actions>.btn-primary").click()');await until('!document.querySelector("[data-extension-media-preview]")&&window.__fve.rawProject().audioClips.length===1');const owned=await q('window.__fve.rawProject().media[0]');check('preview Add adopts durable media and places it in one Undo step',owned.path.includes(path.sep+'owned'+path.sep)&&fs.existsSync(owned.path)&&await q('window.__fve.history().past.length===1'));await q('window.__fve.dispatch({type:"undo"})');await until('window.__fve.rawProject().audioClips.length===0');check('Undo removes the generated media and clip together',await q('window.__fve.rawProject().media.length===0'));await q('window.__fve.dispatch({type:"redo"})');await until('window.__fve.rawProject().audioClips.length===1');check('Redo restores usable owned media',fs.existsSync(owned.path));await q('window.__fve.dispatch({type:"undo"})');await until('window.__fve.rawProject().media.length===0');
   await q(`window.__fve.load(${JSON.stringify({...base,layerState:{'audio:0':{locked:true}}})})`);await assert.rejects(command('place',{id:artifact.id,start_sec:0}),/locked/);check('generated placement respects target locks without partial media import',await q('window.__fve.rawProject().media.length===0&&window.__fve.history().past.length===0'));await q(`window.__fve.load(${JSON.stringify(base)})`);

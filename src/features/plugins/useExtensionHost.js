@@ -30,11 +30,11 @@ export function useExtensionHost(options){
  useEffect(()=>window.api.onExtensionExportCanceled?.(({id})=>{const controller=renders.current.get(id);if(controller)controller.abort();else{canceledRenders.current.add(id);if(canceledRenders.current.size>32)canceledRenders.current.delete(canceledRenders.current.values().next().value);}}),[]);
  const cancelBefore=useCallback(id=>{const stage=stages.current.get(id);if(stage){stage.controller.abort();window.api.pluginsExtensionOperationCancel(id).catch(()=>{});}},[]);
  useEffect(()=>window.api.onExtensionOperationCanceled?.(event=>{const stage=stages.current.get(event.id);if(stage)stage.error=event.error;}),[]);
- const before=useCallback(async(kind,{source,signal,allowAgent=false,agentToken,agentSession,destination,operationId,transition}={})=>{
+ const before=useCallback(async(kind,{source,signal,allowAgent=false,agentToken,agentSession,destination,operationId,transition,authorizeCommit}={})=>{
   if(stages.current.size)throw Error('Another save/export preparation is in progress');
   const current=latest.current,base=current.getHistory(),observeOnly=['opened','created','closed'].includes(kind);if(!current.hasProject&&!observeOnly)throw Error('No project is open');
   source??=base.present;const id=operationId||crypto.randomUUID(),controller=new AbortController(),draft=new ExtensionDraft({...base,present:source},{selection:current.selection?.(),playhead:current.capture().snapshot.playhead}),stage={id,base,source,draft,controller,epoch:current.epoch,error:null};
-  stage.check=()=>{const now=latest.current,state=now.getHistory();if(controller.signal.aborted)throw Object.assign(Error('Preparation canceled'),{name:'AbortError'});if(stage.error)throw Error(stage.error);if(now.hasProject!==current.hasProject||!now.hasProject&&!observeOnly||now.epoch!==stage.epoch||!observeOnly&&!samePreparationDocument(source,base.present)||!samePreparationDocument(base.present,state.present)||state.gestureStart||(agentToken?state.agentEdit?.token!==agentToken:state.agentEdit)||now.isPreparationBusy?.(kind,allowAgent)||!draft.valid())throw Error('Project changed or is busy during preparation');return state;};
+  stage.check=()=>{const now=latest.current,state=now.getHistory();if(controller.signal.aborted)throw Object.assign(Error('Preparation canceled'),{name:'AbortError'});if(stage.error)throw Error(stage.error);authorizeCommit?.();if(now.hasProject!==current.hasProject||!now.hasProject&&!observeOnly||now.epoch!==stage.epoch||!observeOnly&&!samePreparationDocument(source,base.present)||!samePreparationDocument(base.present,state.present)||state.gestureStart||(agentToken?state.agentEdit?.token!==agentToken:state.agentEdit)||now.isPreparationBusy?.(kind,allowAgent)||!draft.valid())throw Error('Project changed or is busy during preparation');return state;};
   stages.current.set(id,stage);const preparingTimer=setTimeout(()=>setPreparing({id,kind}),180);let lease,finished=false,claimed=false,live=true;
   const abort=()=>cancelBefore(id);signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
   try{
@@ -66,10 +66,9 @@ export function useExtensionHost(options){
  },[]);
  useEffect(()=>window.api.onExtensionAgentProgress?.(event=>{const session=agentCommands.current.get(event.id);if(session)session.onProgress?.({phase:'running',stage:event.message||event.title,progress:event.fraction});}),[]);
  const [preview,setPreview]=useState(null),previewRef=useRef(null);
- previewRef.current=preview;
  const closePreview=useCallback(()=>{
   const previous=previewRef.current;previewRef.current=null;setPreview(null);
-  if(previous)window.api.pluginsExtensionPreviewClosed(previous.key,previous.item.id).catch(()=>{});
+  if(previous)window.api.pluginsExtensionPreviewClosed(previous.key,previous.item.id,previous.token).catch(()=>{});
  },[]);
  const insertPreview=useCallback(async()=>{
   const value=previewRef.current;if(!value)throw Error('Preview is closed');
@@ -79,19 +78,21 @@ export function useExtensionHost(options){
   const off=window.api.onExtensionState?.(state=>{
    const value=previewRef.current;
    if(value&&!state.some(job=>job.key===value.key&&job.generation===value.generation&&['running','activating'].includes(job.state)))closePreview();
-  });return()=>{off?.();const value=previewRef.current;if(value)window.api.pluginsExtensionPreviewClosed(value.key,value.item.id).catch(()=>{});};
+  });return()=>{off?.();const value=previewRef.current;previewRef.current=null;if(value)window.api.pluginsExtensionPreviewClosed(value.key,value.item.id,value.token).catch(()=>{});};
  },[closePreview]);
  useEffect(()=>window.api.onExtensionRequest?.(async request=>{
   try{
    const current=latest.current;
+   const identity=[request.key,request.generation,request.execution,request.jobOperation,request.id];
    if(request.method.startsWith('projects.')){
-    if(request.method==='projects.status'){if(!await window.api.pluginsExtensionAuthorize(request.key,request.generation,request.execution,request.jobOperation))throw Error('Extension callback ended');const value=await current.projectCommand(request.method,request.args,{authorize:async()=>{}});await window.api.pluginsExtensionReply({id:request.id,value});return;}
+    if(request.method==='projects.status'){if(!await window.api.pluginsExtensionAuthorize(...identity))throw Error('Extension callback ended');const value=await current.projectCommand(request.method,request.args,{authorize:async()=>{}});await window.api.pluginsExtensionReply({id:request.id,value});return;}
     if(request.operation||request.agentScope||stages.current.size)throw Error('Project lifecycle is unavailable during managed edits or preparation');
-    const authorize=async()=>{if(!await window.api.pluginsExtensionAuthorize(request.key,request.generation,request.execution,request.jobOperation))throw Error('Extension stopped or callback ended');};
-    const value=await current.projectCommand(request.method,request.args,{authorize});await window.api.pluginsExtensionReply({id:request.id,value});return;
+    const authorize=async()=>{if(!await window.api.pluginsExtensionAuthorize(...identity))throw Error('Extension stopped or callback ended');};
+    const authorizeCommit=()=>{if(!window.api.pluginsExtensionAuthorizeWrite(...identity))throw Error('Extension editor request stopped');};
+    const value=await current.projectCommand(request.method,request.args,{authorize,authorizeCommit});await window.api.pluginsExtensionReply({id:request.id,value});return;
    }
    if(request.method==='rendering.validate'){
-    if(!await window.api.pluginsExtensionAuthorize(request.key,request.generation,request.execution,request.jobOperation))throw Error('Extension callback stopped');
+    if(!await window.api.pluginsExtensionAuthorize(...identity))throw Error('Extension callback stopped');
     const {definition,mode,params,id}=request.args;fxGL().program(effectExpression(definition,params,mode),mode);
     await window.api.pluginsExtensionReply({id:request.id,value:{valid:true,id}});return;
    }
@@ -102,7 +103,7 @@ export function useExtensionHost(options){
     try{if(agentSession)agentSession.exporting=true;const value=await current.startExport({input,target,title,extensionId:request.extensionId,operationId:id,agentSession},{signal:controller.signal,onProgress:value=>window.api.pluginsExtensionExportProgress(id,value).catch(()=>{})});await window.api.pluginsExtensionReply({id:request.id,value});}finally{if(agentSession)agentSession.exporting=false;renders.current.delete(id);}return;
    }
    if(request.operation){
-    if(!await window.api.pluginsExtensionAuthorize(request.key,request.generation,request.execution,request.jobOperation))throw Error('Extension callback or job stopped');
+    if(!await window.api.pluginsExtensionAuthorize(...identity))throw Error('Extension callback or job stopped');
     const stage=stages.current.get(request.operation.id);if(!stage)throw Error('Save/export preparation is no longer active');stage.check();
     const write=['editor.apply','media.insert','captions.write','markers.apply','configuration.update','timeline.apply'].includes(request.method);if(write&&request.operation.phase!=='prepare')throw Error('Validation hooks cannot edit the document');
     const value=write?stage.draft.write(request.method,request.args,request.extensionId):stage.draft.read(request.method,request.args,request.extensionId);
@@ -118,13 +119,13 @@ export function useExtensionHost(options){
    const {snapshot,targets,rebase}=contextInput===undefined?base:current.capture(contextInput),state=current.getHistory(),project=state.present;
    if(['editor.apply','captions.write','media.insert'].includes(request.method)&&rebase)request={...request,args:rebase(request.args)};
    const canCommit=async()=>{
-    if(!await window.api.pluginsExtensionAuthorize(request.key,request.generation,request.execution,request.jobOperation)||!latest.current.hasProject||!samePreparationDocument(project,latest.current.getHistory().present)||(agentSession?latest.current.isAgentCommandBusy?.():current.isBusy()||state.agentEdit)||state.gestureStart)throw Error('Editor changed, is busy, or extension stopped');
+    if(!await window.api.pluginsExtensionAuthorize(...identity)||!latest.current.hasProject||!samePreparationDocument(project,latest.current.getHistory().present)||(agentSession?latest.current.isAgentCommandBusy?.():current.isBusy()||state.agentEdit)||state.gestureStart)throw Error('Editor changed, is busy, or extension stopped');
     checkInspector();
    };
    const commit=async action=>{
     if(agentSession)action={...action,coverExport:true};
     const next=historyReducer({past:[],present:project,future:[]},action).present;if(next===project)throw Error('Editor refused the prepared edit');
-    const lease=await window.api.pluginsExtensionCommitAcquire(request.key,request.generation,request.execution,request.jobOperation,request.inspector);let live=true;
+    const lease=await window.api.pluginsExtensionCommitAcquire(request.key,request.generation,request.execution,request.jobOperation,request.inspector,request.id);let live=true;
     try{
      if(!latest.current.hasProject||!samePreparationDocument(project,latest.current.getHistory().present)||(agentSession?latest.current.isAgentCommandBusy?.():current.isBusy()))throw Error('Editor changed while preparing the edit');
      agentSession?.check();const history=latest.current.getHistory(),candidate=carryPreparationMetadata(next,history.present);
@@ -151,7 +152,6 @@ export function useExtensionHost(options){
    else if(request.method==='editor.tools.list')value=current.editorTools.list();
    else if(request.method==='editor.tools.run'){
     if(agentSession)throw Error('Editor tools are not available while CraftAI runs this command; use editor.apply.');
-    const identity = [request.key, request.generation, request.execution, request.jobOperation];
     const check = async () => {
       if (!await window.api.pluginsExtensionAuthorize(...identity)) throw Error('Extension callback or job stopped');
     };
@@ -167,9 +167,11 @@ export function useExtensionHost(options){
    }else if(request.method==='markers.apply'){
     await canCommit();const plan=markerApply(project,current.documentScope(),request.args,current.inspect('markerTargets',request.args));if(plan.action)await commit(plan.action);value={applied:plan.applied};
    }else if(request.method==='media.preview'){
-    if(!await window.api.pluginsExtensionAuthorize(request.key,request.generation,request.execution,request.jobOperation))throw Error('Extension stopped');
+    if(!await window.api.pluginsExtensionAuthorize(...identity))throw Error('Extension stopped');
     if(!latest.current.hasProject||latest.current.capture().snapshot.documentId!==snapshot.documentId)throw Error('Project changed while opening preview');
-    closePreview();setPreview({key:request.key,generation:request.generation,item:request.args.item,documentId:snapshot.documentId,fps:project.fps,autoplay:request.args.autoplay===true});value={shown:true};
+    closePreview();
+    const next={key:request.key,generation:request.generation,item:request.args.item,token:request.args.previewToken,documentId:snapshot.documentId,fps:project.fps,autoplay:request.args.autoplay===true};
+    previewRef.current=next;setPreview(next);value={shown:true};
    }else if(request.method==='media.insert'){
     await canCommit();
     if(request.args.documentId&&request.args.documentId!==snapshot.documentId)throw Error('Project changed while previewing');
@@ -184,7 +186,7 @@ export function useExtensionHost(options){
     const input=request.args,scope=current.documentScope();if(!input||Object.keys(input).some(key=>!['documentId','projectRevision'].includes(key))||input.documentId!==scope.documentId||input.projectRevision!==scope.projectRevision)throw Error('Undo context is stale or invalid');
     await canCommit();
     if(!state.past.length)value={applied:false};else{
-     const lease=await window.api.pluginsExtensionCommitAcquire(request.key,request.generation,request.execution,request.jobOperation);let claimed=false;
+     const lease=await window.api.pluginsExtensionCommitAcquire(request.key,request.generation,request.execution,request.jobOperation,undefined,request.id);let claimed=false;
      try{
       const action=prepareExtensionUndo(state,()=>latest.current.getHistory()===state&&!latest.current.isBusy()&&(claimed=window.api.pluginsExtensionCommitApply(lease.id)),{kind:'extension',extensionId:request.extensionId});
       flushSync(()=>current.dispatch(action));if(!pluginEditsApplied(latest.current.getHistory(),action))throw Error('Undo target changed before commit');value={applied:true};

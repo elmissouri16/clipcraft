@@ -5,9 +5,26 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
  console.log('Native extension view profile: '+dir);
  const entry=path.join(source,'src/extension.ts');let body=await fs.readFile(entry,'utf8');body=body.slice(0,body.lastIndexOf('}'))+`
  await context.commands.register('post',async(input:any)=>views.get(input.id)!.postMessage(input.value));
- await context.commands.register('cancelled',()=>context.configuration.get('cancelled'));
- await context.commands.register('background-view',()=>context.configuration.get('background-view'));views.get('overview')!.onMessage(async(value:any)=>{if(value.type==='background'){setTimeout(()=>{void context.workspace.read().then(()=>context.configuration.update({key:'background-view',value:true})).catch(()=>{});},20);}});
- views.get('overview')!.onMessage(async(value:any,{signal})=>{if(value.type==='wait'){await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));await context.configuration.update({key:'cancelled',value:true});}});
+ let deferredWrite:string|undefined,canceledWrite:string|undefined,waiting=false;
+ await context.commands.register('view-write-status',async()=>({
+  awaited:await context.configuration.get('awaited-view'),
+  deferred:await context.configuration.get('background-view'),
+  canceled:await context.configuration.get('cancelled'),
+  deferredWrite,canceledWrite,waiting,
+ }));
+ views.get('overview')!.onMessage(async(value:any,{signal})=>{
+  if(value.type==='write')await context.configuration.update({key:'awaited-view',value:true});
+  if(value.type==='background')setTimeout(async()=>{
+   try{await context.configuration.update({key:'background-view',value:true});deferredWrite='saved';}
+   catch(error){deferredWrite=(error as Error).message;}
+  },20);
+  if(value.type==='wait'){
+   waiting=true;
+   await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
+   try{await context.configuration.update({key:'cancelled',value:true});canceledWrite='saved';}
+   catch(error){canceledWrite=(error as Error).message;}
+  }
+ });
  await context.commands.register('replace-notes',async()=>{const previous=views.get('notes')!;await previous.dispose();const next=await context.ui.registerView({id:'notes',title:'Replaced notes',entry:'assets/view.html'});views.set('notes',next);await previous.dispose();let rejected=false;try{await previous.postMessage({type:'proof',message:'wrong registration'});}catch{rejected=true;}await next.reveal();return {rejected};});
  await context.commands.register('bad-result',()=>({message:{bad:true}}));
  await context.commands.register('caption-required',async()=>{await new Promise(resolve=>setTimeout(resolve,250));throw Error('Select a caption before running this action.');});

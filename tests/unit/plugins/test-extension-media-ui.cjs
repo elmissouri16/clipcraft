@@ -5,6 +5,10 @@ const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:
  await fs.writeFile(path.join(source,'plugin.json'),JSON.stringify({id:'studio.media',name:'Generated media proof',publisher:'ClipCraft tests',version:'0.1.0',apiVersion:1,main:'dist/extension.cjs',contributes:{commands:[{id:'make',name:'Create media'}]}}));
  await fs.writeFile(path.join(source,'src/extension.ts'),`const fs=require('node:fs/promises');export async function activate(c:any){
  await c.commands.register('make',async(input:any)=>{const artifact=await c.media.import({path:input.path,name:input.name});await fs.unlink(input.path);return artifact;});
+ await c.commands.register('cancelable-import',async(input:string)=>{
+  try{await c.jobs.run('Import media',()=>c.media.import({path:input}));return {canceled:false};}
+  catch(error){return {canceled:(error as Error).name==='AbortError'};}
+ });
  await c.commands.register('place',(input:any)=>c.media.insert(input));
  await c.commands.register('preview',(input:any)=>c.media.preview(input));
  await c.commands.register('release',(input:any)=>c.media.release(input));

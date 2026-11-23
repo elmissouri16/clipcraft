@@ -14,9 +14,11 @@ Read a consistent snapshot, choose the editing surface that fits the change and 
 ```ts
 const doc = await context.workspace.read();   // name, size, fps, duration_sec, export_duration_sec
 let cursor: number | null = 0;
+let scope: {documentId?: string; projectRevision?: number} = {};
 while (cursor !== null) {
-  const page = await context.workspace.inspect({section: 'clips', lane: 'video', cursor, limit: 100});
+  const page = await context.workspace.inspect({section: 'clips', lane: 'video', cursor, limit: 100, ...scope});
   for (const clip of page.items) { /* id, trackId, start_sec, end_sec, mediaId, properties */ }
+  scope = {documentId: page.documentId, projectRevision: page.projectRevision};
   cursor = page.next;
 }
 ```
@@ -63,9 +65,9 @@ await context.editor.tools.run([
 - **Atomic by default.** If a call fails, the whole run is rolled back and
   `run` rejects with that call's error. With `{atomic: false}` every call runs,
   each result is returned, and a failed call has an `error` field.
-- **Validated.** Arguments are checked against each tool's schema before
-  anything is written, and every write is simulated first; an edit that would
-  break the timeline is refused.
+- **Validated.** Atomic runs check all arguments before the first edit. In a
+  non-atomic run, a call with invalid arguments returns an error in its slot.
+  The editor simulates every write and refuses edits that would break the timeline.
 - **IDs.** Tools use the project's own clip and media IDs. Read them with
   `get_project`. They are not the `c-…` handles of `editor.read`.
 - **Discover, do not hard-code.** Tool names and schemas belong to the

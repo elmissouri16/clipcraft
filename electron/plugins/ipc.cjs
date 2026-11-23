@@ -32,11 +32,11 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
     const owner=getWindow()?.webContents;if(!owner||owner.isDestroyed())return reject(Error('Editor unavailable'));
     const id=require('node:crypto').randomUUID();let timer;
     const cleanup=()=>{clearTimeout(timer);extensionCalls.delete(id);signal?.removeEventListener('abort',aborted);for(const event of ['destroyed','render-process-gone','did-navigate'])owner.removeListener(event,closed);};
-    const closed=()=>{cleanup();reject(Error('Editor closed during extension request'));},aborted=()=>{cleanup();reject(Object.assign(Error('Export canceled'),{name:'AbortError'}));};
+    const closed=()=>{cleanup();reject(Error('Editor closed during extension request'));},aborted=()=>{cleanup();reject(Object.assign(Error(request.method==='exports.render'?'Export canceled':'Extension editor request canceled'),{name:'AbortError'}));};
     if(signal?.aborted){aborted();return;}
     if(timeoutMs)timer=setTimeout(()=>{cleanup();reject(Error('Editor request timed out'));},timeoutMs);
     signal?.addEventListener('abort',aborted,{once:true});for(const event of ['destroyed','render-process-gone','did-navigate'])owner.on(event,closed);
-    extensionCalls.set(id,{resolve:value=>{cleanup();resolve(value);},reject:error=>{cleanup();reject(error);},timer,key:request.key,generation:request.generation,operation:request.operation?.id});
+    extensionCalls.set(id,{resolve:value=>{cleanup();resolve(value);},reject:error=>{cleanup();reject(error);},timer,key:request.key,generation:request.generation,execution:request.execution,jobOperation:request.jobOperation,operation:request.operation?.id});
     try{owner.send('plugins:extensionRequest',{...request,id});}catch(error){cleanup();reject(error);}
   });
   const exports=new (require('./extensionExports.cjs').ExtensionExports)({runtime:extensions,getOwner:()=>getWindow()?.webContents,requestEditor});manager.extensionExports=exports;extensions.exports=exports;
@@ -67,7 +67,7 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
       const mode=input.id.startsWith('plugin-transition:')?'transition':'effect',rows=await(mode==='effect'?manager.effects():manager.transitions()),prefix=mode==='effect'?'plugin:':'plugin-transition:';
       const definition=rows.find(row=>prefix+row.contributionId+'@'+row.digest===input.id);if(!definition)throw Error('Rendering definition is unavailable');
       const params=(await import('../../shared/pluginEffects.mjs')).effectParameters(definition,input.params);recheck();
-      const result=await requestEditor({...request,args:{id:input.id,mode,definition,params}});recheck();return result;
+      const result=await requestEditor({...request,args:{id:input.id,mode,definition,params}},{signal:callSignal});recheck();return result;
     }
     if(request.method==='host.capabilities')return require('../../shared/extensionCapabilities.cjs').capabilities();
     if(request.method==='host.read'){const tools=require('../media/ffmpeg.cjs');return {appVersion:app.getVersion(),apiVersion:1,platform:process.platform,arch:process.arch,tools:{ffmpeg:tools.ffmpegPath,ffprobe:tools.ffprobePath}};}
@@ -87,14 +87,15 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
     if(request.method==='processes.closeOutput')return processes.closeOutput(job,request.args?.id);
     if(request.method==='processes.wait')return follow(processes.wait(job,request.args?.id),()=>{try{processes.kill(job,request.args?.id);}catch{}});
     if(request.method==='processes.kill')return processes.kill(job,request.args?.id);
-    if(request.method==='media.import'){const value=await media.import(job,request.args);try{recheck();return value;}catch(error){await media.release(job,value.id).catch(()=>{});throw error;}}
+    if(request.method==='media.import'){const value=await media.import(job,request.args,{signal:callSignal});try{recheck();return value;}catch(error){await media.release(job,value.id).catch(()=>{});throw error;}}
     if(request.method==='media.release')return media.release(job,request.args?.id);
     if(request.method==='media.insert'||request.method==='media.preview'){
       const item=await media.item(job,request.args?.id,request.method==='media.insert',scope?.id);recheck();
-      if(request.method==='media.preview')media.get(job,item.id).previewing=true;
-      try{return await requestEditor({...request,args:{...request.args,item}});}catch(e){if(request.method==='media.preview')try{media.get(job,item.id).previewing=false;}catch{}throw e;}
+      const previewToken=request.method==='media.preview'?media.openPreview(job,item.id):undefined;
+      try{return await requestEditor({...request,args:{...request.args,item,previewToken}},{signal:callSignal});}
+      catch(error){if(previewToken)try{media.closePreview(job,item.id,previewToken);}catch{}throw error;}
     }
-    return requestEditor(request);
+    return requestEditor(request,{signal:callSignal});
   };
 
   app.on?.('before-quit',()=>extensions.dispose());
@@ -194,8 +195,8 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
   handle('extensionStatus',()=>extensions.status());
   handle('extensionDiagnostics',()=>({items:extensions.diagnostics(),events:extensions.events.failures.slice()}));
   handle('extensionInsertArtifact',(key,args)=>extensions.invoke({key,method:'media.insert',args}));
-  handle('extensionPreviewClosed',(key,id)=>{const job=extensions.active.get(key);if(!job)return false;try{media.get(job,id).previewing=false;extensions.emit('media.previewClosed',{extensionId:job.manifest.id,id}).catch(console.error);return true;}catch{return false;}});
-  handle('extensionCommitAcquire',(key,generation,execution,jobOperation,inspector)=>{const job=extensions.active.get(key);if(!job||job.generation!==generation)throw Error('Extension stopped');return commits.acquire(getWindow().webContents,[job],()=>extensions.executionActive(job,execution)&&(inspector===undefined||extensions.ui.verifyInspector(job,inspector))&&(jobOperation===undefined||extensions.jobsHost.available(job,jobOperation)));});
+  handle('extensionPreviewClosed',(key,id,token)=>{const job=extensions.active.get(key);if(!job)return false;try{if(!media.closePreview(job,id,token))return false;extensions.emit('media.previewClosed',{extensionId:job.manifest.id,id}).catch(console.error);return true;}catch{return false;}});
+  handle('extensionCommitAcquire',(key,generation,execution,jobOperation,inspector,requestId)=>{const job=extensions.active.get(key),authorized=()=>extensionAuthorized(key,generation,execution,jobOperation,requestId)&&(inspector===undefined||extensions.ui.verifyInspector(job,inspector));if(!authorized())throw Error('Extension editor request stopped');return commits.acquire(getWindow().webContents,[job],authorized);});
   handle('extensionCommitFinish',async(id,applied)=>{const owner=getWindow().webContents;try{await operations.finish(owner,id,applied===true);}finally{commits.finish(owner,id);}return true;});
   ipcMain.on('plugins:extensionCommitApply',(event,id)=>{let allowed=false;try{const owner=getWindow()?.webContents;if(owner&&event.sender===owner&&event.senderFrame===owner.mainFrame&&commits.apply(owner,id)){operations.claimed(owner,id);allowed=true;}}catch{}event.returnValue=allowed;});
   handle('extensionOperationBegin',input=>operations.begin(getWindow().webContents,input));
@@ -203,7 +204,8 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
   handle('extensionOperationComplete',id=>operations.completeEmpty(getWindow().webContents,id));
   handle('extensionOperationCancel',id=>operations.cancel(getWindow().webContents,id));
   handle('extensionExportProgress',(id,input)=>exports.progress(getWindow().webContents,id,input));
-  const extensionAuthorized = (key, generation, execution, jobOperation) => {
+  const extensionAuthorized = (key, generation, execution, jobOperation, requestId) => {
+    if(requestId!==undefined){const call=extensionCalls.get(requestId);if(!call||call.key!==key||call.generation!==generation||call.execution!==execution||call.jobOperation!==jobOperation)return false;}
     const job = extensions.active.get(key);
     return !!job && job.generation === generation && ['running', 'activating'].includes(job.state)
       && extensions.executionActive(job, execution) && (jobOperation === undefined || extensions.jobsHost.available(job, jobOperation));
