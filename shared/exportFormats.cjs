@@ -15,4 +15,18 @@ function exportSelection(input={}){
  if(input.codec!==undefined&&!format.codecs.includes(input.codec))throw Error('Video codec is incompatible with the selected export format');
  return format;
 }
-module.exports={VIDEO_FORMATS,videoFormat,formatFromPath,exportSelection};
+function exportRangeFrames(range, duration, fps) {
+ const frameCount = Math.max(1, Math.round(duration * fps));
+ if (!range) return {frameCount, startFrame: 0, endFrame: frameCount};
+ // Frame timestamps mark when a picture becomes visible. Keep the picture
+ // already on screen at the range start, including just before a cut.
+ const start = range.start * fps;
+ const startFrame = Math.min(frameCount - 1, Math.floor(start + Number.EPSILON * Math.max(1, start)));
+ const end = Math.min(range.end, duration) * fps;
+ // After rebasing to zero, include every frame whose timestamp precedes the
+ // requested duration. The absolute end can round away the last such frame.
+ const span = Math.max(1, Math.ceil(end - start - Number.EPSILON * Math.max(1, end)));
+ const endFrame = Math.min(frameCount, startFrame + span);
+ return {frameCount, startFrame, endFrame};
+}
+module.exports={VIDEO_FORMATS,videoFormat,formatFromPath,exportSelection,exportRangeFrames};

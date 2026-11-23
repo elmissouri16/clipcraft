@@ -19,7 +19,9 @@ const p = { ...emptyProject(), name: 'My video', width: 160, height: 96, fps: 12
 const before = JSON.stringify(p), plan = agentExportPlan(p, { quality: 'medium', codec: 'h264', crf: 24, fps: 24, resolution: 480, encoder_preset: 'ultrafast' });
 assert.equal(JSON.stringify(p), before);assert.equal(plan.effective.crf, 24);assert.equal(plan.effective.outW, 160);assert.equal(plan.effective.outFps, 24);
 const section = agentExportPlan(p, { review: true, start_sec: 1, end_sec: 3 });
-assert.deepEqual([section.project.videoClips[0].in, section.project.videoClips[0].out], [1, 3]);assert.equal(section.project.textClips[0].start, 0);
+assert.deepEqual(section.range, { start: 1, end: 3 });
+assert.deepEqual(section.project.videoClips, p.videoClips);
+assert.deepEqual(section.project.textClips, p.textClips);
 assert.equal(p.layerState['video:0'].locked, true);
 assert.throws(() => agentExportPlan(p, { fps: 27 }), /fps/);
 assert.throws(() => agentExportPlan(p, { quality: 'invented' }), /quality/);

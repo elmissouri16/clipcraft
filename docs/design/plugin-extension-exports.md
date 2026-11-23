@@ -31,11 +31,14 @@ console.log(result.file, result.metadata.duration_sec);
 ## Input and output
 
 The call exports the full renderable timeline unless `range` specifies a section.
-Sections may exceed the agent review limit of 30 seconds, but must remain inside
-the timeline and be representable by the normal timeline slicing rules. A slice
-does not unlock or cut the actual project. Captions and other free clips shift
-with the section. `documentId`, when supplied, must identify the open document.
-No project on Home is an error.
+Sections may exceed the agent review limit of 30 seconds. Choose both boundaries
+inside the timeline. The encoder trims the composed video and mixed audio, so
+transitions, captions, animation and fades retain their timing when a boundary
+falls partway through them. The first video frame shows the picture visible at
+the requested start time. You can export a section with other source files
+offline as long as they contribute no picture or sound to that section. The project
+stays editable with its original timeline. Supply `documentId` to target the open document. Open a project before
+calling the API from Home.
 
 | Option | Values / behavior |
 | --- | --- |

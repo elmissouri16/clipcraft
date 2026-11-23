@@ -1,5 +1,5 @@
 const { audioFadeFilters, audioAutomationFilters } = require('../audio/fades.cjs');
-const {videoFormat,formatFromPath}=require('../../shared/exportFormats.cjs');
+const {videoFormat,formatFromPath,exportRangeFrames}=require('../../shared/exportFormats.cjs');
 // Builds FFmpeg arguments for exporting a project to MP4.
 // Media and argument helpers also run from plain Node for standalone tests.
 const fs = require('fs');
@@ -762,6 +762,17 @@ function buildExportArgs(project, outFile, opts = {}) {
     const start = Math.max(0, c.start);
     if (start >= total - 0.01) return;
     const tag = `o${j}`;
+    const compositeOverlay = () => {
+      filters.push(...layers.composite({ base: cv, layer: `op${j}`, blend: c.blend, tag, out: `ov${j}`, rgb: true, active:[start,start+len] }));
+      cv = `ov${j}`;
+      rgbComposited = true;
+    };
+    if (c.gap) {
+      // Preserve the overlay stack's color path without opening an unused source.
+      filters.push(`color=c=black@0:s=${W}x${H}:r=${fps}:d=${num(total)},format=rgba[op${j}]`);
+      compositeOverlay();
+      return;
+    }
     const startFrame = Math.round(start * fps);
     const src = pictureSource(c, m, len, fps, addInput, filters, `o${j}`, W, H, start - startFrame / fps);
     // A trim/speed conversion can end between frame ticks (especially an EOF
@@ -781,9 +792,7 @@ function buildExportArgs(project, outFile, opts = {}) {
     // Transparent frames before and after, so the layer lines up with the video frame for frame.
     const after = Math.max(0, total - start - len);
     filters.push(`[${layer.out}]tpad=start=${startFrame}:stop_duration=${num(after)}:start_mode=add:stop_mode=add:color=black@0,trim=duration=${num(total)}[op${j}]`);
-    filters.push(...layers.composite({ base: cv, layer: `op${j}`, blend: c.blend, tag, out: `ov${j}`, rgb: true, active:[start,start+len] }));
-    cv = `ov${j}`;
-    rgbComposited = true;
+    compositeOverlay();
     if (m.hasAudio && !c.muted && m.type === 'video') {
       const enhP = enhancePathOf(c);
       overlayAudio.push({ idx: enhP ? addInput(['-i', enhP]) : idx, c, len, start, sp, enh: !!enhP });
@@ -840,8 +849,18 @@ function buildExportArgs(project, outFile, opts = {}) {
   // Framesync can omit the final frame's duration after compositing. Sample the
   // same exact output grid as the raw render path, retaining the last picture
   // through the final tick instead of ending early while audio continues.
-  const outputFrames = Math.max(1, Math.round(total * eff.outFps));
-  stage.push('tpad=stop_mode=clone:stop_duration=1', `trim=end_frame=${outputFrames}`, `setpts=N/(${eff.outFps}*TB)`);
+  let duration = total;
+  const range = opts.range;
+  if (range) {
+    const { start, end } = range;
+    if (![start, end].every(Number.isFinite) || start < 0 || start >= total || end <= start || end > total + 1e-6) throw Error('Invalid export range');
+    duration = Math.min(end, total) - start;
+    const startSample = Math.round(start * AUDIO_RATE), endSample = Math.round(Math.min(end, total) * AUDIO_RATE);
+    filters.push(`[${ca}]atrim=start_sample=${startSample}:end_sample=${Math.max(startSample + 1, endSample)},asetpts=PTS-STARTPTS[sectionaudio]`);
+    ca = 'sectionaudio';
+  }
+  const {startFrame, endFrame} = exportRangeFrames(range, total, eff.outFps);
+  stage.push('tpad=stop_mode=clone:stop_duration=1', `trim=start_frame=${startFrame}:end_frame=${endFrame}`, `setpts=N/(${eff.outFps}*TB)`);
   if (stage.length) { filters.push(`[${cv}]${stage.join(',')}[ovfinal]`); outLabel = 'ovfinal'; }
 
   const args = [
@@ -857,12 +876,12 @@ function buildExportArgs(project, outFile, opts = {}) {
     // tag it explicitly — untagged yuv420p otherwise probes as color_* "unknown".
     '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
     '-c:a', videoFormat(eff.format).audioCodec, '-b:a', `${eff.audioKbps}k`,
-    '-t', num(total),
+    '-t', range ? sec6(Math.max(1 / AUDIO_RATE, duration)) : num(total),
     ...(['mp4','mov'].includes(eff.format)?['-movflags', '+faststart']:[]),
     '-progress', 'pipe:1', '-nostats',
     '-f',videoFormat(eff.format).muxer,outFile,
   ];
-  return { args, total };
+  return { args, total: duration };
 }
 
 // Audio-only export: main track (with crossfades), overlay sound and the audio track, mixed like the video export.
@@ -1168,7 +1187,7 @@ function runExport(project, outFile, onProgress, runOpts = {}) {
   const stopped = () => Object.assign(new Error('Export canceled.'), {name:'AbortError'});
   const once = (encoder) => new Promise((resolve, reject) => {
     if (canceled) return reject(stopped());
-    const { args, total } = buildExportArgs(withAssets, workingFile, { encoder });
+    const { args, total } = buildExportArgs(withAssets, workingFile, { encoder, range: runOpts.range });
     proc = spawn(ffmpegPath, graphFile(args, tmpDir), { windowsHide: true });
     onProgress?.(0,{encoder});
     // Perf mode (Low-End): run the encoder below normal priority so the PC stays

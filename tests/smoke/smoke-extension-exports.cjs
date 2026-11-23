@@ -43,9 +43,23 @@ module.exports=async(win,app,dir)=>{
   const bitmap=frame(full,.6,'encoded-caption').getBitmap();let bright=0;for(let i=0;i<bitmap.length;i+=4)if(bitmap[i]>180&&bitmap[i+1]>180&&bitmap[i+2]>180)bright++;result.brightPixels=bright;check('hook-prepared caption appears in the actual SDK video',bright>30);await close();
   const imported=await command('import',full);check('rendered files work with normal extension media import/preview',imported.type==='video'&&imported.duration>1.9&&await q('!!document.querySelector("[data-extension-media-preview]")'));await q(`document.querySelector('[data-extension-media-preview] button[aria-label="Back to the project (Esc)"]')?.click()`);await until('!document.querySelector("[data-extension-media-preview]")');
   const old=fs.readFileSync(full),refused=await render({file_path:full});check('existing output requires explicit overwrite',/already exists/.test(refused.error)&&fs.readFileSync(full).equals(old));
-  if(process.platform==='darwin'&&!process.env.FVE_PLAIN_FRAME_PIPES){await command('mode','none');injectFifoExit=true;const failed=await render({file_path:full,overwrite:true,range:{start_sec:0,end_sec:.5},encoder_preset:'ultrafast'});result.fifoExit={...fifoExit,result:failed};check('encoder exit between FIFO probe and open returns an error without freezing or replacing output',!!fifoExit&&!failed.ok&&/Text layer|stopped|FFmpeg/i.test(failed.error)&&fs.readFileSync(full).equals(old));await close();check('editor responds after the injected FIFO reader exit',await q('window.__fve.rawProject().id==="extension-render"'));}
+  if(process.platform==='darwin'&&!process.env.FVE_PLAIN_FRAME_PIPES){
+   await command('mode','none');
+   // Use an uncached text raster so this request actually opens a FIFO.
+   await q('window.__fve.dispatch({type:"setProject",patch:{width:322}})');
+   injectFifoExit=true;
+   const failed=await render({file_path:full,overwrite:true,range:{start_sec:0,end_sec:.5},encoder_preset:'ultrafast'});
+   result.fifoExit={...fifoExit,result:failed};
+   check('encoder exit between FIFO probe and open returns an error without freezing or replacing output',!!fifoExit&&!failed.ok&&/Text layer|stopped|FFmpeg/i.test(failed.error)&&fs.readFileSync(full).equals(old));
+   await close();check('editor responds after the injected FIFO reader exit',await q('window.__fve.rawProject().id==="extension-render"'));
+   await q('window.__fve.dispatch({type:"setProject",patch:{width:320}})');
+  }
   await command('mode','none');const section=path.join(dir,'section.mp4'),ranged=await render({file_path:section,range:{start_sec:.8,end_sec:1.6},bitrate_mbps:1.5,encoder_preset:'ultrafast'});assert.ok(ranged.ok,ranged.error);const sectionProbe=await ff.probe(section);check('arbitrary section render uses exact timeline boundaries',Math.abs(sectionProbe.duration-.8)<.1&&ranged.settings.mode==='bitrate'&&ranged.settings.bitrateMbps===1.5);const start=frame(section,.05,'section-start').getBitmap(),end=frame(section,.6,'section-end').getBitmap();check('section output contains the expected source frames',start[0]>start[2]+80&&end[2]>end[0]+80);await close();
   result.formats=[];
+  const beforeCut=await render({file_path:path.join(dir,'before-cut.mp4'),range:{start_sec:.96,end_sec:.99},encoder_preset:'ultrafast',showCompletion:false});
+  assert.ok(beforeCut.ok,beforeCut.error);
+  const beforeCutPixel=frame(beforeCut.file,0,'before-cut').getBitmap();
+  check('a sub-frame range before a cut starts with the picture already on screen',beforeCutPixel[0]>beforeCutPixel[2]+80);
   for(const format of ['mov','mkv','webm']){
    const file=path.join(dir,'native-format.'+format),value=await render({format,file_path:file,range:{start_sec:0,end_sec:1.5},crf:18,encoder_preset:'ultrafast',showCompletion:false});assert.ok(value.ok,value.error);const probed=await ff.probe(file),header=fs.readFileSync(file).subarray(0,128);result.formats.push({format,result:value,probe:probed});
    check('SDK '+format+' uses the actual native container and codecs',value.settings.format===format&&probed.vcodec===(format==='webm'?'vp9':'h264')&&probed.acodec===(format==='webm'?'opus':'aac')&&value.metadata.container===probed.container&&Math.abs(probed.duration-1.5)<.1&&(format==='mov'?header.includes(Buffer.from('qt  ')):header.includes(Buffer.from(format==='webm'?'webm':'matroska'))));
@@ -53,6 +67,64 @@ module.exports=async(win,app,dir)=>{
   }
   const incompatible=await render({format:'webm',file_path:path.join(dir,'wrong-format.mp4')});check('SDK refuses mismatched output suffix before publication',/extension/.test(incompatible.error)&&!fs.existsSync(path.join(dir,'wrong-format.mp4')));
   const chosenDefault=await render({format:'webm',name:'WebM default',encoder_preset:'ultrafast',showCompletion:false});check('SDK default output selection uses the requested format extension',chosenDefault.ok&&chosenDefault.file.endsWith('.webm')&&chosenDefault.settings.codecFamily==='vp9');
+  const tone=path.join(dir,'off-range-tone.wav');
+  fs.writeFileSync(tone,require('../fixtures/extensionAudio.cjs').wav());
+  const extraMedia=[
+   {...project.media[0],id:'prefix-source',name:'Prefix source'},
+   {...project.media[1],id:'suffix-source',name:'Suffix source'},
+   {...project.media[1],id:'overlay-source',name:'Overlay source'},
+   {id:'tone-source',name:'Tone source',path:tone,type:'audio',hasAudio:true,duration:.5},
+  ];
+  const fadeProject={...project,id:'transition-section',exportSettings:{preset:'custom',format:'mkv',custom:{codec:'vp9'}},
+   media:[...project.media,...extraMedia],
+   videoClips:[
+    {id:'prefix',mediaId:'prefix-source',in:0,out:1,speed:1},
+    {...project.videoClips[0],out:3},
+    {...project.videoClips[1],out:3,transition:{type:'fade',duration:1}},
+    {id:'suffix',mediaId:'suffix-source',in:0,out:1,speed:1},
+   ],
+   overlayClips:[{id:'later-overlay',mediaId:'overlay-source',start:4.5,in:0,out:1,speed:1}],
+   audioClips:[{id:'earlier-tone',mediaId:'tone-source',start:.5,in:0,out:.5,speed:1}],
+  };
+  await q(`window.__fve.load(${JSON.stringify(fadeProject)})`);
+  const fadeFull=path.join(dir,'full-fade.mp4'),fadeSection=path.join(dir,'fade-section.mp4'),vp9File=path.join(dir,'inherited-vp9.mkv');
+  const fadeRange={start_sec:3.25,end_sec:3.75},renderOptions={encoder_preset:'ultrafast',showCompletion:false};
+  const fullFadeResult=await render({...renderOptions,file_path:fadeFull});
+  assert.ok(fullFadeResult.ok,fullFadeResult.error);
+  const offlineProject={...fadeProject,media:fadeProject.media.map(item=>extraMedia.includes(item)?{...item,path:path.join(dir,'offline-'+item.id+path.extname(item.path))}:item)};
+  await q(`window.__fve.load(${JSON.stringify(offlineProject)})`);
+  const sectionFadeResult=await render({...renderOptions,file_path:fadeSection,range:fadeRange});
+  assert.ok(sectionFadeResult.ok,sectionFadeResult.error);
+  const pixel=(file,at,name)=>[...frame(file,at,name).getBitmap().subarray(0,3)];
+  const samePixel=(a,b)=>a.every((channel,index)=>Math.abs(channel-b[index])<12);
+  const opening=pixel(fadeFull,3.25,'full-fade-opening'),closing=pixel(fadeFull,3.5,'full-fade-closing');
+  check('a section within a fade matches the source timeline with unrelated media offline',!samePixel(opening,closing)&&samePixel(opening,pixel(fadeSection,0,'section-fade-opening'))&&samePixel(closing,pixel(fadeSection,.25,'section-fade-closing'))&&Math.abs((await ff.probe(fadeSection)).duration-.5)<.08);
+  const inheritedVp9=await render({...renderOptions,file_path:vp9File,range:fadeRange,crf:60});
+  check('Matroska export accepts CRF 60 with inherited VP9',inheritedVp9.ok&&inheritedVp9.settings.crf===60&&(await ff.probe(vp9File)).vcodec==='vp9');
+  const missingTransitionSource={...offlineProject,media:offlineProject.media.map(item=>item.id==='red'?{...item,path:path.join(dir,'missing-red.png')}:item)};
+  await q(`window.__fve.load(${JSON.stringify(missingTransitionSource)})`);
+  const missingSection=path.join(dir,'missing-section.mp4');
+  const missingResult=await render({...renderOptions,file_path:missingSection,range:fadeRange});
+  check('a missing source inside the transition blocks export',!missingResult.ok&&/missing/i.test(missingResult.error)&&!fs.existsSync(missingSection));
+  await close();
+  const cutProject={...project,id:'range-cut-grid',fps:30};
+  await q(`window.__fve.load(${JSON.stringify(cutProject)})`);
+  const cutFile=path.join(dir,'range-across-cut.mp4');
+  const cut=await render({...renderOptions,file_path:cutFile,range:{start_sec:.976,end_sec:1.014}});
+  assert.ok(cut.ok,cut.error);
+  const afterCutPixel=pixel(cutFile,.033,'range-second-frame');
+  check('a short range across a cut includes the picture after the cut',afterCutPixel[2]>afterCutPixel[0]+80);
+  const offGrid={...cutProject,id:'range-ignores-offline',media:cutProject.media.map((item,index)=>index?item:{...item,path:path.join(dir,'offline-still.png')}),
+   videoClips:[{...cutProject.videoClips[0],out:1.01},cutProject.videoClips[1]],
+   effectClips:[{id:'missing-later-effect',fx:'plugin:sample.pack/wash@'+'a'.repeat(64),start:1.5,duration:.5,strength:1}],
+  };
+  await q(`window.__fve.load(${JSON.stringify(offGrid)})`);
+  const afterFile=path.join(dir,'range-ignores-offline.mp4');
+  const afterCut=await render({...renderOptions,file_path:afterFile,range:{start_sec:1.001,end_sec:1.008}});
+  assert.ok(afterCut.ok,afterCut.error);
+  const visiblePixel=pixel(afterFile,0,'range-ignores-offline');
+  check('a range skips an offline still and a missing effect outside the rendered frames',visiblePixel[2]>visiblePixel[0]+80);
+  await q(`window.__fve.load(${JSON.stringify(current)})`);
   await ui.click('.topbar .btn-export:not(.caret)');await until('!!document.querySelector(".export-ready")');
   const chooseFormat=async name=>{await ui.click('.export-ready [aria-label="Output format"]');await until('!!document.querySelector("[role=option]")');await q(`(()=>{const node=[...document.querySelectorAll('[role=option]')].find(node=>node.textContent.trim()===${JSON.stringify(name)});node.click();})()`);};
   await chooseFormat('QuickTime MOV');await q(`(()=>{const node=[...document.querySelectorAll('.export-ready button')].find(node=>node.textContent.startsWith('Browse'));node.click();})()`);await until('document.querySelector(".x-path").textContent.endsWith("ui-export.mov")');

@@ -35,6 +35,7 @@ function fxClipsOf(project) {
     if (!l.clip.gap) for (const [from, to] of pixelEffectRanges(project, l.clip, l.start, l.end - l.start, fps)) out.push({ track: 'video', clip: l.clip, start: l.start, len: to - from, from, to });
   }
   for (const c of project.overlayClips || []) {
+    if (c.gap) continue;
     const len = (c.out - c.in) / (c.speed || 1);
     for (const [from, to] of pixelEffectRanges(project, c, c.start, len, fps)) out.push({ track: 'overlay', clip: c, start: c.start, len: to - from, from, to });
   }
