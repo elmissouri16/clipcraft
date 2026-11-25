@@ -18,6 +18,12 @@ const run = (file, args, signal) => new Promise((resolve, reject) => {
   signal?.addEventListener('abort', () => child.kill('SIGKILL'), { once: true });
 });
 
+// Chromium needs a VP9 alpha preview of the lossless QuickTime render.
+function encodeGraphicPreview(ffmpegPath, input, output, signal) {
+  return run(ffmpegPath, ['-v', 'error', '-y', '-i', input, '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-b:v', '0', '-crf', '30',
+    '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1', '-auto-alt-ref', '0', output], signal);
+}
+
 // Throws a message the agent can act on, or returns the normalized job.
 function validate(job) {
   const { code, inputs = {}, fonts = [], images = [], width, height, fps = 30, duration_sec } = job || {};
@@ -140,8 +146,7 @@ class GraphicsService {
         const out = await this.renderGraphic({ ffmpegPath: this.ffmpegPath, ...job, dir: work, signal, onProgress });
         stats = out.stats;
         const t = Date.now();
-        await run(this.ffmpegPath, ['-v', 'error', '-y', '-i', out.file, '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-b:v', '0', '-crf', '30',
-          '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1', '-auto-alt-ref', '0', path.join(work, 'preview.webm')], signal);
+        await encodeGraphicPreview(this.ffmpegPath, out.file, path.join(work, 'preview.webm'), signal);
         stats.preview_ms = Date.now() - t;
         fs.writeFileSync(path.join(work, 'meta.json'), JSON.stringify({ version: VERSION, width: job.width, height: job.height, fps: job.fps, frames: job.frames, stats }));
         fs.rmSync(dir, { recursive: true, force: true });
@@ -165,4 +170,4 @@ class GraphicsService {
   }
 }
 
-module.exports = { CACHE_MAX_BYTES, GraphicsService, validate, VERSION };
+module.exports = { CACHE_MAX_BYTES, GraphicsService, encodeGraphicPreview, validate, VERSION };

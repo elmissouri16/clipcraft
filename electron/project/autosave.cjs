@@ -32,9 +32,9 @@ const chatPath = (root, id) => (ID_OK.test(String(id || '')) ? path.join(root, '
 const removeChat = (root, id) => { const f = chatPath(root, id); if (f) { try { fs.unlinkSync(f); } catch { /* none */ } } };
 const indexPath = (root) => path.join(root, 'index.json');
 
-function writeJsonAtomic(file, obj) {
+function writeJsonAtomic(file, obj, indent) {
   const tmp = `${file}.part`;
-  fs.writeFileSync(tmp, JSON.stringify(obj), 'utf8');
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, indent), 'utf8');
   fs.renameSync(tmp, file);
 }
 
@@ -211,4 +211,34 @@ function slotForFile(root, filePath) {
   return listSlots(root).find((e) => e.file === filePath) || null;
 }
 
-module.exports = { CAP, fileStamp, fileChangedSince, writeSlot, writeSlotChat, readSlot, listSlots, deleteSlot, slotForFile, slotPath, chatPath };
+// Rename the document title. A file and its slot can hold different revisions,
+// so change the title in each without copying one revision over the other.
+function renameProject(root, id, file, name) {
+  name = typeof name === 'string' ? name.trim() : '';
+  if (!name || name.length > 120 || (file && (typeof file !== 'string' || !path.isAbsolute(file)))) return null;
+  const slotFile = id ? slotPath(root, id) : null;
+  const raw = slotFile && readText(slotFile);
+  const slot = raw ? JSON.parse(raw) : null;
+  if (id && (!slot?.project || slot.id !== id || (slot.file || null) !== (file || null))) return null;
+
+  if (file && fs.existsSync(file)) {
+    const json = fs.readFileSync(file, 'utf8');
+    if (!require('./projectfile.cjs').isProjectDocument(json)) return null;
+    const stale = fileChangedSince(slot, root);
+    const project = JSON.parse(json);
+    writeJsonAtomic(file, { ...project, name }, /^\{\r?\n([ \t]+)"/.exec(json)?.[1]);
+    if (slot && !stale) slot.fileStamp = fileStamp(file);
+  } else if (!slot) {
+    return null;
+  }
+  if (slot) {
+    slot.title = name;
+    slot.project.name = name;
+    writeJsonAtomic(slotFile, slot);
+    const updated = listSlots(root).map(entry => entry.id === id ? { ...entry, title: name } : entry);
+    writeJsonAtomic(indexPath(root), updated);
+  }
+  return { name };
+}
+
+module.exports = { CAP, fileStamp, fileChangedSince, writeSlot, writeSlotChat, readSlot, listSlots, deleteSlot, slotForFile, slotPath, chatPath, renameProject };

@@ -18,6 +18,24 @@ const rec = (id, title, updatedAt, extra = {}) => ({
 
 {
   const root = tmp();
+  const file = path.join(root, 'rename.clipcraft.json');
+  const initial = { id: 'rename', name: 'Before', media: [], videoClips: [] };
+  fs.writeFileSync(file, JSON.stringify(initial));
+  store.writeSlot(root, rec('rename', 'Before', 1000, { file }));
+  assert.deepEqual(store.renameProject(root, 'rename', file, '  First rename '), { name: 'First rename' });
+  assert.equal(store.fileChangedSince(store.readSlot(root, 'rename'), root), false);
+  assert.equal(store.listSlots(root)[0].title, 'First rename');
+
+  const external = { ...initial, markers: [{ label: 'External edit' }] };
+  fs.writeFileSync(file, JSON.stringify(external));
+  assert.deepEqual(store.renameProject(root, 'rename', file, 'Second rename'), { name: 'Second rename' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { ...external, name: 'Second rename' });
+  assert.equal(store.fileChangedSince(store.readSlot(root, 'rename'), root), true);
+  assert.equal(store.renameProject(root, 'rename', file, '  '), null);
+}
+
+{
+  const root = tmp();
   // write/read roundtrip
   const e = store.writeSlot(root, rec('p1', 'Alpha', 1000));
   assert.equal(e.id, 'p1');

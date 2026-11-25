@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { Film, FolderOpen, Import, LayoutGrid, List, Monitor, Search, Trash2, X, Settings } from 'lucide-react';
+import { Film, FolderOpen, Import, LayoutGrid, LayoutTemplate, List, Monitor, Pencil, Search, Trash2, X, Settings } from 'lucide-react';
+import { TemplateDialog } from '../../features/templates/components/TemplateDialog.jsx';
 import { t, tn, formatDate, formatDateTime } from '../../i18n/index.js';
 
 // ClipCraft home: a header with the three ways in (open, import, record), a compact row of formats
@@ -100,9 +101,52 @@ function RemoveDialog({ project, onCancel, onConfirm }) {
   );
 }
 
+function CardActions({ name, onRename, onRemove }) {
+  return <div className="home-card-actions">
+    <button type="button" className="icon-btn" aria-label={t('home.rename_named', { name })} title={t('home.rename')} onClick={onRename}><Pencil size={14} /></button>
+    <button type="button" className="icon-btn home-card-x" aria-label={t('settings.remove_name', { name })} title={t('home.remove')} onClick={onRemove}><X size={15} /></button>
+  </div>;
+}
+
+function RenameDialog({ item, onClose, onSave }) {
+  const [name, setName] = useState(item.name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const valid = name.trim() && name.trim() !== item.name;
+  const submit = async event => {
+    event.preventDefault();
+    if (!valid || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onSave(item.entry, name.trim());
+      onClose();
+    } catch (error) {
+      setError(error.message);
+      setBusy(false);
+    }
+  };
+  return <TemplateDialog title={t(item.template ? 'home.rename_template' : 'home.rename_project')} busy={busy} onClose={onClose}>
+    <form className="home-rename-form" onSubmit={submit}>
+      <label className="template-name">
+        {t('home.name')}
+        <input autoFocus value={name} onFocus={event => event.currentTarget.select()} maxLength={120} disabled={busy}
+          onChange={event => setName(event.target.value)} />
+      </label>
+      {error && <p className="home-rename-error" role="alert">{error}</p>}
+      <div className="modal-actions template-save-actions">
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>{t('app.cancel')}</button>
+        <button type="submit" className="btn btn-primary" disabled={!valid || busy}>{t('home.rename')}</button>
+      </div>
+    </form>
+  </TemplateDialog>;
+}
+
+const matches = (name, ratio, query) => (name || '').toLowerCase().includes(query) || (ratio || '').includes(query);
+
 const readView = () => { try { return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid'; } catch { return 'grid'; } };
 
-export default function HomeScreen({ recents, onNew, onOpen, onOpenRecent, onRemoveRecent, onImportMedia, onRecordStart, unsavedNote, onRestoreUnsaved, onDiscardUnsaved, agentBadge = null, onSettings }) {
+export default function HomeScreen({ recents, templates = [], onUseTemplate, onRemoveTemplate, onRenameTemplate, onRenameRecent, onNew, onOpen, onOpenRecent, onRemoveRecent, onImportMedia, onRecordStart, unsavedNote, onRestoreUnsaved, onDiscardUnsaved, agentBadge = null, onSettings }) {
   const [fps, setFps] = useState(30);
   // The full app version (package.json via app:version), shown the same way as in About.
   const [version, setVersion] = useState('');
@@ -112,10 +156,18 @@ export default function HomeScreen({ recents, onNew, onOpen, onOpenRecent, onRem
   const [view, setView] = useState(readView);
   const chooseView = (v) => { setView(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* the choice just isn't remembered */ } };
   const [query, setQuery] = useState('');
+  const [section, setSection] = useState('projects');
+  const [renaming, setRenaming] = useState(null);
+  const showTemplates = section === 'templates';
+  const chooseSection = next => { setSection(next); setQuery(''); };
   const q = query.trim().toLowerCase();
-  const shown = q ? recents.filter((r) => (r.name || '').toLowerCase().includes(q) || (r.ratio || '').includes(q)) : recents;
+  const shown = q ? recents.filter(r => matches(r.name, r.ratio, q)) : recents;
+  const shownTemplates = q ? templates.filter(template => matches(template.title, template.ratio, q)) : templates;
+  const searchKey = showTemplates ? 'home.search_templates' : 'home.search_projects';
   const latest = recents[0] || null;
   const [removing, setRemoving] = useState(null); // the project awaiting confirmation
+
+  const [removingTemplate, setRemovingTemplate] = useState(null);
 
   return (
     <div className="home">
@@ -173,34 +225,65 @@ export default function HomeScreen({ recents, onNew, onOpen, onOpenRecent, onRem
           </div>
         </section>
 
-        <section className="home-section home-recents" aria-labelledby="home-recent-title">
+        <section className={`home-section ${showTemplates ? 'home-templates' : 'home-recents'}`}
+          aria-label={t(showTemplates ? 'templates.my_templates' : 'home.projects')}>
           <div className="home-section-head">
-            <h2 id="home-recent-title">{t('home.projects')} {recents.length > 0 && <span className="home-count">{recents.length}</span>}</h2>
-            {recents.length > 0 && (
+            <div className="home-seg home-library-tabs" role="group" aria-label={t('home.library_view')}>
+              <button type="button" className={!showTemplates ? 'on' : ''} aria-pressed={!showTemplates}
+                onClick={() => chooseSection('projects')}><Film size={15} /> {t('home.projects')}</button>
+              <button type="button" className={showTemplates ? 'on' : ''} aria-pressed={showTemplates}
+                onClick={() => chooseSection('templates')}><LayoutTemplate size={15} /> {t('home.templates')}</button>
+            </div>
+            {(showTemplates ? templates.length > 0 : recents.length > 0) && (
               <div className="home-tools">
                 <span className="home-search-wrap">
                   <Search size={14} aria-hidden="true" />
-                  <input type="search" className="home-search" placeholder={t('home.search_projects')} value={query}
-                    onChange={(e) => setQuery(e.target.value)} aria-label={t('home.search_recent_projects')} />
+                  <input type="search" className="home-search" placeholder={t(searchKey)} value={query}
+                    onChange={e => setQuery(e.target.value)} aria-label={t(showTemplates ? searchKey : 'home.search_recent_projects')} />
                 </span>
-                <span className="home-seg home-view" role="group" aria-label={t('home.project_view')}>
+                {!showTemplates && <span className="home-seg home-view" role="group" aria-label={t('home.project_view')}>
                   <button type="button" className={view === 'grid' ? 'on' : ''} aria-pressed={view === 'grid'} aria-label={t('home.grid_view')} title={t('home.grid')} onClick={() => chooseView('grid')}><LayoutGrid size={14} /></button>
                   <button type="button" className={view === 'list' ? 'on' : ''} aria-pressed={view === 'list'} aria-label={t('home.list_view')} title={t('home.list')} onClick={() => chooseView('list')}><List size={14} /></button>
-                </span>
+                </span>}
               </div>
             )}
           </div>
 
-          {!recents.length && (
+          {showTemplates && <>
+            {!templates.length && <div className="home-empty">
+              <LayoutTemplate size={22} aria-hidden="true" />
+              <p><b>{t('home.no_templates_yet')}</b></p>
+              <p className="muted">{t('home.save_project_as_template')}</p>
+            </div>}
+            {templates.length > 0 && !shownTemplates.length && <p className="home-none muted">{t('home.no_templates_match', { query })}</p>}
+            {shownTemplates.length > 0 && <div className="home-grid">
+              {shownTemplates.map(template => (
+                <div key={template.id} className="home-card home-template-card">
+                  <button type="button" className="home-card-open" onClick={() => onUseTemplate(template.id)}
+                    aria-label={t('templates.use_named', { title: template.title })}>
+                    <span className="home-card-thumb"><LayoutTemplate size={26} aria-hidden="true" /></span>
+                    <span className="home-card-body">
+                      <b className="home-card-name" dir="auto">{template.title}</b>
+                      <span className="home-card-meta">{template.ratio} · {t('templates.use')}</span>
+                    </span>
+                  </button>
+                  <CardActions name={template.title}
+                    onRename={() => setRenaming({ name: template.title, entry: template, template: true })}
+                    onRemove={() => setRemovingTemplate(template)} />
+                </div>
+              ))}
+            </div>}
+          </>}
+          {!showTemplates && !recents.length && (
             <div className="home-empty">
               <Film size={22} aria-hidden="true" />
               <p><b>{t('home.no_projects_yet')}</b></p>
               <p className="muted">{t('home.choose_a_format_above_or_open_a_project_fi')}</p>
             </div>
           )}
-          {recents.length > 0 && !shown.length && <p className="home-none muted">{t('home.no_projects_match_query', { query })}</p>}
+          {!showTemplates && recents.length > 0 && !shown.length && <p className="home-none muted">{t('home.no_projects_match_query', { query })}</p>}
 
-          {shown.length > 0 && view === 'grid' && (
+          {!showTemplates && shown.length > 0 && view === 'grid' && (
             <div className="home-grid">
               {shown.map((r) => {
                 const resume = r === latest, name = r.name || t('home.untitled');
@@ -213,14 +296,14 @@ export default function HomeScreen({ recents, onNew, onOpen, onOpenRecent, onRem
                         <span className="home-card-meta">{[r.ratio || '16:9', relDate(r.modifiedAt), r.slotId && !r.path ? t('home.auto_saved') : ''].filter(Boolean).join(' · ')}</span>
                       </span>
                     </button>
-                    <button type="button" className="icon-btn home-card-x" aria-label={t('settings.remove_name', { name })} title={t('home.remove')} onClick={() => setRemoving(r)}><X size={13} /></button>
+                    <CardActions name={name} onRename={() => setRenaming({ name, entry: r })} onRemove={() => setRemoving(r)} />
                   </div>
                 );
               })}
             </div>
           )}
 
-          {shown.length > 0 && view === 'list' && (
+          {!showTemplates && shown.length > 0 && view === 'list' && (
             <div className="home-list" role="table" aria-label={t('home.projects')}>
               <div className="home-row home-row-head" role="row">
                 <span role="columnheader">{t('home.name')}</span><span role="columnheader">{t('home.format')}</span><span role="columnheader">{t('home.modified')}</span><span role="columnheader">{t('home.location')}</span><span />
@@ -236,7 +319,7 @@ export default function HomeScreen({ recents, onNew, onOpen, onOpenRecent, onRem
                     <span className="home-row-cell" role="cell">{r.ratio || '16:9'}</span>
                     <span className="home-row-cell home-card-meta" role="cell">{relDate(r.modifiedAt)}</span>
                     <span className="home-row-cell home-row-place" role="cell" title={r.path || ''}>{placeOf(r)}</span>
-                    <button type="button" className="icon-btn home-card-x" aria-label={t('settings.remove_name', { name })} title={t('home.remove')} onClick={() => setRemoving(r)}><X size={13} /></button>
+                    <CardActions name={name} onRename={() => setRenaming({ name, entry: r })} onRemove={() => setRemoving(r)} />
                   </div>
                 );
               })}
@@ -244,7 +327,20 @@ export default function HomeScreen({ recents, onNew, onOpen, onOpenRecent, onRem
           )}
         </section>
       </main>
+      {renaming && <RenameDialog item={renaming} onClose={() => setRenaming(null)} onSave={renaming.template ? onRenameTemplate : onRenameRecent} />}
       {removing && <RemoveDialog project={removing} onCancel={() => setRemoving(null)} onConfirm={() => { const r = removing; setRemoving(null); onRemoveRecent(r); }} />}
+      {removingTemplate && (
+        <TemplateDialog title={t('templates.remove_named', { title: removingTemplate.title })}
+          onClose={() => setRemovingTemplate(null)}>
+          <div className="modal-actions">
+            <button autoFocus className="btn btn-ghost" onClick={() => setRemovingTemplate(null)}>{t('app.cancel')}</button>
+            <button className="btn btn-danger" onClick={() => {
+              onRemoveTemplate(removingTemplate.id);
+              setRemovingTemplate(null);
+            }}>{t('home.remove')}</button>
+          </div>
+        </TemplateDialog>
+      )}
     </div>
   );
 }

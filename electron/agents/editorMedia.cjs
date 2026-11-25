@@ -9,6 +9,8 @@ const { reverse } = require('../media/reverse.cjs');
 const { trackMotion } = require('../media/track.cjs');
 
 const stop = signal => { if (signal?.aborted) throw Object.assign(Error('Media job stopped.'), { name: 'AbortError' }); };
+const agentFrameKey = (source, stat, at) =>
+  crypto.createHash('sha256').update(JSON.stringify(['sdr-v1', source, stat.size, stat.mtimeMs, at])).digest('hex').slice(0, 24);
 const finite = n => typeof n === 'number' && Number.isFinite(n);
 async function runEditorMediaJob(req, { signal, cacheDir, probeAll, onProgress = () => {} }) {
   stop(signal);
@@ -35,7 +37,7 @@ async function runEditorMediaJob(req, { signal, cacheDir, probeAll, onProgress =
   } else if (req.action === 'frame') {
     const at = req.at;
     if (!finite(at) || at < 0 || item.type !== 'video' || at >= item.duration) throw Error('Choose a source time inside a video.');
-    const key = crypto.createHash('sha256').update(JSON.stringify(['sdr-v1', source, before.size, before.mtimeMs, at])).digest('hex').slice(0, 24);
+    const key = agentFrameKey(source, before, at);
     const output = path.join(cacheDir, `${key}-agent-frame.png`);
     if (!fs.existsSync(output)) {
       const temporary = path.join(cacheDir, `${key}-${crypto.randomUUID()}.part.png`);
@@ -65,4 +67,4 @@ async function runEditorMediaJob(req, { signal, cacheDir, probeAll, onProgress =
   if (current.size !== before.size || current.mtimeMs !== before.mtimeMs) throw Error('The source file changed while processing. Retry using the updated media.');
   return result;
 }
-module.exports = { runEditorMediaJob };
+module.exports = { runEditorMediaJob, agentFrameKey };

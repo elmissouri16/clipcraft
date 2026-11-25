@@ -34,7 +34,11 @@ import ErrorBoundary from "../components/ui/ErrorBoundary.jsx";
 import {
   MessageSquarePlus, ScanLine, AudioLines, CircleAlert, ClipboardPaste, Copy, CopyPlus, Crop, Crosshair, Eraser, Eye, EyeOff, FileAudio, FlipHorizontal2, Gauge, Info, Layers, Link2, ListChecks, Loader2, Paintbrush, PanelBottom, Pin, PinOff, Pipette, Repeat, Rewind, RotateCcw, RotateCw, Scissors, ScissorsLineDashed, Snowflake, Sparkles, Split, Trash2, Unlink,
 } from 'lucide-react';
-import { fillSlot, slotList } from "../features/templates/templates.js";
+import { fillSlot, renderTemplateGraphic, replaceTemplatePhoto, templateCandidates, templateFields, withTemplateGraphicSources } from "../features/templates/templates.js";
+import { SaveTemplateDialog } from '../features/templates/components/TemplateDialog.jsx';
+import PhotoFieldDialog from '../features/templates/components/PhotoFieldDialog.jsx';
+import { frozenGraphicRecipe, photoInputKey } from '../../shared/graphicPhotoInputs.mjs';
+import { textBox } from '../features/text/render.js';
 import SlotStrip from "../features/templates/components/SlotStrip.jsx";
 import { useRecorder } from "../features/recording/useRecorder.js";
 import { clipAudioMix } from '../features/audio/fades.js';
@@ -310,6 +314,16 @@ export default function App() {
   };
   // ---- Per-project autosave slots: Home's switchboard ----
   const [autoSlots, setAutoSlots] = useState([]);
+  const [myTemplates, setMyTemplates] = useState([]);
+  const [templateAuthor, setTemplateAuthor] = useState(null);
+  const [photoField, setPhotoField] = useState(null);
+  useEffect(() => {
+    if (screen !== 'home') return;
+    let current = true;
+    window.api.listProjectTemplates().then(items => { if (current) setMyTemplates(items); })
+      .catch(error => { if (current) showAlert(extensionUiError(error)); });
+    return () => { current = false; };
+  }, [screen]);
   const refreshSlots = () => {
     window.api.slotList?.().then((l) => { if (Array.isArray(l)) setAutoSlots(l); }).catch(() => {});
   };
@@ -1342,7 +1356,7 @@ export default function App() {
     if (!current() || findClip(now, sel) !== c || clipStartTl(now, sel.track, c) !== start || clipLocked(now, sel.track, c)) return;
     const actions = [];
     let media = now.media.find(x => x.path === fm.path);
-    if (!media) { media = { ...fm, id: uid() }; actions.push({ type: 'addMedia', items: [media] }); }
+    if (!media) { media = { ...fm, id: uid(), ...(m.graphic ? { origin: 'freeze', frozenGraphic: frozenGraphicRecipe(m, srcT) } : {}) }; actions.push({ type: 'addMedia', items: [media] }); }
     if (interior) {
       actions.push(split);
       if (c.linkId) {
@@ -1630,11 +1644,18 @@ export default function App() {
         if (el) { el.setAttribute('tabindex', '-1'); el.focus({ preventScroll: true }); el.scrollIntoView({ block: 'nearest' }); }
       });
     } });
+    if (sel.track === 'text' && !c.caption && !c.words?.length && project.template?.version !== 1) {
+      items.push('sep', {
+        label: t(c.slot ? 'app.not_replaceable' : 'app.make_replaceable_template'), icon: Repeat,
+        disabled: clipLocked(project, sel.track, c),
+        onClick: () => dispatch({ type: 'update', ...sel, patch: { slot: !c.slot } }),
+      });
+    }
     if (pic) {
       items.push('sep',
-        c.slot
+        ...(project.template?.version === 1 ? [] : [c.slot
           ? { label: t('app.not_replaceable'), icon: Repeat, onClick: () => dispatch({ type: 'update', ...sel, patch: { slot: false } }) }
-          : { label: t('app.make_replaceable_template'), icon: Repeat, onClick: () => dispatch({ type: 'update', ...sel, patch: { slot: true } }) },
+          : { label: t('app.make_replaceable_template'), icon: Repeat, onClick: () => dispatch({ type: 'update', ...sel, patch: { slot: true } }) }]),
         { label: t('app.copy_attributes'), icon: Paintbrush, onClick: () => setAttrClipboard(pickAttributes(c)) },
         { label: t('app.paste_attributes'), icon: Paintbrush, disabled: !attrClipboard, hint: t('app.copy_the_attributes_of_a_clip_first'),
           onClick: () => dispatch({ type: 'update', ...sel, patch: attrClipboard }) },
@@ -1883,29 +1904,127 @@ export default function App() {
     return runProjectTransition('create', () => showNewProject(p), {...options,guard});
   };
 
-  const duplicateProject = async ({ name }) => {
-    const sourceId = projectRef.current.id;
-    let copy, slot;
+  const createProjectCopy = async (getSource, getName, { allowAgent = false } = {}) => {
+    let copy, slot, sourceId;
     try {
       return await runProjectTransition('create', () => {
         showNewProject(copy, { created: false, slot });
         refreshSlots();
         return { created: copy.id, source_id: sourceId };
       }, {
-        allowAgent: true,
+        allowAgent,
         afterPreserve: async () => {
-          const source = projectRef.current;
-          if (screenRef.current !== 'editor' || source.id !== sourceId) throw Error('The source project changed.');
-          const title = String(name || '').trim().slice(0, 120) || (source.name || 'Untitled').slice(0, 113) + ' (copy)';
-          copy = { ...structuredClone(projectDoc(source)), id: crypto.randomUUID(), name: title };
+          const source = await getSource();
+          sourceId = source.id;
+          copy = { ...structuredClone(projectDoc(source)), id: crypto.randomUUID(), name: getName(source) };
           slot = await window.api.slotWrite(await slotRecord(copy, null, true));
           if (!slot) throw Error('Could not save the project copy to Home.');
         },
       });
     } catch (error) {
-      // The source may have changed while the new slot was being written.
       if (copy && projectRef.current.id !== copy.id) await window.api.slotDelete(copy.id);
       throw error;
+    }
+  };
+
+  const duplicateProject = ({ name }) => {
+    const sourceId = projectRef.current.id;
+    return createProjectCopy(() => {
+      const source = projectRef.current;
+      if (screenRef.current !== 'editor' || source.id !== sourceId) throw Error('The source project changed.');
+      return source;
+    }, source => String(name || '').trim().slice(0, 120) || (source.name || 'Untitled').slice(0, 113) + ' (copy)', { allowAgent: true });
+  };
+
+  const useProjectTemplate = async id => {
+    try {
+      await createProjectCopy(async () => {
+        const source = await window.api.openProjectTemplate(id);
+        if (!source) throw Error(t('templates.template_unavailable'));
+        return normalizeProject(source);
+      }, source => source.template.title);
+    } catch (error) { showAlert(extensionUiError(error)); }
+  };
+
+  const removeProjectTemplate = async id => {
+    try {
+      await window.api.removeProjectTemplate(id);
+      setMyTemplates(current => current.filter(item => item.id !== id));
+    } catch (error) { showAlert(extensionUiError(error)); }
+  };
+
+  const renameHomeTemplate = async (entry, title) => {
+    try {
+      const renamed = await window.api.renameProjectTemplate(entry.id, title);
+      if (!renamed) throw Error(t('templates.template_unavailable'));
+      setMyTemplates(current => current.map(item => item.id === entry.id ? renamed : item));
+    } catch (error) { throw Error(extensionUiError(error)); }
+  };
+
+  const renameHomeProject = async (entry, name) => {
+    try {
+      const renamed = await window.api.renameProject(entry.slotId || null, entry.path || null, name);
+      if (!renamed) throw Error(t('home.project_rename_failed'));
+      if (entry.path) storeRecents(recentsRef.current.map(recent => recent.path === entry.path ? { ...recent, name: renamed.name } : recent));
+      setAutoSlots(current => current.map(slot => slot.id === entry.slotId ? { ...slot, title: renamed.name } : slot));
+    } catch (error) { throw Error(extensionUiError(error)); }
+  };
+
+  const startTemplateAuthor = async () => {
+    const still = projectStamp();
+    try {
+      await graphicEdits.flush();
+      if (!still()) return;
+      const original = projectRef.current;
+      const sources = await window.api.templateFrozenGraphics({
+        media: original.media, videoClips: original.videoClips, overlayClips: original.overlayClips,
+      });
+      if (!still()) return;
+      const source = withTemplateGraphicSources(projectRef.current, sources);
+      const marked = templateFields(source);
+      const candidates = templateCandidates(source).map(entry => {
+        const existing = marked.find(field => field.track === entry.track && field.clip?.id === entry.clip.id &&
+          field.kind === entry.kind && photoInputKey(field.inputPath) === photoInputKey(entry.inputPath));
+        return { ...entry, name: existing?.label || entry.name,
+          marked: !!existing || (entry.kind !== 'graphic-image' && !!entry.clip.slot), locked: clipLocked(source, entry.track, entry.clip) };
+      });
+      setTemplateAuthor({ source, sources, candidates, still });
+    } catch (error) { showAlert(extensionUiError(error)); }
+  };
+
+  const saveProjectTemplate = async (template, options) => {
+    await graphicEdits.flush();
+    const original = projectRef.current;
+    const source = withTemplateGraphicSources(original, templateAuthor?.sources);
+    const slots = templateFields({ ...source, template });
+    if (!templateAuthor?.still() || slots.length !== template.fields.length || slots.some(slot => slot.unavailable || slot.locked)) {
+      throw Error(t('templates.fields_changed'));
+    }
+    const snapshot = { ...projectDoc(source), template, media: [...source.media] };
+    for (const key of ['videoClips', 'overlayClips', 'textClips']) {
+      snapshot[key] = snapshot[key].map(clip => {
+        const { slot, filled, filledGraphicPhotos, ...rest } = clip;
+        return rest;
+      });
+    }
+    if (options?.photoPlaceholders) {
+      const groups = Map.groupBy(slots.filter(slot => slot.kind === 'graphic-image'), slot => slot.clip);
+      for (const [clip, fields] of groups) {
+        const asset = snapshot.media.find(item => item.id === clip.mediaId);
+        const rendered = await renderTemplateGraphic(window.api, snapshot, asset,
+          fields.map(field => ({ inputPath: field.inputPath, inputId: '' })), 'template-save-' + uid());
+        if (!templateAuthor.still()) throw Error(t('templates.fields_changed'));
+        snapshot.media.push(rendered);
+        const list = fields[0].track === 'video' ? snapshot.videoClips : snapshot.overlayClips;
+        list.find(item => item.id === clip.id).mediaId = rendered.id;
+      }
+    }
+    try {
+      const saved = await window.api.saveProjectTemplate(JSON.stringify(snapshot), options);
+      setMyTemplates(current => [saved, ...current]);
+      return saved.substitutions;
+    } catch (error) {
+      throw Error(extensionUiError(error));
     }
   };
 
@@ -2124,19 +2243,90 @@ export default function App() {
     finally{quitLifecycleBusy.current=false;projectLifecycleBusy.current=false;}
   }), []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Legacy template projects retain replaceable clips through the slot strip.
-  const slots = slotList(project);
-  const pickSlot = (s) => {
-    setSelection({ track: s.track, id: s.clip.id });
-    seek(s.start + 0.01);
+  const slots = useMemo(() => templateFields(project), [project]);
+  const pickSlot = (slot) => {
+    select({ track: slot.track, id: slot.clip.id });
+    seek(slot.start + 0.01);
   };
-  // Your video or photo takes the slot's place and length.
-  const replaceSlot = async (s) => {
-    pickSlot(s);
-    const items = await window.api.importMedia();
-    const [m] = addItems(items.filter((i) => i.error || i.type === 'video' || i.type === 'image').slice(0, 1));
-    if (m) dispatch({ type: 'update', track: s.track, id: s.clip.id, patch: fillSlot(s.clip, m) });
+  const liveSlot = (slot) => {
+    const p = projectRef.current;
+    const current = templateFields(p).find(item => item.track === slot.track && item.clip === slot.clip &&
+      item.kind === slot.kind && photoInputKey(item.inputPath) === photoInputKey(slot.inputPath));
+    if (!current || current.locked || clipLocked(p, slot.track, current.clip)) throw Error(t('templates.fields_changed'));
+    return current;
   };
+  const replacePhoto = async (item, add) => {
+    if (!photoField?.still()) return false;
+    const p = projectRef.current;
+    const slot = liveSlot(photoField.slot);
+    const previous = p.media.find(media => media.id === slot.clip.mediaId);
+    if (!item || item.type !== 'image' || item.missing || !(item.width > 0 && item.height > 0)) {
+      throw Error(t('templates.photo_required'));
+    }
+    const photo = add ? { ...item, id: uid() } : item;
+    const additions = add ? [photo] : [];
+    let patch;
+    if (slot.kind === 'graphic-image') {
+      const rendered = await renderTemplateGraphic(window.api, { ...p, media: [...p.media, ...additions] }, previous,
+        [{ inputPath: slot.inputPath, inputId: photo.id }], 'template-photo-' + uid());
+      if (!photoField.still()) return false;
+      liveSlot(slot);
+      if (!projectRef.current.media.some(item => item.id === previous.id && item.path === previous.path) ||
+          !add && !projectRef.current.media.some(item => item.id === photo.id && item.path === photo.path)) throw Error(t('templates.fields_changed'));
+      additions.push(rendered);
+      patch = { mediaId: rendered.id,
+        filledGraphicPhotos: { ...slot.clip.filledGraphicPhotos, [photoInputKey(slot.inputPath)]: true } };
+    } else {
+      patch = replaceTemplatePhoto(slot.clip, previous, photo);
+      if (!patch) throw Error(t('templates.photo_aspect_error'));
+    }
+    const edit = { type: 'update', track: slot.track, id: slot.clip.id, patch };
+    const action = additions.length ? { type: 'batch', actions: [{ type: 'addMedia', items: additions }, edit] } : edit;
+    const current = projectRef.current;
+    const prepared = prepareProjectAction(current, action);
+    if (prepared.project === current) throw Error(t('templates.fields_changed'));
+    dispatch(prepared.action);
+    return true;
+  };
+  const pickReplacementFile = async () => {
+    const [item] = await window.api.importMedia('image');
+    if (!photoField?.still() || !item) return false;
+    if (item.error) throw Error(item.error);
+    return replacePhoto(item, true);
+  };
+  const replaceSlot = async (slot) => {
+    pickSlot(slot);
+    const still = projectStamp();
+    if (slot.kind === 'image' || slot.kind === 'graphic-image') { setPhotoField({ slot, still }); return; }
+    try {
+      const items = await window.api.importMedia();
+      if (!still()) return;
+      const item = items.find(i => !i.error && (i.type === 'video' || i.type === 'image'));
+      if (!item) { if (items[0]?.error) showAlert(items[0].error); return; }
+      liveSlot(slot);
+      const media = { ...item, id: uid() };
+      dispatch({ type: 'batch', actions: [{ type: 'addMedia', items: [media] },
+        { type: 'update', track: slot.track, id: slot.clip.id, patch: fillSlot(slot.clip, media) }] });
+    } catch (error) { showAlert(extensionUiError(error)); }
+  };
+  const replaceSlotText = (slot, text) => {
+    try {
+      liveSlot(slot);
+      pickSlot(slot);
+      dispatch({ type: 'update', track: 'text', id: slot.clip.id, patch: { text, filled: true } });
+    } catch (error) { showAlert(extensionUiError(error)); }
+  };
+  const selectedTextSlot = slots.find(slot => slot.kind === 'text' && slot.clip && selection?.track === 'text' && selection.id === slot.clip.id);
+  const textOverflow = useMemo(() => {
+    const clip = selectedTextSlot?.clip;
+    if (!clip?.text?.trim()) return false;
+    const { width, height } = project;
+    const { cx, cy, w, h, rot } = textBox(clip, width, height);
+    const rad = rot * Math.PI / 180;
+    const dx = (w * Math.abs(Math.cos(rad)) + h * Math.abs(Math.sin(rad))) / 2;
+    const dy = (w * Math.abs(Math.sin(rad)) + h * Math.abs(Math.cos(rad))) / 2;
+    return cx - dx < 0 || cx + dx > width || cy - dy < 0 || cy + dy > height;
+  }, [selectedTextSlot?.clip, project.width, project.height]);
 
   // Export opens on a summary of the EFFECTIVE settings (src/features/export/exportQuality.js resolves the project's
   // stored export settings) — and that same resolved object is stamped onto the project the pipeline
@@ -2611,7 +2801,7 @@ export default function App() {
   if (screen === 'home') {
     return (
       <div className="app home-app">
-        <HomeScreen recents={homeProjects} onNew={(...args)=>startNewProject(...args).catch(error=>showAlert(extensionUiError(error)))} onOpen={open} onOpenRecent={openRecent}
+        <HomeScreen recents={homeProjects} templates={myTemplates} onUseTemplate={useProjectTemplate} onRemoveTemplate={removeProjectTemplate} onRenameTemplate={renameHomeTemplate} onRenameRecent={renameHomeProject} onNew={(...args)=>startNewProject(...args).catch(error=>showAlert(extensionUiError(error)))} onOpen={open} onOpenRecent={openRecent}
           onRemoveRecent={removeHomeEntry} onImportMedia={importFromHome}
           onRecordStart={startRecording}
           unsavedNote={unsavedNote}
@@ -2639,7 +2829,7 @@ export default function App() {
       onDragLeave={(e) => { if (e.target === e.currentTarget) setDragOver(false); }}
       onDrop={onDrop}>
       <ExtensionOverlayViews/>
-      <TopBar onExtensionError={showAlert} onManagePlugins={()=>setSettingsOpen('plugins')} onPluginPanels={()=>{setPluginPanelsOpen(true);if(agentMode)setAgentDrawer('plugins');else setRightCollapsed(false);}} agentBadge={externalBadge} workspaceMode={workspaceMode} onWorkspaceModeChange={setWorkspaceMode} project={project} onOpen={open} onSave={save} saveState={saveState} onExport={startExport} onExportAudio={(f) => exportAudio(f)} onSettings={() => setSettingsOpen(true)}
+      <TopBar onExtensionError={showAlert} onManagePlugins={()=>setSettingsOpen('plugins')} onPluginPanels={()=>{setPluginPanelsOpen(true);if(agentMode)setAgentDrawer('plugins');else setRightCollapsed(false);}} agentBadge={externalBadge} workspaceMode={workspaceMode} onWorkspaceModeChange={setWorkspaceMode} project={project} onOpen={open} onSave={save} onSaveTemplate={startTemplateAuthor} saveState={saveState} onExport={startExport} onExportAudio={(f) => exportAudio(f)} onSettings={() => setSettingsOpen(true)}
         onHome={() => closeProjectToHome().catch(error=>showAlert(extensionUiError(error)))} />
 
       <div className="agent-workspace-tools" hidden={!agentMode}>
@@ -2673,6 +2863,7 @@ export default function App() {
           propertiesCollapsed={agentMode ? agentDrawer !== 'properties' : panes.rightCollapsed} onToggleProperties={() => {setPluginPanelsOpen(false);return agentMode ? setAgentDrawer(d => d === 'properties' ? null : 'properties') : setRightCollapsed(!panes.rightCollapsed);}}
           trackPick={trackPick} onTrackPoint={(point) => setTrackPick((p) => (p ? { ...p, point } : p))}
           cropEdit={cropEdit} onCropDraft={setCropDraft}
+          textOverflow={textOverflow && time >= selectedTextSlot.start && time < selectedTextSlot.start + selectedTextSlot.duration}
           colorPick={colorPick} onColorPicked={finishColorPick} />
         {pluginPanelsOpen&&(!agentMode||agentDrawer==='plugins')?<PluginWorkbench onManage={()=>setSettingsOpen('plugins')} getEditorContext={readPluginContext} project={project} projectEpoch={projectLoadVersion} onClose={()=>{setPluginPanelsOpen(false);if(agentMode)setAgentDrawer(null);}}/>:<Inspector extensionInspectorSet={extensionHost.setInspector} projectEpoch={projectLoadVersion} onSelectEffect={setSelection} collapsed={agentMode ? agentDrawer !== 'properties' : panes.rightCollapsed} onCollapse={() => {
           if (agentMode) setAgentDrawer(null); else setRightCollapsed(true);
@@ -2699,7 +2890,7 @@ export default function App() {
         onSplit={split} onDelete={remove} onDuplicate={duplicate}
         tool={tool} setTool={setTool} onTrimSide={trimSide} onMarker={toggleMarker} recorder={recorder} onToggleRecord={toggleRecording}
         onDropItem={dropItem} onDropFiles={dropFiles} canUndo={!!state.past.length} canRedo={!!state.future.length} onClipMenu={openClipMenu} onAddText={addText}
-        overlay={slots.length > 0 && <SlotStrip slots={slots} media={project.media} selection={selection} onPick={pickSlot} onReplace={replaceSlot} title={project.template?.title} />} />
+        overlay={slots.length > 0 && <SlotStrip key={projectLoadVersion} modern={project.template?.version === 1} slots={slots} media={project.media} selection={selection} onPick={pickSlot} onReplace={replaceSlot} onText={replaceSlotText} onReframe={slot => startCropEdit({ track: slot.track, id: slot.clip.id })} title={project.template?.title} />} />
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu)} onClose={() => setMenu(null)} />}
       {speedAsk && (() => {
         const c = findClip(project, speedAsk);
@@ -2768,6 +2959,11 @@ export default function App() {
           <button className="btn btn-sm btn-ghost" onClick={() => setTrackPick(null)}>{t('app.cancel')}</button>
         </div>
       )}
+      {templateAuthor?.still() && <SaveTemplateDialog project={templateAuthor.source} candidates={templateAuthor.candidates}
+        onClose={() => setTemplateAuthor(null)} onSave={saveProjectTemplate} />}
+      {photoField?.still() && <PhotoFieldDialog label={photoField.slot.label} media={project.media} current={photoField.slot.kind === 'graphic-image' ? photoField.slot.inputId : photoField.slot.clip.mediaId}
+        onClose={() => setPhotoField(null)} onPickFile={pickReplacementFile}
+        onReplace={id => replacePhoto(projectRef.current.media.find(item => item.id === id), false)} />}
       {cropEdit && (() => {
         const c = findClip(project, cropEdit);
         const cur = cropEdit.draftAspect || 'free';

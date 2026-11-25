@@ -10,6 +10,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 module.exports = async function smoke(win, app, dir) {
   if (process.env.FVE_SMOKE_MODE === 'extension-document-hooks') return require('./smoke-extension-document-hooks.cjs')(win,app,dir);
   if (process.env.FVE_SMOKE_MODE === 'editor-regressions') return require('./smoke-editor-regressions.cjs')(win, app, dir);
+  if (process.env.FVE_SMOKE_MODE === 'project-templates') return require('./smoke-project-templates.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'custom-timeline') return require('./smoke-custom-timeline.cjs')(win,app,dir);
   if (process.env.FVE_SMOKE_MODE === 'extension-custom-hooks') return require('./smoke-extension-custom-hooks.cjs')(win,app,dir);
   if (process.env.FVE_SMOKE_MODE === 'extension-shaders') return require('./smoke-extension-shaders.cjs')(win,app,dir);

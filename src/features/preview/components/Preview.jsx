@@ -234,7 +234,7 @@ export default function Preview({
   project, editProject, selection, onSelect, dispatch, time, seekVer, playing, duration, onTime, onEnd, onTogglePlay, onSeek, onDropItem,
   peek, onClosePeek, onAddPeek, quality = 'full', onQualityChange, clockRef,
   trackPick, onTrackPoint,
-  cropEdit, onCropDraft,
+  cropEdit, onCropDraft, textOverflow,
   colorPick, onColorPicked,
   propertiesCollapsed = false, onToggleProperties,
 }) {
@@ -727,6 +727,7 @@ export default function Preview({
           <PlaybackMediaPool project={project} mediaById={mediaById} layout={layout} overlayIndex={overlayIndex} audioIndex={audioIndex}
             time={time} playing={playing} clockRef={clockRef} overlayEls={overlayEls} audioEls={audioEls} enhEls={enhEls} enhancedPath={enhPath} redraw={redraw} />
           <canvas ref={textCanvas} className="text-layer" />
+          {textOverflow && !playing && <div className="template-overflow" role="status">{t('templates.text_overflow')}</div>}
           {!cropEdit && !colorPick && (
             <TransformBox project={editProject || project} time={time} clockRef={clockRef} playing={playing} selection={selection} onSelect={onSelect} dispatch={dispatch}
               sw={project.width * scale} sh={project.height * scale} />

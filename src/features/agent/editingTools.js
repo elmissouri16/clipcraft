@@ -1,3 +1,4 @@
+import { frozenGraphicRecipe } from '../../../shared/graphicPhotoInputs.mjs';
 // Everyday editor controls shared by the API and native agent transports.
 // All writes use the runner's guarded dispatch; no direct store mutation here.
 import { LAYERED, clipLayer, clipLen, freeLen, findLinkPartner, isLayerLocked, layerCount, layerFree, layerStateOf, uid, videoLayout, MIN_CLIP } from '../../state/store.js';
@@ -151,7 +152,7 @@ export function createEditingTools(env) {
         const sourceAt = c.in + left * (c.speed || 1);
         const frame = await api.agentMediaJob({ requestId: env.requestId, action: 'frame', item: media, at: sourceAt });
         if (frame?.error || !frame?.path) throw Error(frame?.error || 'Could not extract the frame.');
-        const still = env.addProbed({ ...frame, origin: 'freeze' });
+        const still = env.addProbed({ ...frame, origin: 'freeze', frozenGraphic: frozenGraphicRecipe(media, sourceAt) });
         if (!still) throw Error('Could not import the frozen frame.');
         await settle();
         const actions = [];

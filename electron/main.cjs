@@ -407,15 +407,17 @@ ipcMain.handle('color:sample', async (_e, item, from, to) => {
 
 ipcMain.handle('media:ensureVisuals', (_e, items) => queueVisuals(items.filter((i) => i && fs.existsSync(i.path))));
 
-ipcMain.handle('media:import', async () => {
+ipcMain.handle('media:import', async (_e, kind) => {
+  const photosOnly = kind === 'image';
+  const imageFilter = { name: i18n.t('main.filter_images'), extensions: IMAGE_EXT };
   const res = await dialog.showOpenDialog(win, {
     title: i18n.t('home.import_media'),
-    properties: ['openFile', 'multiSelections'],
-    filters: [
+    properties: photosOnly ? ['openFile'] : ['openFile', 'multiSelections'],
+    filters: photosOnly ? [imageFilter] : [
       { name: i18n.t('app.media'), extensions: [...VIDEO_EXT, ...AUDIO_EXT, ...IMAGE_EXT] },
       { name: i18n.t('pack.video'), extensions: VIDEO_EXT },
       { name: i18n.t('edit-plan-card.audio'), extensions: AUDIO_EXT },
-      { name: i18n.t('main.filter_images'), extensions: IMAGE_EXT },
+      imageFilter,
     ],
   });
   return res.canceled ? [] : probeAll(res.filePaths);
@@ -631,6 +633,7 @@ ipcMain.handle('slots:write', (_e, record) => /^[A-Za-z0-9_-]{1,80}$/.test(recor
 ipcMain.handle('slots:writeChat', (_e, id, json) => persistence.writeSlotChat(autosaveDir(), id, json));
 ipcMain.handle('slots:list', () => autosaveStore.listSlots(autosaveDir()));
 ipcMain.handle('slots:forFile', (_e, filePath) => autosaveStore.slotForFile(autosaveDir(), filePath));
+ipcMain.handle('project:rename', (_e, slotId, file, name) => persistence.renameProject(autosaveDir(), slotId, file, name));
 ipcMain.handle('slots:read', (_e, id) => {
   let slot;
   try { slot = autosaveStore.readSlot(autosaveDir(), id); } catch (error) { return { error: error.message }; } // a held chat file
@@ -648,6 +651,15 @@ ipcMain.handle('slots:read', (_e, id) => {
   return slot;
 });
 ipcMain.handle('slots:delete', (_e, id) => /^[A-Za-z0-9_-]{1,80}$/.test(id||'')?pluginManager.extensionMedia.retention.retain(null,()=>autosaveStore.deleteSlot(autosaveDir(), id),{owner:'slot:'+id,successful:()=>!fs.existsSync(autosaveStore.slotPath(autosaveDir(),id))}):false);
+
+const projectTemplates = require('./project/templates.cjs');
+const templateDir = () => path.join(process.env.FVE_SMOKE || app.getPath('userData'), 'project-templates');
+ipcMain.handle('project-templates:save', (_e, json, options) => projectTemplates.save(templateDir(), json, options));
+ipcMain.handle('project-templates:frozen-graphics', (_e, project) => projectTemplates.frozenGraphics(project));
+ipcMain.handle('project-templates:list', () => projectTemplates.list(templateDir()));
+ipcMain.handle('project-templates:open', (_e, id) => projectTemplates.open(templateDir(), id));
+ipcMain.handle('project-templates:remove', (_e, id) => projectTemplates.remove(templateDir(), id));
+ipcMain.handle('project-templates:rename', (_e, id, title) => projectTemplates.rename(templateDir(), id, title));
 
 // Recovery has an atomic native copy so reference replacement cannot outrun a
 // delayed Chromium localStorage flush after a hard kill. The renderer mirrors it.
@@ -1230,7 +1242,7 @@ ipcMain.handle('scene:make', async (_e, opts) => {
     const [m] = await probeAll([file]);
     if (m.error) return { error: m.error };
     const o = opts || {};
-    return { ...m, name: `Background ${o.color}${o.color2 ? `-${o.color2}` : ''}.png` };
+    return { ...m, sceneBackground: true, name: `Background ${o.color}${o.color2 ? `-${o.color2}` : ''}.png` };
   } catch (e) {
     return { error: e.message };
   }
@@ -1988,11 +2000,16 @@ ipcMain.handle('graphics:inUse', (event, keys = []) => {
 ipcMain.handle('graphics:usage', () => graphics().usage());
 ipcMain.handle('graphics:clear', () => graphics().clear());
 // Which graphics lost their cached files (moved user data, cleaned disk): the editor draws them again.
-// Only paths inside the graphics folder are checked.
+// A template keeps its own lossless render outside the graphics cache.
 ipcMain.handle('graphics:missing', (_event, items = []) => {
   const root = path.resolve(path.join(process.env.FVE_SMOKE || app.getPath('userData'), 'graphics')) + path.sep;
   const inside = file => typeof file === 'string' && path.resolve(file).startsWith(root);
-  return (Array.isArray(items) ? items.slice(0, 500) : []).filter(i => i && [i.path, i.preview].some(f => inside(f) && !fs.existsSync(f)) || (i && !inside(i.path))).map(i => i.id);
+  const templates = templateDir();
+  return (Array.isArray(items) ? items.slice(0, 500) : []).filter(item => {
+    if (!item) return false;
+    if (projectTemplates.isManagedAsset(templates, item.path)) return !fs.existsSync(item.path);
+    return !inside(item.path) || [item.path, item.preview].some(file => inside(file) && !fs.existsSync(file));
+  }).map(item => item.id);
 });
 
 ipcMain.handle('captions:status', () => whisper.status(whisperDir()));

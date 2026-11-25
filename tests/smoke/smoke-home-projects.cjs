@@ -72,6 +72,27 @@ module.exports=async(win,app,dir)=>{
   await setSearch('المغرب');await until('document.querySelectorAll(".home-card").length===1');check('Arabic search retains the matching project',await q('document.querySelector(".home-card-name").textContent.includes("المغرب")'));
   await setSearch('no project has this name');await until('!document.querySelector(".home-card")');check('search empty state is shown',await q('document.querySelector(".home-recents").textContent.includes("No projects match")'));
   await setSearch('');await until('document.querySelectorAll(".home-card").length===5');
+  const rename=async(before,after)=>{
+   await q(`[...document.querySelectorAll('.home-card-actions button')].find(b=>b.getAttribute('aria-label')===${JSON.stringify('Rename '+before)}).click()`);
+   await until('!!document.querySelector(".home-rename-form input")');
+   await q(`(()=>{const i=document.querySelector('.home-rename-form input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,${JSON.stringify(after)});i.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+   await q('document.querySelector(".home-rename-form button[type=submit]").click()');
+   await until('!document.querySelector(".home-rename-form")');
+  };
+  await rename(names[3],'Renamed saved project');
+  check('renaming a project updates its title in the existing file',JSON.parse(fs.readFileSync(paths[3],'utf8')).name==='Renamed saved project');
+  await q('window.api.saveProjectTemplate(JSON.stringify({media:[],videoClips:[],textClips:[{id:"caption",text:"Hi"}],ratio:"16:9",template:{version:1,title:"Template fixture",fields:[{clipId:"caption",track:"text",kind:"text",label:"Title"}]}}))');
+  await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.webContents.reload();});
+  await until('!!document.querySelector(".home-library-tabs button:nth-child(2)")');
+  await q('document.querySelector(".home-library-tabs button:nth-child(2)").click()');
+  await until('!!document.querySelector(".home-template-card")');
+  check('Templates opens a separate library view',await q('!document.querySelector(".home-recents .home-card")&&document.querySelector(".home-template-card .home-card-name").textContent==="Template fixture"'));
+  await rename('Template fixture','Renamed template');
+  check('renaming a template persists its title for future projects',await q('window.api.listProjectTemplates().then(async ([t])=>t.title==="Renamed template"&&(await window.api.openProjectTemplate(t.id)).template.title===t.title)'));
+  await setSearch('no templates match this');
+  await until('!document.querySelector(".home-template-card")');
+  await q('document.querySelector(".home-library-tabs button:first-child").click()');
+  await until('document.querySelectorAll(".home-recents .home-card").length===5');
   // Remove asks first: Cancel and Escape keep the project, confirming removes it without opening it.
   await q('document.querySelector(".home-card:last-child .home-card-x").click()');await until('!!document.querySelector(\'[role="alertdialog"]\')');
   const dialog=await q(`(()=>{const d=document.querySelector('[role="alertdialog"]');return {title:d.querySelector('h3').textContent,text:d.querySelector('p').textContent,focused:document.activeElement.textContent.trim()}})()`);
@@ -90,13 +111,15 @@ module.exports=async(win,app,dir)=>{
   await q(`window.api.slotWrite({id:'draftonly1',title:'Draft only',ratio:'9:16',updatedAt:Date.now()-864e6,projectJson:JSON.stringify({id:'draft',name:'Draft only',width:640,height:360,fps:30,ratio:'9:16',media:[],videoClips:[],overlayClips:[],audioClips:[],textClips:[],effectClips:[]})})`);
   await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.webContents.reload();});
   await until('[...document.querySelectorAll(".home-card-name")].some(n=>n.textContent==="Draft only")');
-  await q('[...document.querySelectorAll(".home-card")].find(c=>c.querySelector(".home-card-name").textContent==="Draft only").querySelector(".home-card-x").click()');
+  await rename('Draft only','Renamed draft');
+  check('renaming an auto-saved project persists in its slot',await q('window.api.slotRead("draftonly1").then(s=>s.title==="Renamed draft"&&s.project.name===s.title)'));
+  await q('[...document.querySelectorAll(".home-card")].find(c=>c.querySelector(".home-card-name").textContent==="Renamed draft").querySelector(".home-card-x").click()');
   await until('!!document.querySelector(\'[role="alertdialog"]\')');
   const draftDialog=await q(`(()=>{const d=document.querySelector('[role="alertdialog"]');return {title:d.querySelector('h3').textContent,text:d.querySelector('p').textContent,button:[...d.querySelectorAll('button')].pop().textContent.trim()}})()`);
   result.draftDialog=draftDialog;
-  check('an auto-saved-only project is announced as a permanent delete',draftDialog.title==='Delete “Draft only”?'&&/deleted permanently/.test(draftDialog.text)&&draftDialog.button==='Delete project');
+  check('an auto-saved-only project is announced as a permanent delete',draftDialog.title==='Delete “Renamed draft”?'&&/deleted permanently/.test(draftDialog.text)&&draftDialog.button==='Delete project');
   await q('[...document.querySelectorAll(\'[role="alertdialog"] button\')].find(b=>b.textContent.trim()==="Delete project").click()');
-  await until('![...document.querySelectorAll(".home-card-name")].some(n=>n.textContent==="Draft only")');
+  await until('![...document.querySelectorAll(".home-card-name")].some(n=>n.textContent==="Renamed draft")');
   check('confirming deletes its auto-saved copy',await q('window.api.slotList().then(l=>!l.some(s=>s.id==="draftonly1"))'));
   check('the version badge shows the actual version and the footer is gone',await q(`document.querySelector(".home-ver").textContent===${JSON.stringify('Version '+version)}&&!document.querySelector(".home-foot")`));
   await q('document.querySelector(".home-card-latest .home-card-open").click()');await until('!!document.querySelector(".topbar")');check('Resume opens the selected saved project',await q('window.__fve.rawProject().name==="A Good Heart — A Dark Romance"'));
