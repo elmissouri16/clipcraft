@@ -60,6 +60,14 @@ export async function renderFxPass(projectIn, onProgress, isCanceled) {
   const total = fxWork(projectIn);
   if (!total) return projectIn;
   const gl = fxGL();
+  try {
+    return await renderEffects(projectIn, onProgress, isCanceled, total, gl);
+  } finally {
+    gl.releaseReadback();
+  }
+}
+
+async function renderEffects(projectIn, onProgress, isCanceled, total, gl) {
   let done = 0;
   const stats = lastFxStats = { lutClips: 0, shaderClips: 0, transitions: 0 };
   let project = { ...projectIn, fxSegments: {} };

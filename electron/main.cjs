@@ -38,6 +38,7 @@ const fs = require('fs');
 const os = require('os');
 const { FxJobs } = require("./export/fxjobs.cjs");
 const { probe, runExport, exportAudio, toM4a, renderTimelineAudio, detectSilences, makeVisuals, needsProxy, makeProxy, makeQualityProxy, hasLibx265, pickEncoder } = require("./media/ffmpeg.cjs");
+const { needsMediaCardThumbnail } = require('../shared/mediaCardThumbnail.mjs');
 const { qualityTargetSize } = require("./media/quality.cjs");
 const { mediaWorkBudget } = require('./media/workBudget.cjs');
 const whisper = require("./audio/whisper.cjs");
@@ -282,6 +283,7 @@ ipcMain.handle('media:foregroundWork', (_event, state) => {
 
 function queueVisuals(items) {
   for (const it of items) {
+    if (it.type === 'image' && !needsMediaCardThumbnail(it)) continue;
     if (visualsQueued.has(it.path)) continue;
     if (visualTasks.has(it.path) && !needsPreviewWork(it)) continue;
     visualsQueued.add(it.path);

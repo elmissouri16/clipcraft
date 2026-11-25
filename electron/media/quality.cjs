@@ -47,12 +47,14 @@ function qualityScaleFilter(quality) {
 const sourceKey = (item, st, suffix) => require('crypto').createHash('sha1').update(`${item.path}|${st.size}|${st.mtimeMs}|${suffix}`).digest('hex').slice(0, 16);
 const proxySuffix = (item, quality) => `q${quality}1${item.hdr ? '-sdr' : ''}`;
 const VISUALS_SUFFIX = 'v3';
+const MEDIA_CARD_SUFFIX = 'media-card1';
 function derivedCurrent(item, file) {
-  const m = /^([0-9a-f]{16})-(?:q(high|medium|low)\.mp4|sprite(?:-fast)?\.jpg|poster\.jpg|wave\.png|visuals\.json)$/.exec(require('path').basename(String(file || '')));
+  const m = /^([0-9a-f]{16})-(?:q(high|medium|low)\.mp4|sprite(?:-fast)?\.jpg|poster\.jpg|wave\.png|visuals\.json|(media-card\.png))$/.exec(require('path').basename(String(file || '')));
   if (!m || !item || typeof item.path !== 'string') return true;
   let st;
   try { st = require('fs').statSync(item.path); } catch { return true; }
-  return m[1] === sourceKey(item, st, m[2] ? proxySuffix(item, m[2]) : VISUALS_SUFFIX);
+  const suffix = m[2] ? proxySuffix(item, m[2]) : m[3] ? MEDIA_CARD_SUFFIX : VISUALS_SUFFIX;
+  return m[1] === sourceKey(item, st, suffix);
 }
 
-module.exports = { QUALITIES, QUALITY_MAX_SIDE, isQuality, qualityFromStored, qualityTargetSize, qualityScaleFilter, sourceKey, proxySuffix, VISUALS_SUFFIX, derivedCurrent };
+module.exports = { QUALITIES, QUALITY_MAX_SIDE, isQuality, qualityFromStored, qualityTargetSize, qualityScaleFilter, sourceKey, proxySuffix, VISUALS_SUFFIX, MEDIA_CARD_SUFFIX, derivedCurrent };

@@ -14,6 +14,16 @@ const again=serialize(first);assert.notEqual(again,a,'old snapshots leave the bo
 worker.onmessage({data:{id:messages.at(-1).id,error:'serialization failed'}});await assert.rejects(again,/serialization failed/);
 const retry=serialize(first);worker.onmessage({data:{id:messages.at(-1).id,value:{compact:'{}',pretty:'{}'}}});await retry;
 const fallback=createProjectSerializer(()=>{throw Error('no Worker');});assert.deepEqual(JSON.parse((await fallback(first)).compact),first);
+assert.deepEqual(await fallback(first,{compact:false}),await fallback(first),'a cached combined result can serve a file write');
+fallback.releaseRecent();
+assert.deepEqual(Object.keys(await fallback(first,{pretty:false})),['compact'],'recovery needs only compact JSON');
+assert.deepEqual(Object.keys(await fallback(first,{compact:false})),['pretty'],'file autosave needs only formatted JSON');
+const cleared=serialize(first,{pretty:false});
+serialize.releaseRecent();
+const fresh=serialize(first,{pretty:false});
+assert.notEqual(fresh,cleared,'closing a document releases cached serialization results');
+worker.onmessage({data:{id:messages.at(-1).id,value:{compact:'{}'}}});
+await fresh;
 const media=Array.from({length:100},(_,id)=>({id,path:'/media/'+id}));
 let state={past:[],present:{...emptyProject(),media},future:[]};
 for(let i=0;i<20;i++)state=historyReducer(state,{type:'setProject',patch:{name:'Edit '+i}});

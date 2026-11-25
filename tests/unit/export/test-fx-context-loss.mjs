@@ -50,5 +50,8 @@ const project = { id: 'p', width: 32, height: 18, fps: 30, media: [{ id: 'm', ty
 const first = fxGL();
 await assert.rejects(renderFxPass(project, () => {}, () => false), (error) => error.message === t('export.gpu_context_lost'), 'the pass fails with the context-lost message');
 assert.ok(written.every((value, i) => value === (i + 50) % 256), `every frame written before the loss is a real drawn frame: ${written}`);
+assert.equal(first.pbos, null, 'the failed pass releases pixel buffers');
+assert.equal(first.flipRb, null, 'the failed pass releases the flip target');
+assert.equal(first.readbackFences.size, 0, 'the failed pass drops any outstanding fences');
 assert.notEqual(fxGL(), first, 'the next export gets a fresh context');
 console.log(`WebGL context loss stops the effects pass (${written.length} good frames written before it)`);

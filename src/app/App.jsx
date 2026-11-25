@@ -58,6 +58,7 @@ import { exportRenderPlan } from '../features/export/renderPlan.js';
 import { agentExportPlan } from '../features/export/agentExport.js';
 import { ExportProgress, exportStages, readExportProfile } from '../features/export/exportProgress.js';
 import { serializeProject, serializeProjectParts } from '../state/projectSerialization.js';
+import { needsMediaCardThumbnail } from '../../shared/mediaCardThumbnail.mjs';
 import { projectDoc, projectChat, classifyChange, mergeChat, sameDoc } from '../state/projectFile.js';
 import CloseDialog from './components/CloseDialog.jsx';
 import TopBar from './components/TopBar.jsx';
@@ -238,11 +239,17 @@ export default function App() {
   const removeRecent = (path) => storeRecents(recents.filter((r) => r.path !== path));
   const hasContent = (p) => !!(p.media.length || p.videoClips.length || p.textClips.length || p.audioClips.length
     || (p.overlayClips || []).length || (p.customClips||[]).length || (p.customTracks||[]).length || hasChatContent(p));
+  const serializeAutosaveDocument = (project, file) => {
+    const a = autosave.current;
+    // A pending file write can reuse the same worker request and snapshot.
+    const pretty = !!file && file === a.file && project === a.project && !!a.fileDocDirty;
+    return serializeProject(projectDoc(project), { pretty });
+  };
   const keepRecovery = async (unsaved, project = autosave.current.project) => {
     const { file } = autosave.current;
     const version = autosave.current.recoveryVersion = (autosave.current.recoveryVersion || 0) + 1;
     try {
-      const { compact } = await serializeProject(projectDoc(project));
+      const { compact } = await serializeAutosaveDocument(project, file);
       if (version !== autosave.current.recoveryVersion) return;
       const recovery=`{"savedAt":${Date.now()},"project":${compact},"file":${JSON.stringify(file || null)},"unsaved":${!!unsaved}}`;
       await window.api.writeProjectRecovery(recovery);
@@ -256,7 +263,7 @@ export default function App() {
   // a.fileChat / a.slotChat remember the chat last written to each, so a timeline edit carries the
   // chat only when it changed too, and a chat change (writeChat) never rewrites the document.
   const chatText = async (project) => { const chat = projectChat(project); return chat ? (await serializeProject(chat, { pretty: false })).compact : null; };
-  const writeFile = async () => {
+  const writeFile = async (includeSlot = false) => {
     const a = autosave.current;
     clearTimeout(a.fileTimer);
     a.fileTimer = null;
@@ -268,7 +275,7 @@ export default function App() {
     try {
       const previous = a.writing || Promise.resolve();
       a.writing = previous.catch(() => {}).then(async () => {
-        const { pretty } = await serializeProject(projectDoc(project));
+        const { pretty } = await serializeProject(projectDoc(project), { compact: includeSlot });
         const done = await window.api.autosaveProject(file, pretty, chatStale ? await chatText(project) : undefined);
         if (done && a.file === file) {
           a.fileSavedProject = project;
@@ -319,7 +326,7 @@ export default function App() {
     if (!p || !p.id || isTourId(p.id)) return null;
     if (!file && !force && !hasContent(p)) return null;
     const e = recentEntryFor(p, file || '', toFileUrl);
-    const { compact } = await serializeProject(projectDoc(p));
+    const { compact } = await serializeAutosaveDocument(p, file);
     const chatStale = autosave.current.slotChat !== p.craftAI;
     return { id: p.id, title: p.name || 'Untitled', file: file || null, ratio: p.ratio || '', thumb: e.thumb, updatedAt: Date.now(), projectJson: compact,
       ...(chatStale ? { chatJson: await chatText(p) } : {}) };
@@ -359,7 +366,7 @@ export default function App() {
   // Closing with "Don't save" on a project that existed before this session: its slot goes back to the
   // state it was loaded in (slot: the slot it was opened from, for its header; null when it had none).
   const restoreLoadedSlot = async (base, slot, file = null) => {
-    const { compact } = await serializeProject(projectDoc(base));
+    const { compact } = await serializeProject(projectDoc(base), { pretty: false });
     return window.api.slotWrite({ id: base.id, title: base.name || slot?.title || 'Untitled', file, ratio: base.ratio || slot?.ratio || '',
       thumb: slot ? slot.thumb || null : recentEntryFor(base, '', toFileUrl).thumb, updatedAt: slot?.updatedAt || Date.now(), projectJson: compact, chatJson: await chatText(base) });
   };
@@ -367,7 +374,7 @@ export default function App() {
   // awaited before any switch (Home, new, open) so no edit hides inside a debounce window.
   // Resolves false when the project's file could not be written (its slot is still written).
   const flushAutosave = async (forceSlot = false) => {
-    const written = await writeFile();
+    const written = await writeFile(true);
     await writeSlotNow(undefined,undefined,forceSlot);
     return written;
   };
@@ -510,11 +517,11 @@ export default function App() {
   // Ask for visuals that are missing (older projects, files imported before this feature, moved caches).
   // Below Full playback quality, every video also needs its copy for the level (levelCopyState 'fallback':
   // not made yet; 'failed' is not retried). While the copy is missing the player uses a fallback file.
-  const mediaKey = project.media.map((m) => `${m.path}|${m.thumbCount ? 1 : 0}|${m.poster ? 1 : 0}|${m.wave ? 1 : 0}|${m.optimizing ? 1 : 0}|${m.lightProxy == null ? 0 : 1}|${m.proxies?.[quality] == null ? 0 : 1}|${m.proxyRequired ? 1 : 0}|${m.proxyFailed ? 1 : 0}`).join(';') + `|${quality}`;
+  const mediaKey = useMemo(() => project.media.map((m) => `${m.path}|${m.thumbCount ? 1 : 0}|${m.poster ? 1 : 0}|${m.wave ? 1 : 0}|${needsMediaCardThumbnail(m) ? 1 : 0}|${m.optimizing ? 1 : 0}|${m.lightProxy == null ? 0 : 1}|${m.proxies?.[quality] == null ? 0 : 1}|${m.proxyRequired ? 1 : 0}|${m.proxyFailed ? 1 : 0}`).join(';') + `|${quality}`, [project.media, quality]);
   useEffect(() => {
-    const missing = project.media.filter((m) => !m.missing && ((m.type === 'video' && (!m.thumbCount || !m.poster || m.optimizing || levelCopyState(m, quality) === 'fallback')) || (m.hasAudio && !m.wave)));
+    const missing = project.media.filter((m) => !m.missing && (needsMediaCardThumbnail(m) || (m.type === 'video' && (!m.thumbCount || !m.poster || m.optimizing || levelCopyState(m, quality) === 'fallback')) || (m.hasAudio && !m.wave)));
     if (missing.length) {
-      window.api.ensureVisuals(missing.map(({ path, type, duration, hasAudio, width, height, proxy, lightProxy, proxies, proxyRequired, proxyFailed, pixFmt, hdr, vcodec, acodec, profile }) => ({ path, type, duration, hasAudio, width, height, proxy, lightProxy, proxies, proxyRequired, proxyFailed, pixFmt, hdr, vcodec, acodec, profile })));
+      window.api.ensureVisuals(missing.map(({ path, type, duration, hasAudio, width, height, container, proxy, lightProxy, proxies, proxyRequired, proxyFailed, pixFmt, hdr, vcodec, acodec, profile }) => ({ path, type, duration, hasAudio, width, height, container, proxy, lightProxy, proxies, proxyRequired, proxyFailed, pixFmt, hdr, vcodec, acodec, profile })));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaKey]);
@@ -1810,11 +1817,17 @@ export default function App() {
     }finally{projectLifecycleBusy.current=false;}
   };
   const closeProjectToHome=options=>runProjectTransition('home',()=>{
+    if (screenRef.current === 'home') return { screen: 'home' };
     const a = autosave.current;
     clearTimeout(a.timer); clearTimeout(a.fileTimer); clearTimeout(a.slotTimer);
-    a.timer = a.fileTimer = a.slotTimer = null;
-    a.file = null;
-    refreshSlots(); setScreen('home'); return {screen:'home'};
+    const blank = emptyProject();
+    autosave.current = { project: blank, file: null, recoveryVersion: (a.recoveryVersion || 0) + 1 };
+    serializeProject.releaseRecent();
+    setSelection(null);
+    setPeekId(null); setAssetPeek(null); setCropEdit(null); setTrackPick(null);
+    setScreen('home');
+    dispatch({ type: 'load', project: blank });
+    return { screen: 'home' };
   },options);
 
   const applyProjectOpen = async(res,guard,options={}) => {

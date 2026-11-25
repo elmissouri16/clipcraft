@@ -43,6 +43,26 @@ const services = { probe: ff.probe, needsProxy: ff.needsProxy, makeProxy: ff.mak
     // Names outside the derived scheme (graphics, user files) and unreadable sources are not judged.
     assert.equal(derivedCurrent(first, path.join(dir, 'my-thumb.png')), true);
     assert.equal(derivedCurrent({ path: path.join(dir, 'gone.mov') }, first.proxy), true);
+    const photo = path.join(dir, 'photo.png');
+    const drawPhoto = (color, width, height) => execFileSync(ff.ffmpegPath, ['-v', 'error', '-y', '-f', 'lavfi', '-i',
+      `color=${color}:s=${width}x${height}`, '-frames:v', '1', photo]);
+    drawPhoto('red', 800, 1200);
+    const original = { ...(await ff.probe(photo)), path: photo };
+    const { imageThumb } = await ff.makeVisuals(original, cache);
+    const thumbInfo = await ff.probe(imageThumb);
+    assert.deepEqual([thumbInfo.width, thumbInfo.height], [640, 480]);
+    assert.ok(pixel(imageThumb)[0] > 200);
+    assert.deepEqual(await ff.makeVisuals(original, cache), { imageThumb }, 'thumbnail cache hits reuse the file');
+    assert.equal(derivedCurrent(original, imageThumb), true);
+    drawPhoto('blue', 1200, 800);
+    const cached = JSON.parse(checkGenerated(JSON.stringify({ media: [{ ...original, imageThumb }] }), cache)).media[0];
+    assert.equal(cached.imageThumb, undefined, 'reopening discards the old thumbnail');
+    const regenerated = await ff.makeVisuals(cached, cache);
+    assert.notEqual(regenerated.imageThumb, imageThumb);
+    assert.ok(pixel(regenerated.imageThumb)[2] > 200);
+    execFileSync(ff.ffmpegPath, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=800x600:r=2:d=1',
+      '-plays', '0', '-f', 'apng', photo]);
+    assert.deepEqual(await ff.makeVisuals(cached, cache), {}, 'stale still metadata must not replace an animated PNG with a static card');
     console.log('stale derived files: a replaced source gets a new proxy and visuals; an unchanged one keeps them');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 })().catch((error) => { console.error(error);process.exitCode = 1; });

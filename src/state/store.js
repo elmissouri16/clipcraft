@@ -396,7 +396,7 @@ function reduceProjectInner(p, a) {
         const file = moved.get(m.id);
         if (!file || (file === m.path && !m.missing)) return m;
         changed = true;
-        const { missing, optimizing, thumb, thumbCount, thumbInterval, thumbW, thumbH, wave, proxy, proxies, lightProxy, poster, ...rest } = m;
+        const { missing, optimizing, thumb, thumbCount, thumbInterval, thumbW, thumbH, wave, proxy, proxies, lightProxy, poster, imageThumb, ...rest } = m;
         return { ...rest, path: file, ...(m.type === 'video' ? { optimizing: true } : {}) };
       });
       return changed ? { ...p, media } : p;

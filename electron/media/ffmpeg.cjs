@@ -1,5 +1,6 @@
 const { audioFadeFilters, audioAutomationFilters } = require('../audio/fades.cjs');
 const {videoFormat,formatFromPath,exportRangeFrames}=require('../../shared/exportFormats.cjs');
+const { MEDIA_CARD_WIDTH, MEDIA_CARD_HEIGHT, needsMediaCardThumbnail } = require('../../shared/mediaCardThumbnail.mjs');
 // Builds FFmpeg arguments for exporting a project to MP4.
 // Media and argument helpers also run from plain Node for standalone tests.
 const fs = require('fs');
@@ -1287,12 +1288,60 @@ function runFfmpeg(args, { background = false, timeoutMs = 0 } = {}) {
 
 const runBackground = (kind, args) => mediaWorkBudget.run(kind, () => runFfmpeg(args, { background: true }));
 
+async function animatedCardImage(file) {
+  const ext = path.extname(file).toLowerCase();
+  if (ext !== '.webp' && ext !== '.png') return false;
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    if (ext === '.webp') {
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(21), 0, 21, 0);
+      return bytesRead === 21 && buffer.toString('ascii', 12, 16) === 'VP8X' && !!(buffer[20] & 2);
+    }
+    // APNG declares animation before its first image data. Read only the chunk headers.
+    const header = Buffer.alloc(8);
+    let offset = 8;
+    for (let i = 0; i < 256; i++) {
+      const { bytesRead } = await handle.read(header, 0, header.length, offset);
+      if (bytesRead !== header.length) return false;
+      const kind = header.toString('ascii', 4);
+      if (kind === 'acTL') return true;
+      if (kind === 'IDAT' || kind === 'IEND') return false;
+      offset += header.length + header.readUInt32BE(0) + 4;
+    }
+    return true;
+  } finally { await handle.close(); }
+}
+
+async function makeMediaCardThumbnail(item, cacheDir, onUpdate) {
+  if (!needsMediaCardThumbnail(item)) return {};
+  const { sourceKey, MEDIA_CARD_SUFFIX, derivedCurrent } = require('./quality.cjs');
+  const key = sourceKey(item, fs.statSync(item.path), MEDIA_CARD_SUFFIX);
+  const thumbnail = path.join(cacheDir, `${key}-media-card.png`);
+  if (!fs.existsSync(thumbnail)) {
+    if (await animatedCardImage(item.path)) return {};
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const partial = path.join(cacheDir, `${key}-media-card.${PART_TAG}.part.png`);
+    const w = MEDIA_CARD_WIDTH, h = MEDIA_CARD_HEIGHT;
+    const vf = `crop=w='min(iw,ih*${w}/${h})':h='min(ih,iw*${h}/${w})':exact=1,` +
+      `scale=w='min(iw,${w})':h='min(ih,${h})':force_original_aspect_ratio=decrease:flags=lanczos`;
+    try {
+      await runBackground('visual', ['-i', item.path, '-an', '-vf', vf, '-frames:v', '1', '-pix_fmt', 'rgba', '-compression_level', '1', partial]);
+      if (!fs.existsSync(item.path) || !derivedCurrent(item, thumbnail)) return {};
+      fs.renameSync(partial, thumbnail);
+    } finally { fs.rmSync(partial, { force: true }); }
+  }
+  const patch = { imageThumb: thumbnail };
+  onUpdate(patch);
+  return patch;
+}
+
 // Timeline visuals, cached in `cacheDir` by path + size + mtime:
 // - a thumbnail sprite: `thumbCount` frames side by side, frame k shows time k * thumbInterval
 //   (thumbW x thumbH each). A fast keyframe-only pass is reported first, then an exact pass.
 // - an audio waveform image spanning the whole file.
 // onUpdate(partial) is called as each piece becomes available. Failures are non-fatal.
 async function makeVisuals(item, cacheDir, onUpdate = () => {}) {
+  if (item.type === 'image') return makeMediaCardThumbnail(item, cacheDir, onUpdate);
   const st = fs.statSync(item.path);
   // v3 (W4, 2026-11-01): visuals now include a dedicated full-frame poster (below) — the
   // version bump makes media cached under v2 regenerate once so posters appear everywhere.

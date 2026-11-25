@@ -5,6 +5,10 @@ const { qualityTargetSize, derivedCurrent } = require('./quality.cjs');
 // High and the compatibility proxy share one file/encode. Lower copies defer
 // the separate Full fallback until Full is requested.
 async function preparePreview(item, quality, cache, emit, services) {
+  if (item.type === 'image') {
+    await services.makeVisuals(item, cache, emit).catch(() => {});
+    return item;
+  }
   let current = { ...item };
   const send = patch => {
     if (patch.proxies) patch = { ...patch, proxies: { ...(current.proxies || {}), ...patch.proxies } };

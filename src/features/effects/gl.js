@@ -384,15 +384,25 @@ export class FxGL {
     [...this.tex, ...this.fbTex].forEach(texture => gl.deleteTexture(texture));
     this.fb.forEach(framebuffer => gl.deleteFramebuffer(framebuffer));
     gl.deleteBuffer(this.buffer);
-    this.pbos?.forEach(pbo => pbo && gl.deleteBuffer(pbo.buffer));this.pbos = null;
-    if (this.flipFb) gl.deleteFramebuffer(this.flipFb);
-    if (this.flipRb) gl.deleteRenderbuffer(this.flipRb);
-    this.flipFb = this.flipRb = null;this.flipSize = '';
+    this.releaseReadback();
     this.programs.clear();this.templates.clear();this.lutTex?.clear();
     this.lutProg = null;
     this.keyProg = null;this.keyTex?.clear();
-    this.readback = null;
     if (shared === this) shared = null;
+  }
+
+  // The renderer shares shaders with the editor, but the export's readback
+  // buffers can be released as soon as the effects pass settles.
+  releaseReadback() {
+    const { gl } = this;
+    this.readbackFences?.forEach(sync => gl.deleteSync(sync));
+    this.readbackFences?.clear();
+    this.pbos?.forEach(pbo => pbo && gl.deleteBuffer(pbo.buffer));
+    if (this.flipFb) gl.deleteFramebuffer(this.flipFb);
+    if (this.flipRb) gl.deleteRenderbuffer(this.flipRb);
+    this.pbos = this.flipFb = this.flipRb = this.readback = null;
+    this.pboAt = -1;
+    this.flipSize = '';
   }
 
   draw(prog, w, h, uniforms, target = null) {
@@ -505,7 +515,8 @@ export class FxGL {
     this.assertLive();
     const { gl } = this, size = w * h * 4;
     if (!this.flipTarget(w, h)) return { bytes: this.read(w, h) };
-    this.pbos ||= [];this.pboAt = ((this.pboAt ?? -1) + 1) % 3;
+    // The export drains the oldest frame before queuing a third.
+    this.pbos ||= [];this.pboAt = ((this.pboAt ?? -1) + 1) % 2;
     let pbo = this.pbos[this.pboAt];
     if (!pbo || pbo.size !== size) {
       if (pbo) gl.deleteBuffer(pbo.buffer);
@@ -518,7 +529,9 @@ export class FxGL {
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo.buffer);
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);gl.flush();
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    (this.readbackFences ||= new Set()).add(sync);
+    gl.flush();
     return { pbo, sync, size };
   }
 
@@ -530,6 +543,7 @@ export class FxGL {
     for (let i = 0; i < 2000 && gl.clientWaitSync(handle.sync, 0, 0) === gl.TIMEOUT_EXPIRED; i++) await yieldTask();
     this.assertLive();
     gl.deleteSync(handle.sync);
+    this.readbackFences.delete(handle.sync);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, handle.pbo.buffer);
     gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);

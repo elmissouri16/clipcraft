@@ -135,6 +135,8 @@ function Head({ title, hint, children }) {
 // A media item. Click selects it and plays it in the player (then Delete removes it), double-click adds it to the
 // timeline.
 function MediaCard({ m, onAdd, onRemove, onOverlay, onPeek, peeking, onLocate }) {
+  const thumbnail = typeof m.imageThumb === 'string' && m.imageThumb;
+  const cardImage = m.type === 'image' ? toFileUrl(thumbnail || m.path) : null;
   const onKeyDown = (e) => {
     if (!onRemove || (e.key !== 'Delete' && e.key !== 'Backspace')) return;
     // Handled here so the timeline's Delete shortcut does not also remove the selected clip.
@@ -163,7 +165,11 @@ function MediaCard({ m, onAdd, onRemove, onOverlay, onPeek, peeking, onLocate })
             backgroundPosition: `${(Math.min(1, m.thumbCount - 1) / (m.thumbCount - 1)) * 100}% 0`,
           }} />
         ) : <video src={toFileUrl(m.path) + '#t=0.5'} preload="metadata" muted />)}
-        {m.type === 'image' && <img src={toFileUrl(m.path)} alt="" draggable={false} />}
+        {cardImage && <img key={m.path} src={cardImage} alt="" draggable={false} loading={thumbnail ? 'eager' : 'lazy'} decoding="async"
+          onError={e => {
+            const image = e.currentTarget;
+            if (thumbnail && image.getAttribute('src') === cardImage) image.src = toFileUrl(m.path);
+          }} />}
         {m.type === 'audio' && (
           <div className="asset-audio">
             {m.wave ? <img src={toFileUrl(m.wave)} alt="" draggable={false} /> : <Music size={22} aria-hidden="true" />}

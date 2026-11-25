@@ -22,7 +22,7 @@ function checkGenerated(projectJson, cacheDir) {
         const moved = cacheDir && path.join(cacheDir, path.basename(file));
         return moved && usable(moved) ? moved : null;
       };
-      for (const field of ['poster', 'lightProxy']) {
+      for (const field of ['poster', 'lightProxy', 'imageThumb']) {
         if (typeof out[field] !== 'string') continue;
         const file = found(out[field]);
         if (file === out[field]) continue;
