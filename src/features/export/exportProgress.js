@@ -5,8 +5,8 @@ import { t, tn } from '../../i18n/index.js';
 // the local speed profile; canceled exports and cache hits do not train it.
 const PROFILE_KEY = 'clipcraft.export-speed.v1';
 const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
-const seeds = { prepare: 1, text: 70, effects: 25, encode: 35, finish: 1 };
-export function exportStages(project, effectsFrames = 0) {
+const seeds = { text: 70, effects: 25, encode: 35 };
+export function exportStages(project, effectsFrames = 0, bundle = false) {
   const { width, height, fps } = project.renderSize || project;
   const frames = Math.max(1, Math.ceil(exportDuration(project)*fps));
   const pixels = Math.max(.01,width*height/1e6);
@@ -14,6 +14,7 @@ export function exportStages(project, effectsFrames = 0) {
   const complexity = 1 + Math.log2(1+(project.overlayClips?.length||0))*.45;
   return [
     { id:'prepare',label:t('export.preparing_your_video'),units:1 },
+    ...(bundle ? [{ id:'bundle', label:t('export.copying_project_media'), units:1 }] : []),
     ...(hasText?[{id:'text',label:t('export.rendering_captions_and_graphics'),units:frames*pixels}]:[]),
     ...(effectsFrames?[{id:'effects',label:t('export.rendering_effects_and_transitions'),units:effectsFrames*pixels}]:[]),
     {id:'encode',label:t('export.encoding_video'),units:frames*pixels*complexity},
@@ -28,7 +29,7 @@ export class ExportProgress {
     this.stages=stages;this.now=now;this.publish=publish;this.storage=storage;this.profile=profile;
     this.started=now();this.phaseStarted=this.started;this.index=-1;this.fraction=0;this.progress=0;this.lastPublish=-Infinity;this.lastAdvance=this.started;this.eta=null;this.done=false;
     this.durations=stages.map(s=>{
-      const rate=Number(profile[s.id]);return s.id==='prepare'||s.id==='finish'?1:Math.max(.35,s.units/(Number.isFinite(rate)&&rate>0?rate:seeds[s.id]));
+      const rate=Number(profile[s.id]);return ['prepare','bundle','finish'].includes(s.id)?1:Math.max(.35,s.units/(Number.isFinite(rate)&&rate>0?rate:seeds[s.id]));
     });
     this.completed=new Map();
     this.cachedStages=new Set();
@@ -73,7 +74,7 @@ export class ExportProgress {
   }
   finish() {
     const now=this.now();if(this.index>=0)this.completed.set(this.index,(now-this.phaseStarted)/1000);
-    for(const [i,seconds] of this.completed){const s=this.stages[i];if(this.cachedStages.has(i)||seconds<.4||!s.units||['prepare','finish'].includes(s.id))continue;
+    for(const [i,seconds] of this.completed){const s=this.stages[i];if(this.cachedStages.has(i)||seconds<.4||!s.units||['prepare','bundle','finish'].includes(s.id))continue;
       const rate=clamp(s.units/seconds,.05,10000),old=Number(this.profile[s.id]);this.profile[s.id]=old>0?old*.65+rate*.35:rate;
     }
     try{this.storage?.setItem(PROFILE_KEY,JSON.stringify(this.profile));}catch{}

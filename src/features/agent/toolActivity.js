@@ -38,7 +38,7 @@ const TITLES={
   add_scene:t('activity.creating_a_background'),generate_image:t('activity.generating_a_scene_image'),generate_images:t('activity.generating_scene_images'),inspect_frames:t('activity.inspecting_the_picture'),
   edit_guide:t('activity.reading_the_editing_playbook'),log_footage:t('activity.logging_the_footage'),remove_fillers:t('activity.removing_filler_words'),remove_retakes:t('activity.removing_retakes'),
   find_highlights:t('activity.finding_the_strongest_moments'),propose_edit_plan:t('plan.edit_plan'),critique_edit:t('activity.reviewing_the_edit'),get_beats:t('activity.finding_the_beat'),
-  review_section:t('activity.reviewing_a_rendered_section'),complete_edit:t('activity.checking_the_completed_edit'),export_video:t('activity.exporting_the_video'),undo:t('activity.undoing_this_request'),
+  review_section:t('activity.reviewing_a_rendered_section'),complete_edit:t('activity.checking_the_completed_edit'),export_video:t('activity.exporting_the_video'),export_project_folder:t('export.exporting_project_folder'),undo:t('activity.undoing_this_request'),
 };
 const LANES=[['videoClips','activity.main_track'],['overlayClips','activity.overlay'],['audioClips','edit-plan-card.audio'],['textClips','tts.text'],['effectClips','library.effects']];
 function target(project,id) {
@@ -90,7 +90,7 @@ function activity(name,args={},project={},result) {
     case 'inspect_frames':case 'get_storyboard':description=join([a.source==='clip'?t('activity.source_before_edits'):a.source==='media'?t('activity.library_source'):t('activity.composed_timeline'),count((a.times_sec||a.source_times_sec)?.length,'activity.frames'),(a.times_sec||a.source_times_sec||[]).map(activityTime).join(', ')]);break;
     case 'review_section':description=join([range,t('activity.local_picture_and_audio_measurements')]);break;
     case 'complete_edit':description=t('activity.timeline_integrity_and_sampled_visual_checks');break;
-    case 'export_video':description=join([project.name,range,a.quality?t('activity.quality',{quality:human(a.quality)}):'',a.format?human(a.format):'']);break;
+    case 'export_project_folder':case 'export_video':description=join([a.name||project.name,range,a.quality?t('activity.quality',{quality:human(a.quality)}):'',a.format?human(a.format):'']);break;
     case 'set_project':description=join([a.name?clean(a.name):'',a.fps?`${a.fps} fps`:'',a.width&&a.height?`${a.width} × ${a.height}`:'',a.background?t('activity.background',{color:clean(a.background)}):'']);break;
     case 'set_aspect_ratio':description=join([clean(a.ratio),a.width&&a.height?`${a.width} × ${a.height}`:'']);break;
     case 'set_speed':description=join([clip,Number.isFinite(a.speed)?t('activity.playback_speed',{speed:a.speed}):'']);break;
@@ -144,6 +144,7 @@ function activity(name,args={},project={},result) {
     else if(name==='add_graphic'||name==='edit_graphic')outcome=join([r.cached?t('activity.reused_the_earlier_render'):Number.isFinite(r.render_ms)?t('activity.rendered_in_seconds',{seconds:(r.render_ms/1000).toFixed(1)}):'',r.font_warning?t('activity.fallback_font_used'):'']);
     else if(name==='move_along_path')outcome=join([count(r.waypoints,'activity.waypoints'),motionNote(r.motion)]);
     else if(name==='export_video')outcome=join([basename(r.file||r.artifact?.path),r.metadata?.duration_sec?seconds(r.metadata.duration_sec):'',r.size?`${(r.size/1048576).toFixed(1)} MB`:'']);
+    else if(name==='export_project_folder')outcome=basename(r.folder);
     else if(name==='edit_caption_words')outcome=count(r.words,'activity.word_timings_updated');
     else if(name==='set_audio_effects'&&r.live_preview===false)outcome=t('activity.saved_applies_to_rendered_audio');
     else if(name==='add_voiceover')outcome=join([t('activity.narration_added'),seconds(r.length_sec)]);

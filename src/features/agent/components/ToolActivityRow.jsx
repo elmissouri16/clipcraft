@@ -6,7 +6,7 @@ import { t, tn } from '../../../i18n/index.js';
 
 const text=value=>typeof value==='string'?value:'';
 // Titles once an edit is done; panel text (docs/design/localization.md).
-const COMPLETED={generate_image:t('activity.scene_image_added'),generate_images:t('activity.scene_images_added'),cut_range:t('activity.section_removed'),keep_ranges:t('activity.selected_sections_kept'),trim_clip:t('activity.clip_trimmed'),split_at:t('activity.clip_split'),add_captions:t('activity.captions_created'),add_voiceover:t('activity.narration_added'),export_video:t('activity.video_ready'),review_section:t('activity.section_preview_ready')};
+const COMPLETED={generate_image:t('activity.scene_image_added'),generate_images:t('activity.scene_images_added'),cut_range:t('activity.section_removed'),keep_ranges:t('activity.selected_sections_kept'),trim_clip:t('activity.clip_trimmed'),split_at:t('activity.clip_split'),add_captions:t('activity.captions_created'),add_voiceover:t('activity.narration_added'),export_video:t('activity.video_ready'),export_project_folder:t('export.bundle_saved'),review_section:t('activity.section_preview_ready')};
 function ToolActivityRow({ step, onCancel }) {
   const a=step.activity||{},outcome=text(a.outcome),completed=step.status==='done'&&outcome&&!a.unchanged&&outcome!==t('activity.already_matches_the_requested_settings');
   const title=(completed&&COMPLETED[step.name])||text(a.title)||step.label,description=text(a.description),excerpt=text(a.excerpt);

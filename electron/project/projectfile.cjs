@@ -5,6 +5,52 @@ const { derivedCurrent } = require('../media/quality.cjs');
 // Generated files (thumbnails, waveform, preview proxy) recorded in a saved project may be gone (cache cleaned,
 // another PC): drop them so they are made again, instead of the player showing black without sound.
 const GENERATED = { thumb: ['thumb', 'thumbCount', 'thumbInterval', 'thumbW', 'thumbH'], wave: ['wave'], proxy: ['proxy'] };
+const FILE_CLIP_LISTS = ['videoClips', 'overlayClips', 'audioClips'];
+
+// Visit only fields that ClipCraft interprets as local assets. Recipes, text, and plugin data can
+// contain arbitrary strings and must survive a path rewrite verbatim.
+function visitProjectAssets(project, visit) {
+  const field = (object, key, label) => {
+    if (typeof object?.[key] === 'string' && object[key]) visit(object, key, label);
+  };
+  field(project, 'posterImage', 'Project cover');
+  for (const item of project.media || []) {
+    field(item, 'path', item?.name);
+    if (item?.graphic) {
+      field(item, 'proxy', item.name);
+      for (const level of Object.keys(item.proxies || {})) field(item.proxies, level, item.name);
+    }
+  }
+  for (const key of FILE_CLIP_LISTS) {
+    for (const clip of Array.isArray(project[key]) ? project[key] : []) {
+      field(clip?.enhance, 'path', 'Enhanced audio');
+      field(clip?.grade?.lut?.ref, 'path', clip?.grade?.lut?.name || 'Color LUT');
+    }
+  }
+}
+
+const isBundleAsset = file => /^media\/(?!\.{1,2}$)[^/\\:\0]+$/.test(file);
+function mapBundleAssets(project, projectFile, resolve) {
+  if (project.portableMedia !== true || !projectFile) return false;
+  const dir = path.dirname(projectFile);
+  let changed = false;
+  visitProjectAssets(project, (owner, key) => {
+    const file = owner[key];
+    const relative = resolve ? file : path.relative(dir, file).split(path.sep).join('/');
+    if (!isBundleAsset(relative) || (resolve ? path.isAbsolute(file) : !path.isAbsolute(file))) return;
+    owner[key] = resolve ? path.resolve(dir, relative) : relative;
+    changed = true;
+  });
+  return changed;
+}
+
+function relativizeBundleAssets(projectJson, projectFile) {
+  if (!projectJson.includes('"portableMedia"')) return projectJson;
+  const project = JSON.parse(projectJson);
+  if (!mapBundleAssets(project, projectFile, false)) return projectJson;
+  const indent = /^\{\r?\n([ \t]+)"/.exec(projectJson)?.[1];
+  return JSON.stringify(project, null, indent);
+}
 // cacheDir: where generated files live now; a file moved there (older versions used another folder) is found again.
 // A generated file made from an earlier version of the source (replaced at the same path) counts as gone:
 // its name no longer matches the source's key (electron/media/quality.cjs derivedCurrent).
@@ -63,7 +109,7 @@ function checkGenerated(projectJson, cacheDir) {
     // A Voice Enhancer render that is gone (project opened on another computer, cache cleared): the export would
     // fall back to the original sound while the player played the missing file as silence. The clip is set back
     // to its original sound and flagged, so the Enhance voice section says so and offers to render it again.
-    for (const key of ['videoClips', 'overlayClips', 'audioClips']) {
+    for (const key of FILE_CLIP_LISTS) {
       if (!Array.isArray(p[key])) continue;
       p[key] = p[key].map((c) => {
         const e = c && c.enhance;
@@ -109,13 +155,13 @@ function relocateMedia(projectJson, projectFile) {
     const dir = path.dirname(projectFile);
     let changed = false;
     p.media = p.media.map((m) => {
-      if (!m || typeof m.path !== 'string' || !m.path || fs.existsSync(m.path)) return m;
+      if (!m || typeof m.path !== 'string' || !m.path || (p.portableMedia === true && isBundleAsset(m.path)) || fs.existsSync(m.path)) return m;
       const file = findMovedMedia(m, dir);
       if (!file) return m;
       changed = true;
       return { ...m, path: file };
     });
-    return changed ? JSON.stringify(p) : projectJson;
+    return mapBundleAssets(p, projectFile, true) || changed ? JSON.stringify(p) : projectJson;
   } catch {
     return projectJson;
   }
@@ -173,4 +219,4 @@ function isProjectDocument(projectJson) {
   return !!p && typeof p === 'object' && !Array.isArray(p) && Array.isArray(p.media) && Array.isArray(p.videoClips);
 }
 
-module.exports = { checkGenerated, checkGeneratedProject, refreshSizes, isProjectDocument, relocateMedia, relocateMediaProject, findMovedMedia, relocatedPath };
+module.exports = { checkGenerated, checkGeneratedProject, refreshSizes, isProjectDocument, relocateMedia, relocateMediaProject, findMovedMedia, relocatedPath, visitProjectAssets, relativizeBundleAssets };

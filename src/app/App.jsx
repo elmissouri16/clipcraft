@@ -58,7 +58,7 @@ import SpeedDialog from "../features/timeline/components/SpeedDialog.jsx";
 import Inspector from "../features/inspector/components/Inspector.jsx";
 import ExportDialog from "../features/export/components/ExportDialog.jsx";
 import { EXPORT_PRESETS, resolveExport, settingsPatch, storedExportSettings } from "../features/export/exportQuality.js";
-import { exportRenderPlan } from '../features/export/renderPlan.js';
+import { exportRenderPlan, includeTimelineTail } from '../features/export/renderPlan.js';
 import { agentExportPlan } from '../features/export/agentExport.js';
 import { ExportProgress, exportStages, readExportProfile } from '../features/export/exportProgress.js';
 import { serializeProject, serializeProjectParts } from '../state/projectSerialization.js';
@@ -79,7 +79,7 @@ import { renderTextFrames } from "../features/export/exportText.js";
 import { fxWork, renderFxPass } from "../features/export/fxExport.js";
 import { TEXT_TEMPLATES } from "../features/text/catalog.js";
 import { allFonts,fontsReady } from "../features/text/fonts.js";
-import { graphicOutdated, isGraphicMedia, redrawGraphicAction, renderGraphicMedia } from '../features/graphics/graphicMedia.js';
+import { activeGraphicMedia, graphicOutdated, graphicsToRestore, isGraphicMedia, redrawGraphicAction, renderGraphicMedia, restoreGraphicMedia } from '../features/graphics/graphicMedia.js';
 import { graphicEdits } from '../features/graphics/graphicEdits.js';
 import { t, tn } from '../i18n/index.js';
 import { catalogName } from '../i18n/catalog.js';
@@ -558,7 +558,7 @@ export default function App() {
     (async () => {
       const graphics = projectRef.current.media.filter(isGraphicMedia);
       if (!graphics.length || !window.api.renderGraphic) return;
-      const missing = new Set((await window.api.graphicsMissing?.(graphics.map((m) => ({ id: m.id, path: m.path, preview: m.proxy })))) || []);
+      const missing = new Set((await window.api.graphicsMissing?.(graphics.map((m) => ({ id: m.id, path: m.path, preview: m.proxy, portable: projectRef.current.portableMedia === true })))) || []);
       for (const m of graphics) {
         if (cancelled || redrawing.current.has(m.id) || !(missing.has(m.id) || graphicOutdated(m, projectRef.current))) continue;
         redrawing.current.add(m.id);
@@ -2342,11 +2342,21 @@ export default function App() {
     setExporting({ ready: true, eff: resolveExport(project, caps), project, source, caps, target: null, name: (project.name || 'export').replace(/[\\/:*?"<>|]+/g, '_') });
   };
   const confirmExport = () => {
-    const { project, source, eff, target, name } = exporting;
-    return runExportFlow(project, eff, target, name,false,{source});
+    const { project, source, eff, target, name, bundle, bundleParent } = exporting;
+    return runExportFlow(project, eff, target, name, false, { source, bundle, bundleParent });
   };
-  // The dialog's own Browse: pick the output file up front (the frame folder comes with it).
+  const changeExportOutput = bundle => {
+    if (exporting?.target?.frameDir) window.api.exportAbort(exporting.target.frameDir);
+    setExporting(e => e?.ready ? { ...e, bundle, target: null } : e);
+  };
   const pickExportTarget = async (name) => {
+    if (exporting?.bundle) {
+      try {
+        const { parent } = await window.api.exportPickBundleFolder();
+        if (parent) setExporting(e => e?.ready && e.bundle ? { ...e, bundleParent: parent } : e);
+      } catch (error) { showAlert(error.message); }
+      return;
+    }
     const prev = exporting?.target;
     const target = await window.api.exportBegin(name || exporting?.name,exporting?.eff.format);
     if (target.canceled) return;
@@ -2404,7 +2414,8 @@ export default function App() {
   const runExportFlow = async (project, eff, presetTarget, name, review = false, presentation = {}) => {
     if (exportRunning.current) return { error: 'Another export is already running.' };
     exportRunning.current = true;exportCanceled.current = false;
-    let target, timer, off,preparation;
+    let target, timer, off,preparation, graphicsPinned;
+    let retrySource = presentation.source, failure;
     let documentId=null,exportTerminal=false;const operationId=presentation.operationId||crypto.randomUUID(),source=presentation.extensionId?{kind:'extension',extensionId:presentation.extensionId}:presentation.allowAgent?{kind:'agent'}:{kind:'user'};
     const publishExport=(status,value={})=>{if(!documentId||exportTerminal)return;if(['completed','canceled','failed'].includes(status))exportTerminal=true;return window.api.pluginsExtensionPublish?.('export.changed',{operationId,documentId,status,...value},{documentId,source,reason:'export'}).catch(()=>{});};
     let viewState = null;
@@ -2426,25 +2437,60 @@ export default function App() {
       documentId=readPluginContext().documentId;
       await refreshPluginEffects();
       assertPluginEffects(project);
-      target = presetTarget || await window.api.exportBegin(name,eff.format);
+      const { bundle, bundleParent } = presentation;
+      target = presetTarget || (bundle
+        ? await window.api.exportBeginBundle(name, eff.format, bundleParent)
+        : await window.api.exportBegin(name, eff.format));
       if (target.canceled) return { canceled: true };
       stopIfCanceled();publishExport('preparing',{progress:0,review:!!review});preparation=new AbortController();exportPreparation.current=preparation;
-      const prepared=await extensionHost.before('export',{source:presentation.source||projectRef.current,signal:preparation.signal,operationId,destination:{path:target.file,review:!!review},allowAgent:presentation.allowAgent===true,agentToken:presentation.agentToken,agentSession:presentation.agentSession});
+      const prepared=await extensionHost.before('export',{source:presentation.source||projectRef.current,signal:preparation.signal,operationId,destination:{path:target.destination||target.file,review:!!review},allowAgent:presentation.allowAgent===true,agentToken:presentation.agentToken,agentSession:presentation.agentSession});
+      retrySource = prepared;
       stopIfCanceled();const preparedPlan=presentation.plan?.(prepared);project=preparedPlan?preparedPlan.project:renderable(prepared);if(preparedPlan)eff=preparedPlan.effective;assertPluginEffects(project);
+      if (presentation.includeTail) project = includeTimelineTail(project);
       project = exportRenderPlan(project, eff);
-      const stages = exportStages(project, fxWork(project));
+      const graphicInputs = bundle ? activeGraphicMedia(prepared) : [];
+      const restored = new Map();
+      if (graphicInputs.length) {
+        const keys = new Set(graphicInputs.map(m => m.graphic.key).filter(Boolean));
+        const pin = () => window.api.graphicsInUse([...keys], 'export');
+        graphicsPinned = true;
+        await pin();
+        const rebuild = await graphicsToRestore(window.api, project, graphicInputs);
+        if (rebuild.length) {
+          publish({ ready:false, project, eff, target, name, review, bundle, progress:0, stage:t('settings.restoring_motion_graphics') });
+          for (const item of rebuild) {
+            stopIfCanceled();
+            const media = await restoreGraphicMedia(window.api, project, item, `export-${item.id}`, preparation.signal);
+            restored.set(item.id, { ...item, ...media });
+            if (media.graphic.key) { keys.add(media.graphic.key); await pin(); }
+          }
+          project = { ...project, media: project.media.map(item => restored.get(item.id) || item) };
+        }
+        stopIfCanceled();
+      }
+      const stages = exportStages(project, fxWork(project), bundle);
       let storage;try { storage = window.localStorage; } catch {}
       const progress = new ExportProgress(stages, { storage, profile: readExportProfile(storage), publish: update => {
         if (exportCanceled.current) return;
         publish(e => e && !e.done && !e.error ? { ...e, ...update } : e);
         window.api.exportActivity?.({active:true,progress:update.progress}).catch(() => {});
       } });
-      publish({ ready:false, project, eff, target, name, review, progress:0, stage:t(review ? 'app.preparing_section_preview' : 'app.preparing_your_video'), startedAt:performance.now() });
+      publish({ ready:false, project, eff, target, name, review, bundle, includeTail:presentation.includeTail, progress:0, stage:t(review ? 'app.preparing_section_preview' : 'app.preparing_your_video'), startedAt:performance.now() });
       progress.start('prepare');timer = setInterval(() => progress.emit(), 1000);
       await new Promise(resolve => setTimeout(resolve, 0));stopIfCanceled();
       await loadProjectLuts(project,{strict:true});stopIfCanceled();
       let toExport = { ...project, export:eff, maskImages:maskImages(project), decoImages:decoImages(project), customMaskImages:customMaskImages(project), motion:motionDataPinned(project) };
       progress.update(1);let textFrames = 0;
+      if (bundle) {
+        progress.start('bundle');
+        off = window.api.onExportProgress((fraction, detail) => { if (detail?.phase === 'bundle') progress.update(fraction); });
+        const document = projectDoc(prepared);
+        const exportSettings = preparedPlan ? settingsPatch(document, storedExportSettings(preparedPlan.project)) : {};
+        const copied = await window.api.exportPrepareBundle(target.frameDir, { ...document, ...exportSettings, media: document.media.map(item => restored.get(item.id) || item) });
+        off();off = null;
+        stopIfCanceled();
+        if (copied.error) throw Error(copied.error);
+      }
       if (stages.some(s => s.id === 'text')) {
         progress.start('text');
         textFrames = await renderTextFrames(project,target.frameDir,(p,detail) => progress.update(p,detail),() => exportCanceled.current);
@@ -2472,22 +2518,24 @@ export default function App() {
           else coverNote = t('app.cover_picture_not_embedded');
         } catch { coverNote = t('app.cover_picture_not_embedded'); }
       }
-      // Once encoding has published the finished file, completing the optional
-      // cover is best-effort. Cancel never discards a successfully saved video.
+      const output = bundle ? await window.api.exportPublishBundle(target.frameDir) : { file: res.file };
+      if (output.error) throw Error(output.error);
       const elapsedSeconds = progress.finish();
-      publish({done:true,file:res.file,size,metadata:res.metadata,coverNote,review,progress:1,elapsedSeconds,stage:t(review?'app.preview_rendered':'app.video_saved')});
-      return { ok: true, file: res.file, size, metadata: res.metadata, settings:eff,elapsed_seconds: elapsedSeconds, ...(coverNote ? { warning: coverNote } : {}) };
+      publish({done:true,...output,size,metadata:res.metadata,coverNote,review,progress:1,elapsedSeconds,stage:t(bundle?'export.bundle_saved':review?'app.preview_rendered':'app.video_saved')});
+      return { ok: true, ...output, size, metadata: res.metadata, settings:eff,elapsed_seconds: elapsedSeconds, ...(coverNote ? { warning: coverNote } : {}) };
     } catch (error) {
       if(error.name==='AbortError')exportCanceled.current=true;
       if (exportCanceled.current) publish(null);
-      else publish({error:error.message,project,eff,name,review,target:null});
+      else failure = {error:error.message,project,source:retrySource,eff,name,review,bundle:presentation.bundle,bundleParent:target?.parent || presentation.bundleParent,includeTail:presentation.includeTail,target:null};
       return exportCanceled.current ? { canceled: true } : { error: error.message };
     } finally {
       clearInterval(timer);off?.();if(exportPreparation.current===preparation)exportPreparation.current=null;
-      await Promise.allSettled([window.api.fxClear(),...(target?.frameDir?[window.api.exportAbort(target.frameDir)]:[])]);
+      await Promise.allSettled([window.api.fxClear(),...(target?.frameDir?[window.api.exportAbort(target.frameDir)]:[]),
+        ...(graphicsPinned ? [window.api.graphicsInUse([], 'export')] : [])]);
       await window.api.exportActivity?.({active:false}).catch(() => {});
       exportRunning.current = false;
       if(exportReporter.current===publish)exportReporter.current=null;
+      if (failure) publish(failure);
     }
   };
   const cancelExport = () => {
@@ -2529,14 +2577,21 @@ export default function App() {
       await graphicEdits.flush();
       const caps = await window.api.exportCaps();
       const source=projectRef.current;
+      const bundle = options.bundle === true;
+      if (bundle && (options.review || options.range)) return { error: 'Project folder export requires a full timeline render.' };
       const { project: snapshot, effective } = agentExportPlan(source, options, caps);
       if (request.isCanceled?.()) return { canceled: true };
-      target = await window.api.agentExportBegin({ requestId: request.requestId, revision: request.revision, kind: options.review ? 'review' : 'export', start_sec: options.start_sec, file_path: options.file_path, name: options.name || snapshot.name, overwrite: options.overwrite });
+      const destination = bundle ? { kind: 'bundle', destination_folder: options.destination_folder, format: effective.format }
+        : { kind: options.review ? 'review' : 'export', start_sec: options.start_sec, file_path: options.file_path, overwrite: options.overwrite };
+      target = await window.api.agentExportBegin({ requestId: request.requestId, revision: request.revision, name: options.name || snapshot.name, ...destination });
       if (target.error) return target;
       if (request.isCanceled?.()) return { canceled: true };
       setPlaying(false);
       watch = setInterval(() => { if (request.isCanceled?.() && !exportCanceled.current) cancelExport(); }, 100);
-      const result = await runExportFlow(snapshot, effective, target, options.name || snapshot.name, !!options.review, {inline:true,onProgress:request.onProgress,source,plan:draft=>agentExportPlan(draft,options,caps),allowAgent:true,agentToken:historyRef.current.agentEdit?.token});
+      const result = await runExportFlow(snapshot, effective, target, options.name || snapshot.name, !!options.review, {
+        inline: true, onProgress: request.onProgress, source, bundle, includeTail: bundle && options.include_timeline_tail,
+        plan: draft => agentExportPlan(draft, options, caps), allowAgent: true, agentToken: historyRef.current.agentEdit?.token,
+      });
       return { ...result, settings: result.settings??effective };
     } catch (error) { return { error: error.message }; }
     finally {
@@ -2999,8 +3054,10 @@ export default function App() {
         </div>
       )}
       {exporting && <ExportDialog onExtensionActionResult={({entry,message})=>showAlert((entry.extensionName||entry.extensionId)+' · '+entry.title+'\n\n'+message)} state={exporting} onCancel={cancelExport} onStart={confirmExport}
-        onClose={afterClose => { if(exportRunning.current)return; if(exporting.target?.frameDir)window.api.exportAbort(exporting.target.frameDir);if(typeof afterClose==='function')extensionExportClose.current=afterClose;setExporting(null); }} onShow={() => window.api.showInFolder(exporting.file)}
-        onOpen={() => window.api.openFile(exporting.file)} onPickTarget={pickExportTarget}
+        onClose={afterClose => { if(exportRunning.current)return; if(exporting.target?.frameDir)window.api.exportAbort(exporting.target.frameDir);if(typeof afterClose==='function')extensionExportClose.current=afterClose;setExporting(null); }}
+        onShow={() => exporting.folder ? window.api.openFile(exporting.folder) : window.api.showInFolder(exporting.file)}
+        onOpen={() => window.api.openFile(exporting.file)} onOpenLicenses={() => window.api.openFile(exporting.licenses_file)}
+        onPickTarget={pickExportTarget} onOutput={changeExportOutput}
         onRename={renameExport} onSettings={changeExportSettings} onResolution={changeExportResolution}
         onPosterAt={changePosterAt} onPosterImage={changePosterImage} />}
     </div>

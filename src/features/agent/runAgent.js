@@ -161,6 +161,7 @@ export function describeCall(name, args) {
     case 'get_beats': return t('activity.finding_the_beat');
     case 'add_scene': return a.color2 ? t('activity.adding_a_gradient_scene') : t('activity.adding_a_color_scene');
     case 'export_video': return t('activity.exporting_the_video');
+    case 'export_project_folder': return t('export.exporting_project_folder');
     default: return name;
   }
 }
@@ -178,7 +179,7 @@ export async function runAgent({ contents, ctx, onEvent, isCanceled, requestId, 
   const runner = createToolRunner({ ...ctx, requestId, isCanceled, onImageProgress: progress => {
     if (!isCanceled()) for (const event of running.values()) if (event.name === 'generate_image') onEvent({ ...event, label:describeImageProgress(progress), activity:{...event.activity,progress:imageActivityProgress(progress)} });
   },onToolProgress:progress=>{
-    if(!isCanceled())for(const event of running.values())if(['export_video','review_section','index_video','run_plugin_command'].includes(event.name)){
+    if(!isCanceled())for(const event of running.values())if(['export_video','export_project_folder','review_section','index_video','run_plugin_command'].includes(event.name)){
       const next={...event,activity:{...event.activity,render:renderActivityProgress({...event.activity?.render,...progress})}};running.set(event.id,next);onEvent(next);
     }
   } });

@@ -83,7 +83,7 @@ function Row({ label, children }) {
   return <div className="x-row"><span className="x-row-label">{label}</span><div className="x-row-ctl">{children}</div></div>;
 }
 
-export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen, onStart, onPickTarget, onRename, onSettings, onResolution, onPosterAt, onPosterImage, onExtensionActionResult }) {
+export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen, onOpenLicenses, onStart, onPickTarget, onOutput, onRename, onSettings, onResolution, onPosterAt, onPosterImage, onExtensionActionResult }) {
   const [choosing, setChoosing] = useState(false);
   const [pluginPresets, setPluginPresets] = useState([]);
   const [pluginError, setPluginError] = useState('');
@@ -126,6 +126,7 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
     );
   }
   if (state.done) {
+    const output = state.folder || state.file;
     return (
       <div ref={dialog} onKeyDown={dialogKeys} tabIndex={-1} className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="export-title">
         <div className="modal">
@@ -136,15 +137,16 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
           {state.review && <p className="export-dialog-note">{t('export.play_this_section_to_check_the_motion_and')}</p>}
           {state.review && state.metadata && <p className="export-dialog-note">{fmtDur(state.metadata.duration_sec)} · {state.metadata.width}×{state.metadata.height} · {state.metadata.fps} fps</p>}
           {!state.review && <div className="export-file">
-            <span className="export-file-name">{String(state.file || '').split(/[\\/]/).pop()}</span>
-            <span className="export-file-path">{state.file}</span>
-            {state.size ? <span className="export-file-path">{t('export.size_mb', { size: fmtMB(state.size / 1e6) })}</span> : null}
+            <span className="export-file-name">{String(output || '').split(/[\\/]/).pop()}</span>
+            <span className="export-file-path">{output}</span>
+            {!state.folder && state.size ? <span className="export-file-path">{t('export.size_mb', { size: fmtMB(state.size / 1e6) })}</span> : null}
           </div>}
           {state.coverNote && <p className="export-dialog-note">{state.coverNote}</p>}
           {Number.isFinite(state.elapsedSeconds) && <p className="export-dialog-note">{t('export.completed_in_time', { time: formatElapsed(state.elapsedSeconds) })}</p>}
-          <div className="modal-actions">
-            {!state.review && <button className="btn" onClick={onShow}><FolderOpen size={15} /> {t('activity.show_in_folder')}</button>}
-            <button className="btn" onClick={onOpen}><Play size={15} /> {state.review ? t('export.open_in_player') : t('export.open_file')}</button>
+          <div className="modal-actions export-completed-actions">
+            {!state.review && <button className="btn" onClick={onShow}><FolderOpen size={15} /> {t(state.folder ? 'export.open_export_folder' : 'activity.show_in_folder')}</button>}
+            <button className="btn" onClick={onOpen}><Play size={15} /> {t(state.folder ? 'export.open_exported_video' : state.review ? 'export.open_in_player' : 'export.open_file')}</button>
+            {state.licenses_file && <button className="btn" onClick={onOpenLicenses}>{t('credits.open_licenses')}</button>}
             <button className="btn btn-primary" onClick={onClose}>{state.review ? t('app.close') : t('export.ok')}</button>
           </div>
         </div>
@@ -176,7 +178,7 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
         <div ref={dialog} onKeyDown={dialogKeys} tabIndex={-1} className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="export-title">
           <div className="modal export-modal">
             <div className="x-head">
-              <h3 id="export-title">{t('export.exporting_video')}</h3>
+              <h3 id="export-title">{t(state.bundle ? 'export.exporting_project_folder' : 'export.exporting_video')}</h3>
               {state.extension && <span className="dim">{t('plugins.requested_by_extension',{name:state.extension})}</span>}
             </div>
             <div className="x-enc-body">
@@ -234,24 +236,32 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
   const setCustom = (field) => onSettings(settingsPatch(project, { preset: 'custom', custom: { ...custom, ...field } }));
   const dur = exportDuration(project);
   const est = estimateExport(eff, dur);
+  const destination = state.bundle ? state.bundleParent : state.target?.file;
   const longest = Math.max(project.width, project.height);
   const capsList = [2160, 1440, 1080, 720, 480];
   return (
     <div ref={dialog} onKeyDown={dialogKeys} tabIndex={-1} className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="export-title">
       <div className="modal export-modal export-ready">
         <div className="x-head">
-          <h3 id="export-title">{t('export.export_video')}</h3>
+          <h3 id="export-title">{t(state.bundle ? 'export.export_project_folder' : 'export.export_video')}</h3>
           <button type="button" className="icon-btn" onClick={onClose} aria-label={t('app.close')}><X size={16} /></button>
         </div>
         <div className="x-body">
           <Cover project={project} coverT={coverT} setCoverT={setCoverT} choosing={choosing} setChoosing={setChoosing} onPosterAt={onPosterAt} onPosterImage={onPosterImage} readOnly={eff.format!=='mp4'} />
           <div className="x-form">
             <MediaCredits project={project} />
+            <Row label={t('export.output')}>
+              <Dropdown value={state.bundle ? 'bundle' : 'video'} ariaLabel={t('export.output')} onChange={value => onOutput(value === 'bundle')} options={[
+                { value: 'video', label: t('export.video_only') },
+                { value: 'bundle', label: t('export.video_and_project_folder') },
+              ]} />
+            </Row>
+            {state.bundle && <p className="export-dialog-note">{t('export.bundle_description')}</p>}
             <Row label={t('home.name')}>
               <input type="text" value={state.name || ''} onChange={(e) => onRename(e.target.value)} aria-label={t('export.output_file_name')} />
             </Row>
             <Row label={t('export.export_to')}>
-              <span className="x-path" title={state.target?.file || ''}>{state.target ? state.target.file : t('export.not_chosen_yet')}</span>
+              <span className="x-path" title={destination || ''}>{destination || t('export.not_chosen_yet')}</span>
               <button type="button" className="btn btn-sm" onClick={() => onPickTarget(state.name)}>{t('export.browse')}</button>
             </Row>
             <Row label={t('export.resolution')}>
@@ -332,7 +342,7 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
         </div>
         <div className="x-foot">
           <span className="x-foot-meta" title={est.exact ? t('export.size_from_bitrate_settings') : t('export.size_estimated_from_settings')}>
-            {t(est.exact ? 'export.duration_and_size' : 'export.duration_and_size_approx', { duration: fmtDur(dur), size: fmtMB(est.mb) })}
+            {t(state.bundle ? 'export.bundle_video_size' : est.exact ? 'export.duration_and_size' : 'export.duration_and_size_approx', { duration: fmtDur(dur), size: fmtMB(est.mb) })}
           </span>
           <div className="modal-actions">
             <button className="btn btn-ghost" onClick={onClose}>{t('app.cancel')}</button>

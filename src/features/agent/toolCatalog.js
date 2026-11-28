@@ -15,7 +15,7 @@ export const TOOL_GROUPS = {
   visual: ['set_filter', 'set_effects', 'add_transition', 'add_effect', 'set_color', 'set_compositing'],
   motion: ['zoom', 'set_transform', 'add_keyframes', 'move_along_path', 'set_animation', 'motion_guide', 'track_subject', 'pin_to_subject'],
   media: ['analyze_scenes', 'get_storyboard', 'annotate_scene', 'add_media', 'generate_image', 'inspect_frames', 'search_stock', 'add_stock', 'add_scene'],
-  export: ['export_video', 'review_section'],
+  export: ['export_video', 'export_project_folder', 'review_section'],
 };
 export const CORE_TOOLS = ['list_plugin_commands', 'get_project', 'list_options', 'set_project', 'set_aspect_ratio', 'undo'];
 const S = { type: 'STRING' };

@@ -44,7 +44,7 @@ module.exports = async (win, app, dir) => {
     check('the app serves MCP over HTTP and sends the native instructions', agent.getServerVersion().name === 'clipcraft' && /complete_edit/.test(agent.getInstructions()) && /get_status first/.test(agent.getInstructions()));
     const tools = (await agent.listTools()).tools.map((t) => t.name);
     result.tools = tools;
-    check('the agent is offered the project tools and the native editor tools', ['get_status', 'list_projects', 'create_project', 'duplicate_project', 'open_project', 'save_project', 'close_project', 'get_project', 'add_text', 'edit_text', 'complete_edit', 'export_video'].every((n) => tools.includes(n)) && tools.length > 60);
+    check('the agent is offered the project tools and the native editor tools', ['get_status', 'list_projects', 'create_project', 'duplicate_project', 'open_project', 'save_project', 'close_project', 'get_project', 'add_text', 'edit_text', 'complete_edit', 'export_video', 'export_project_folder'].every((n) => tools.includes(n)) && tools.length > 60);
     check('no image generation without a Codex sign-in, and no re-exported MCP servers', !tools.includes('generate_image') && !tools.some((n) => n.startsWith('mcp_')));
 
     // First call: the user is asked once.
@@ -190,6 +190,20 @@ module.exports = async (win, app, dir) => {
     const byPath = await call(agent, 'open_project', { path: path.join(dir, 'missing.clipcraft.json') });
     result.modals = { before: modalBefore, after: await q('document.querySelector(".modal-backdrop")?.innerText||""') };
     check('opening a missing file reports an error instead of a dialog', /could not be found/.test(byPath.error || '') && !result.modals.after.includes('could not be found'));
+
+    const scene = await call(agent, 'add_scene', { color: '#223344', duration_sec: 2 });
+    assert.ok(scene.clip_id, scene.error);
+    const delivery = await call(agent, 'export_project_folder', { name: 'MCP delivery', destination_folder: dir, format: 'mov', resolution: 480 });
+    assert.ok(delivery.ok, delivery.error);
+    const bundleDoc = JSON.parse(fs.readFileSync(delivery.project_file));
+    check('the MCP tool returns a real video, project file, and media', fs.statSync(delivery.file).size === delivery.size && delivery.file.endsWith('.mov') && delivery.metadata.height === 480
+      && path.dirname(delivery.project_file) === delivery.folder && path.dirname(delivery.media_folder) === delivery.folder
+      && bundleDoc.media.every(m => m.path.startsWith('media/') && fs.existsSync(path.join(delivery.folder, m.path))));
+    check('the MCP tool returns the licenses file with the delivered folder', delivery.licenses_file === path.join(delivery.folder, 'LICENSES.txt')
+      && fs.readFileSync(delivery.licenses_file, 'utf8').includes('Media without a recorded license'));
+    check('exporting a folder leaves the open project bound to its original file', (await call(agent, 'get_status')).project.file === target);
+    const openedBundle = await call(agent, 'open_project', { path: delivery.project_file });
+    check('the external agent can reopen the delivered editable project', openedBundle.status?.project.file === delivery.project_file && openedBundle.status?.project.id === bundleDoc.id);
 
     // One agent at a time.
     const intruder = await agentNamed('Second agent');

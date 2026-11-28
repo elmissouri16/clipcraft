@@ -109,7 +109,7 @@ export const TOOL_ICONS = {
   set_aspect_ratio:'ratio',zoom:'zoom',set_transform:'transform',add_keyframes:'keys',move_along_path:'path',graphics_guide:'graphicGuide',add_graphic:'graphic',edit_graphic:'graphicEdit',set_animation:'animation',add_media:'media',search_sounds:'soundSearch',
   add_sound:'music',list_voices:'voices',add_voiceover:'voiceover',add_narration:'narration',search_stock:'stockSearch',add_stock:'stock',add_effect:'effectLayer',move_clip:'move',
   trim_clip:'trim',clip_tools:'clip',set_color:'color',set_compositing:'composite',set_project:'settings',motion_guide:'guide',add_scene:'sceneAdd',
-  generate_image:'image',generate_images:'images',inspect_frames:'inspect',undo:'undo',export_video:'export',load_tools:'tools',recall_context:'recall',
+  generate_image:'image',generate_images:'images',inspect_frames:'inspect',undo:'undo',export_video:'export',export_project_folder:'export',load_tools:'tools',recall_context:'recall',
   switch:'move',mcp:'connect',web_search:'web',layer_tools:'layers',list_local_media:'search',import_media:'importFile',edit_caption_words:'words',
   caption_tools:'captionCue',export_subtitles:'subtitleFile',set_audio_effects:'audioFx',set_volume_envelope:'envelope',duck_audio:'duck',
   track_subject:'track',pin_to_subject:'pin',review_section:'review',complete_edit:'complete',

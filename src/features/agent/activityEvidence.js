@@ -56,7 +56,7 @@ export function activityEvidence(name,args={},before={},result,after=before) {
   visuals=[...new Map(visuals.filter(Boolean).map(v=>[`${v.src}:${v.at_sec}`,v])).values()];
   let artifact;
   const file=safeLocalPath(r.file||r.artifact?.path);
-  if(['export_video','review_section'].includes(name)&&file&&/\.(mp4|mov|mkv|webm)$/i.test(file)&&(!r.error||r.completed)){
+  if(['export_video','export_project_folder','review_section'].includes(name)&&file&&/\.(mp4|mov|mkv|webm)$/i.test(file)&&(!r.error||r.completed)){
     const metadata=r.metadata||r.artifact||{};
     artifact={file,name:file.split(/[\\/]/).at(-1),bytes:r.size||r.artifact?.bytes||0,duration_sec:metadata.duration_sec,width:metadata.width,height:metadata.height,fps:metadata.fps,review:name==='review_section'};
   }

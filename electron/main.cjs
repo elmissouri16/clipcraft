@@ -81,7 +81,7 @@ function exportActivity(active,progress=0) {
   }
 }
 ipcMain.handle('export:activity',(_event,state)=>exportActivity(state?.active===true,state?.progress));
-function stopExportWork(){currentExport?.cancel();fxJobs.clear();for(const stream of textStreams.values())stream.kill();}
+function stopExportWork(){currentExport?.cancel();fxJobs.clear();for(const stream of textStreams.values())stream.kill();for(const bundle of projectExportBundles.values())bundle.controller.abort();}
 // Every FFmpeg the main process started (proxies, thumbnails, clip renders, export helpers) stops with the app.
 const childProcesses=require('./system/childProcesses.cjs');
 // Quitting removes the export's working folders synchronously: the app is gone before an async cleanup runs.
@@ -691,12 +691,15 @@ const frameDirs = new Set();
 // The file the save dialog returned for each user export (by frame folder): the only existing file a
 // user export may replace (electron/export/exportTarget.cjs).
 const confirmedExportFiles = new Map();
+const pickedBundleFolders = new WeakMap();
+const projectExportBundles = new Map();
+const { beginProjectBundle, prepareProjectBundle, publishProjectBundle } = require('./export/projectBundle.cjs');
 const agentExportTargets = new Map();
 const extensionExportTargets = new Map();
 let currentExportFrameDir=null;
 pluginManager.extensionExports.configure({
   begin(record){
-    if(currentExport||agentExportTargets.size||extensionExportTargets.size)throw Error('Another export is already running.');
+    if(currentExport||agentExportTargets.size||extensionExportTargets.size||projectExportBundles.size)throw Error('Another export is already running.');
     const target=require('./agents/editorExport.cjs').createEditorExportTarget({...record.input,requestId:record.id,kind:'export'},{outputDir:process.env.FVE_SMOKE||app.getPath('downloads'),cacheDir:path.join(mediaCacheDir(),'extension-renders')});
     frameDirs.add(target.frameDir);extensionExportTargets.set(target.frameDir,{...target,record,sender:record.owner,controller:record.controller});return target;
   },
@@ -715,11 +718,12 @@ const agentMayReplace = (owner, file) => {
 
 ipcMain.handle('agent:exportBegin', (event, req = {}) => {
   try {
-    if (currentExport || agentExportTargets.size || extensionExportTargets.size) throw Error('Another export is already running.');
+    if (currentExport || agentExportTargets.size || extensionExportTargets.size || projectExportBundles.size) throw Error('Another export is already running.');
     const key = agentRequestKey(event, req.requestId);
     if (agentRequests.has(key)) throw Error('This assistant request is already running.');
-    const target = require('./agents/editorExport.cjs').createEditorExportTarget(req, {
-      outputDir: process.env.FVE_SMOKE || app.getPath('downloads'), cacheDir: path.join(mediaCacheDir(), 'agent-reviews'),
+    const outputDir = process.env.FVE_SMOKE || app.getPath('downloads');
+    const target = req.kind === 'bundle' ? agentProjectBundleTarget(event.sender, req, outputDir) : require('./agents/editorExport.cjs').createEditorExportTarget(req, {
+      outputDir, cacheDir: path.join(mediaCacheDir(), 'agent-reviews'),
       mayReplace: file => agentMayReplace(event.sender.id, file),
     });
     const controller = new AbortController(), destroyed = () => { controller.abort();dropFrames(target.frameDir); };
@@ -732,7 +736,7 @@ ipcMain.handle('agent:exportBegin', (event, req = {}) => {
 });
 
 ipcMain.handle('export:begin', async (_e, suggested, formatId='mp4') => {
-  if(currentExport||agentExportTargets.size||extensionExportTargets.size)throw Error('Another export is already running.');
+  if(currentExport||agentExportTargets.size||extensionExportTargets.size||projectExportBundles.size)throw Error('Another export is already running.');
   const {videoFormat,formatFromPath}=require('../shared/exportFormats.cjs'),format=videoFormat(formatId);
   let file = process.env.FVE_SMOKE ? path.join(process.env.FVE_SMOKE, 'ui-export.'+format.extension) : null;
   if (!file) {
@@ -749,6 +753,71 @@ ipcMain.handle('export:begin', async (_e, suggested, formatId='mp4') => {
   const frameDir = require('./system/workDirs.cjs').makeWorkDir('clipcraft-text-');
   frameDirs.add(frameDir);confirmedExportFiles.set(frameDir, file);
   return { file, format:format.id, frameDir };
+});
+
+async function pickBundleFolder(sender) {
+  if (sender !== win.webContents) throw Error('Choose a destination in the editor.');
+  const result = process.env.FVE_SMOKE ? { filePaths: [process.env.FVE_SMOKE] } : await dialog.showOpenDialog(win, {
+    title: i18n.t('export.choose_bundle_destination'), properties: ['openDirectory', 'createDirectory'],
+  });
+  if (result.canceled || !result.filePaths?.[0]) return { canceled: true };
+  const parent = fs.realpathSync(result.filePaths[0]);
+  pickedBundleFolders.set(sender, parent);
+  return { parent };
+}
+
+ipcMain.handle('export:pickBundleFolder', event => pickBundleFolder(event.sender));
+function registerProjectBundle(sender, parent, name, format) {
+  const frameDir = require('./system/workDirs.cjs').makeWorkDir('clipcraft-text-');
+  frameDirs.add(frameDir);
+  try {
+    const bundle = beginProjectBundle(parent, name, format.extension);
+    bundle.sender = sender;
+    projectExportBundles.set(frameDir, bundle);
+    const destination = path.join(parent, bundle.base, path.basename(bundle.file));
+    return { file: bundle.file, format: format.id, frameDir, destination, parent };
+  } catch (error) {
+    dropFrames(frameDir);
+    throw error;
+  }
+}
+
+function agentProjectBundleTarget(sender, req, outputDir) {
+  if (sender !== win.webContents || typeof req.requestId !== 'string' || !req.requestId || req.requestId.length > 100) throw Error('Project folder export requires an active editor request.');
+  if (req.file_path !== undefined || req.overwrite !== undefined) throw Error('Project folder export creates a new folder. Specify destination_folder instead.');
+  const parent = fs.realpathSync(req.destination_folder === undefined ? outputDir : require('./agents/editorFiles.cjs').localPath(req.destination_folder));
+  if (!fs.statSync(parent).isDirectory()) throw Error('Choose an existing destination folder.');
+  const format = require('../shared/exportFormats.cjs').exportSelection({ format: req.format });
+  return { ...registerProjectBundle(sender, parent, req.name, format), requestId: req.requestId, revision: req.revision, kind: 'bundle', noOverwrite: true, timelineStart: 0 };
+}
+
+ipcMain.handle('export:beginBundle', async (event, name, formatId, parent) => {
+  if (event.sender !== win.webContents) throw Error('Choose a destination in the editor.');
+  if (!parent || parent !== pickedBundleFolders.get(event.sender)) {
+    const selection = await pickBundleFolder(event.sender);
+    if (selection.canceled) return selection;
+    parent = selection.parent;
+  }
+  if (currentExport || agentExportTargets.size || extensionExportTargets.size || projectExportBundles.size) throw Error('Another export is already running.');
+  return registerProjectBundle(event.sender, parent, name, require('../shared/exportFormats.cjs').videoFormat(formatId));
+});
+
+ipcMain.handle('export:prepareBundle', async (event, frameDir, document) => {
+  const bundle = projectExportBundles.get(frameDir);
+  if (bundle?.sender !== event.sender || bundle.preparing) throw Error('Invalid project folder export.');
+  bundle.preparing = prepareProjectBundle(bundle, document, progress => {
+    if (!event.sender.isDestroyed()) event.sender.send('export:progress', progress, { phase: 'bundle' });
+  }, () => pluginManager.list());
+  try { await bundle.preparing; return { ok: true }; }
+  catch (error) { return { error: error.message }; }
+  finally { if (!projectExportBundles.has(frameDir)) await require('./system/workDirs.cjs').removeWorkDir(bundle.dir); }
+});
+
+ipcMain.handle('export:publishBundle', (event, frameDir) => {
+  const bundle = projectExportBundles.get(frameDir);
+  if (bundle?.sender !== event.sender || !bundle.encoded) throw Error('Invalid project folder export.');
+  try { return publishProjectBundle(bundle); }
+  catch (error) { return { error: error.message }; }
 });
 
 // Text layer: raw frames from the interface, packed by FFmpeg into <frameDir>/text.mov as they come (textstream.cjs).
@@ -793,6 +862,13 @@ const dropFrames = (dir) => {
   }
   frameDirs.delete(dir);confirmedExportFiles.delete(dir);
   extensionExportTargets.delete(dir);
+  const bundle = projectExportBundles.get(dir);
+  if (bundle) {
+    projectExportBundles.delete(dir);
+    bundle.controller.abort();
+    try { fs.rmSync(bundle.dir, { recursive: true, force: true }); }
+    catch { void require('./system/workDirs.cjs').removeWorkDir(bundle.dir); }
+  }
   textStreams.get(dir)?.kill();
   textStreams.delete(dir);
   textCacheKeys.delete(dir);
@@ -806,6 +882,7 @@ ipcMain.handle('export:abort', (_e, dir) => dropFrames(dir));
 function dropExportTargetsOf(contents) {
   for (const [dir, owned] of [...agentExportTargets]) if (owned.sender === contents) { owned.controller.abort(); dropFrames(dir); }
   for (const [dir, owned] of [...extensionExportTargets]) if (owned.sender === contents) dropFrames(dir);
+  for (const [dir, bundle] of projectExportBundles) if (bundle.sender === contents) dropFrames(dir);
 }
 
 // Animated effects pass (see electron/export/fxjobs.cjs): frames go to the interface's WebGL shaders and back.
@@ -836,13 +913,16 @@ ipcMain.handle('export:caps', async () => {
 
 ipcMain.handle('export:run', async (event, projectIn, target, textFrames, range) => {
   let exportJob, ownsFrames = false;
+  const bundle = projectExportBundles.get(target?.frameDir);
   try {
     const author=target?.authorToken?pluginManager.authoring.verify(target.authorToken,event.sender):null;
     if(author&&author.kind!=='exportPresets')throw Error('Invalid author export authorization.');
     const extensionOwned=extensionExportTargets.get(target?.frameDir);
     const owned = agentExportTargets.get(target?.frameDir)||extensionOwned;
     if ((owned || target?.requestId) && (!owned || owned.sender.id !== event.sender.id || owned.requestId !== target.requestId || owned.file !== target.file)) throw Error('This assistant export target is not valid.');
+    if (bundle && (bundle.sender !== event.sender || bundle.file !== target.file || !bundle.prepared || bundle.encoded)) throw Error('Invalid project folder export.');
     ownsFrames = frameDirs.has(target?.frameDir);
+    if (bundle?.controller.signal.aborted) return { canceled: true };
     if (owned?.controller.signal.aborted) return { canceled: true };
     if (currentExport) throw Error('Another video is already being encoded.');
     const project = fxJobs.resolve(projectIn);
@@ -862,7 +942,7 @@ ipcMain.handle('export:run', async (event, projectIn, target, textFrames, range)
       : project;
     // Low-End mode: the export yields CPU to the rest of the PC (nice +10). Other modes
     // run at normal priority. Priority never changes the encoder settings or output.
-    exportJob = runExport(withText, target.file, (p,detail) => {if(!win.isDestroyed())win.webContents.send('export:progress',p,detail);}, { range, nice: settings.getPerfMode() === 'low-end' ? 10 : 0, noOverwrite: !!owned?.noOverwrite, beforePublish:()=>{if(author)pluginManager.authoring.verify(target.authorToken,event.sender);if(extensionOwned)pluginManager.extensionExports.assert(extensionOwned.record);
+    exportJob = runExport(withText, target.file, (p,detail) => {if(!win.isDestroyed())win.webContents.send('export:progress',p,detail);}, { range, nice: settings.getPerfMode() === 'low-end' ? 10 : 0, noOverwrite: !!bundle || !!owned?.noOverwrite, beforePublish:()=>{if(author)pluginManager.authoring.verify(target.authorToken,event.sender);if(extensionOwned)pluginManager.extensionExports.assert(extensionOwned.record);
       if(owned&&!extensionOwned&&!owned.noOverwrite&&fs.existsSync(target.file)&&!agentMayReplace(event.sender.id,target.file))throw Error('The export destination already exists and this assistant did not create it. Choose a new file name.');} });
     const stopAuthor=()=>exportJob.cancel();
     author?.controller.signal.addEventListener('abort',stopAuthor,{once:true});
@@ -876,16 +956,17 @@ ipcMain.handle('export:run', async (event, projectIn, target, textFrames, range)
       const probe = await require('./media/ffmpeg.cjs').probe(target.file);
       if (probe.type !== 'video' || !probe.width || !(probe.duration > 0) || !size) throw Error('The rendered file could not be verified as a video.');
       metadata = { container:probe.container,duration_sec: probe.duration, width: probe.width, height: probe.height, fps: probe.fps, video_codec: probe.vcodec, audio_codec: probe.acodec || null, has_audio: probe.hasAudio };
-      if(!extensionOwned)agentExportOutputs.set(target.file, { owner: event.sender.id, requestId: owned.requestId, revision: owned.revision, timelineStart: owned.timelineStart || 0, metadata, fingerprint: fileFingerprint(target.file) });
+      if(!extensionOwned&&!bundle)agentExportOutputs.set(target.file, { owner: event.sender.id, requestId: owned.requestId, revision: owned.revision, timelineStart: owned.timelineStart || 0, metadata, fingerprint: fileFingerprint(target.file) });
       while (agentExportOutputs.size > 64) agentExportOutputs.delete(agentExportOutputs.keys().next().value);
     }
+    if (bundle) bundle.encoded = true;
     return { ok: true, file: target.file, size, ...(metadata ? { metadata } : {}) };
   } catch (e) {
     if (exportJob?.canceled) return { canceled: true };
     return { ok: false, error: e.message };
   } finally {
     if (currentExport === exportJob) {currentExport = null;currentExportFrameDir=null;}
-    if (ownsFrames) dropFrames(target.frameDir);
+    if (ownsFrames && !bundle) dropFrames(target.frameDir);
     if (exportJob) fxJobs.clear();
   }
 });
@@ -1989,12 +2070,19 @@ ipcMain.handle('graphics:render', async (event, req = {}) => {
   } catch (error) { return { ok: false, error: controller.signal.aborted ? 'Graphic render replaced or stopped.' : error.message, ...(controller.signal.aborted ? { canceled: true } : {}) }; }
   finally { if (graphicJobs.get(jobKey) === controller) graphicJobs.delete(jobKey); }
 });
-// The graphics an open project uses (cache keys), per window: never removed by the cache limit or Clear.
+// Editor and export consumers in each window own separate sets of cache keys.
 const graphicsOwners = new Set();
-ipcMain.handle('graphics:inUse', (event, keys = []) => {
+ipcMain.handle('graphics:inUse', (event, keys = [], scope) => {
   const owner = event.sender.id;
-  graphics().setInUse(owner, (Array.isArray(keys) ? keys : []).filter(k => typeof k === 'string' && /^[a-f0-9]{8,64}$/.test(k)).slice(0, 2000));
-  if (!graphicsOwners.has(owner)) { graphicsOwners.add(owner); event.sender.once('destroyed', () => { graphicsOwners.delete(owner); graphics().setInUse(owner, []); }); }
+  graphics().setInUse(scope === 'export' ? `${owner}:export` : owner, (Array.isArray(keys) ? keys : []).filter(k => typeof k === 'string' && /^[a-f0-9]{8,64}$/.test(k)));
+  if (!graphicsOwners.has(owner)) {
+    graphicsOwners.add(owner);
+    event.sender.once('destroyed', () => {
+      graphicsOwners.delete(owner);
+      graphics().setInUse(owner, []);
+      graphics().setInUse(`${owner}:export`, []);
+    });
+  }
   return true;
 });
 ipcMain.handle('graphics:usage', () => graphics().usage());
@@ -2005,10 +2093,14 @@ ipcMain.handle('graphics:missing', (_event, items = []) => {
   const root = path.resolve(path.join(process.env.FVE_SMOKE || app.getPath('userData'), 'graphics')) + path.sep;
   const inside = file => typeof file === 'string' && path.resolve(file).startsWith(root);
   const templates = templateDir();
-  return (Array.isArray(items) ? items.slice(0, 500) : []).filter(item => {
+  return (Array.isArray(items) ? items : []).filter(item => {
     if (!item) return false;
     if (projectTemplates.isManagedAsset(templates, item.path)) return !fs.existsSync(item.path);
-    return !inside(item.path) || [item.path, item.preview].some(file => inside(file) && !fs.existsSync(file));
+    if (item.portable && typeof item.path === 'string' && typeof item.preview === 'string' &&
+      path.isAbsolute(item.path) && path.basename(path.dirname(item.path)) === 'media' && path.dirname(item.preview) === path.dirname(item.path)) {
+      return !fs.existsSync(item.path) || !fs.existsSync(item.preview);
+    }
+    return [item.path, item.preview].some(file => !inside(file) || !fs.existsSync(file));
   }).map(item => item.id);
 });
 

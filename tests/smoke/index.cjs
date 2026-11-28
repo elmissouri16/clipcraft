@@ -87,6 +87,7 @@ module.exports = async function smoke(win, app, dir) {
   if (process.env.FVE_SMOKE_MODE === 'font-packaging') return require('./smoke-font-packaging.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'home-projects') return require('./smoke-home-projects.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'export-ux') return require('./smoke-export-ux.cjs')(win, app, dir);
+  if (process.env.FVE_SMOKE_MODE === 'export-project-folder') return require('./smoke-export-project-folder.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'agent-spotlight') return require('./smoke-agent-spotlight.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'effects-ui') return require('./smoke-effects-ui.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'effect-parity') return require('./smoke-effect-parity.cjs')(win, app, dir);

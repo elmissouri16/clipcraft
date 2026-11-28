@@ -10,7 +10,8 @@ if (!isMainThread) {
       let value;
       if (kind === 'project') {
         const [file, json] = args;
-        fs.writeFileSync(`${file}.part`, json, 'utf8');fs.renameSync(`${file}.part`, file);value = true;
+        const document = require('./projectfile.cjs').relativizeBundleAssets(json, file);
+        fs.writeFileSync(`${file}.part`, document, 'utf8');fs.renameSync(`${file}.part`, file);value = true;
       } else if (kind === 'slot') value = slots.writeSlot(...args);
       else if (kind === 'rename') value = slots.renameProject(...args);
       else if (kind === 'chat') value = require('./sidecar.cjs').writeChat(...args);

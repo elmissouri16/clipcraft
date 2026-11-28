@@ -54,11 +54,12 @@ const B = { type: 'BOOLEAN' };
 const SPEECH = { language: { ...S, description: 'en, ar, fr, es...; default auto' }, source: { ...S, enum: ['all', 'video', 'overlay', 'audio'], description: 'Audible mix by default. Select a track family or clip_ids to isolate speech from music.' },
   clip_ids: { type: 'ARRAY', items: S }, engine: { ...S, enum: ['local', 'cloud'] }, provider: { ...S, description: 'Cloud transcription: groq, openai, deepgram, elevenlabs' }, model: S };
 const NON_MUTATING = new Set(['list_plugin_commands', ...DISCOVERY_READS, 'delegate_video_analysis', 'analyze_reference', 'graphics_guide', 'analyze_scenes', 'get_storyboard', 'annotate_scene', 'inspect_frames', 'get_project', 'list_options',
-  'motion_guide', 'transcribe', 'search_sounds', 'list_voices', 'search_stock', 'export_video', 'review_section', 'list_local_media', 'export_subtitles', 'load_tools', 'recall_context',
+  'motion_guide', 'transcribe', 'search_sounds', 'list_voices', 'search_stock', 'export_video', 'export_project_folder', 'review_section', 'list_local_media', 'export_subtitles', 'load_tools', 'recall_context',
   'edit_guide', 'log_footage', 'find_highlights', 'propose_edit_plan', 'critique_edit', 'get_beats']);
 // Our own audio planner's message (electron/media/ffmpeg.cjs analysisAudioPlan) when nothing is audible.
 const NOTHING_AUDIBLE = /^No audible clips in the selected \w+ source\./;
-const REQUIRED_PROOF = new Set([...DISCOVERY_READS, 'inspect_frames', 'get_storyboard', 'analyze_scenes', 'annotate_scene', 'transcribe', 'export_video', 'export_subtitles', 'review_section', 'log_footage', 'get_beats']);
+const REQUIRED_PROOF = new Set([...DISCOVERY_READS, 'inspect_frames', 'get_storyboard', 'analyze_scenes', 'annotate_scene', 'transcribe', 'export_video', 'export_project_folder', 'export_subtitles', 'review_section', 'log_footage', 'get_beats']);
+const EXPORT_OPTIONS = { name: S, quality: S, codec: S, resolution: N, fps: N, crf: N, encoder_preset: S, audio_kbps: N };
 
 // Look of a text (edit_text). Ids come from list_options, so the declarations stay short: every step sends them,
 // and some free plans (Groq: 8K tokens a minute) count every token.
@@ -312,7 +313,16 @@ export const TOOL_DECLARATIONS = [
   {
     name: 'export_video',
     description: 'Export only when requested. Await encoding; return actual file/metadata plus local decoded diagnostics and sampled images of its first 30 seconds (explicitly partial for longer files). No semantic audio listening. Optional file_path (.mp4); otherwise unique Downloads filename. overwrite only if requested. quality low/medium/high/ultra; codec h264/h265, resolution cap 0/480/720/1080/1440/2160, fps 0/24/25/30/50/60, crf 0–51, encoder_preset, audio_kbps 96/128/192/256/320. Settings apply to this export only. Stop cancels processing.',
-    parameters: { type: 'OBJECT', properties: { file_path: S, name: S, overwrite: B, quality: S, codec: S, resolution: N, fps: N, crf: N, encoder_preset: S, audio_kbps: N } },
+    parameters: { type: 'OBJECT', properties: { file_path: S, overwrite: B, ...EXPORT_OPTIONS } },
+  },
+  {
+    name: 'export_project_folder',
+    description: 'Only when requested, export the open edit as a portable folder with a rendered video, editable .clipcraft.json file, copies of the media it uses, and LICENSES.txt with recorded credits and licenses. Waits for completion and returns the local paths. Creates a fresh folder under Downloads or the requested existing destination. CraftAI chat is excluded. The open project keeps its current file and settings.',
+    parameters: { type: 'OBJECT', additionalProperties: false, properties: {
+      ...EXPORT_OPTIONS, format: { ...S, enum: ['mp4', 'mov', 'mkv', 'webm'] },
+      destination_folder: { ...S, description: 'Existing absolute local parent folder provided by the user. Defaults to Downloads.' },
+      include_timeline_tail: { ...B, description: 'Include clips that extend past the end of Main in the rendered video.' },
+    } },
   },
 ];
 
@@ -878,6 +888,25 @@ export function createToolRunner(ctx) {
     const issues=newValidationIssues(validate(before),validate(next),next);if(issues.length)throw Error('Edit validation failed: '+issues.join(' '));
     publish(next);operation.actions.push(action);operation.wrote=true;operation.extensionExpected=projectRevision(next);
   }}),api:ctx.api,allowPluginCommands:ctx.allowPluginCommands,getProject:project,dispatch,settle:ctx.settle,isCanceled:ctx.isCanceled,editActive:ctx.editActive,pluginCommandReady:ctx.pluginCommandReady,getPluginEditorContext:ctx.getPluginEditorContext,getPluginEditContext:ctx.getPluginEditContext,pluginEditApplied:ctx.pluginEditApplied,onProgress:ctx.onToolProgress});
+  const startDelivery = async (options, bundle = false) => {
+    const stopped = () => ctx.isCanceled?.() || ctx.editActive?.() === false;
+    if (stopped()) return { error: 'Export stopped because this request no longer owns the edit.' };
+    if (!ctx.startExport) return { error: 'Export is not available here.' };
+    if (!(exportDuration(project()) > 0)) return { error: 'The timeline is empty.' };
+    const revision = projectRevision(project());
+    const result = await ctx.startExport({ ...options, bundle }, { requestId: ctx.requestId, revision, isCanceled: () => stopped() || projectRevision(project()) !== revision, onProgress: ctx.onToolProgress });
+    if (result?.canceled) return { error: 'Export canceled.', canceled: true };
+    if (!result?.ok || !result.file || !result.size || !result.metadata || (bundle && (!result.folder || !result.project_file || !result.media_folder || !result.licenses_file))) {
+      return { error: result?.error || (bundle ? 'Export did not return a verified project folder.' : 'Export did not return a verified output file.') };
+    }
+    if (stopped()) {
+      const { file, size, metadata, folder, project_file, media_folder, licenses_file } = result;
+      return { error: bundle ? 'The folder was saved before the request stopped. The completed output was kept.' : 'The file was saved, but this request stopped before delivery. The completed output was kept.',
+        completed: true, file, size, metadata, revision, ...(bundle ? { folder, project_file, media_folder, licenses_file } : {}) };
+    }
+    return { ...result, revision };
+  };
+
   const tools = {
     ...pluginTools,
     ...discoveryTools,
@@ -1648,14 +1677,9 @@ export function createToolRunner(ctx) {
     },
 
     async export_video(args = {}) {
-      if (ctx.isCanceled?.() || ctx.editActive?.() === false) return { error: 'Export stopped because this request no longer owns the edit.' };
-      if (!ctx.startExport) return { error: 'Export is not available here.' };
-      if (!(exportDuration(project()) > 0)) return { error: 'The timeline is empty.' };
-      const before = projectRevision(project());
-      const result = await ctx.startExport(args, { requestId: ctx.requestId, revision: before, isCanceled: () => ctx.isCanceled?.() || ctx.editActive?.() === false || projectRevision(project()) !== before, onProgress:ctx.onToolProgress });
-      if (result?.canceled) return { error: 'Export canceled.', canceled: true };
-      if (!result?.ok || !result.file || !result.size || !result.metadata) return { error: result?.error || 'Export did not return a verified output file.' };
-      if (ctx.isCanceled?.() || ctx.editActive?.() === false) return { error: 'The file was saved, but this request stopped before delivery. The completed output was kept.', completed: true, file: result.file, size: result.size, metadata: result.metadata, revision: before };
+      const result = await startDelivery(args);
+      if (result.error) return result;
+      const before = result.revision;
       let inspection;
       if (api.agentReviewRendered) {
         ctx.onToolProgress?.({progress:1,phase:'verify',stage:'Checking the exported video',remainingSeconds:null});
@@ -1666,6 +1690,10 @@ export function createToolRunner(ctx) {
       }
       const { frames, ...output_review } = inspection || {};
       return { ...result, ...(inspection ? { frames, output_review } : { warning: 'Output metadata was verified; local decoded review is unavailable in this host.' }), artifact: { type: 'video', path: result.file, bytes: result.size, mime_type: 'video/mp4', ...result.metadata }, revision: before, ...(projectRevision(project()) !== before ? { warning: 'This file represents the earlier project revision; the live edit changed during export.' } : {}) };
+    },
+
+    async export_project_folder(args = {}) {
+      return startDelivery(args, true);
     },
   };
 

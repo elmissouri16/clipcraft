@@ -10,6 +10,16 @@ Video export renders the composed timeline, including visible text, effects and 
 
 ![The Export video dialog for Form Studies. The expanded summary shows MP4, H.264, 1280 × 720 and the project frame rate of 24 fps.](../screenshots/export.png)
 
+## Export an editable project folder
+
+In **Export**, set **Output** to **Video and project folder**, then choose where to create the folder. ClipCraft saves the rendered video, an editable `.clipcraft.json` project, and a `media` folder with the timeline's source files. This includes photos used in motion graphics, rendered graphics, enhanced audio and imported LUT files where the timeline uses them. The copy omits unused media and CraftAI conversations.
+
+To continue editing on another computer, move or share the whole folder and open the `.clipcraft.json` file from inside it. The document finds its bundled media relative to that file. If the project uses third-party plugins or custom fonts, install the same dependencies on the other computer to reproduce those edits.
+
+`LICENSES.txt` includes recorded media licenses, creator credits and source links. It lists bundled media without a recorded license and includes available notices for LUTs and extension fonts used by the project. Use **Open licenses** on the export completion screen to read it.
+
+You can also ask CraftAI or a connected external agent to export the open project as a folder. The `export_project_folder` tool creates a new folder in Downloads by default and returns local paths to the video, project file, media folder, and `LICENSES.txt`. To choose another location, give the agent the path of an existing destination folder.
+
 ## Containers and codecs
 
 Choose the container first. If a codec is absent, check the combinations below before changing the quality settings.
