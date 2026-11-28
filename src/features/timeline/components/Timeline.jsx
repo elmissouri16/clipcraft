@@ -8,7 +8,7 @@ import {
   ArrowLeftRight, ArrowLeftToLine, ArrowRightToLine, AudioLines, Copy, CopyPlus, Eye, EyeOff, Film, Flag, GripVertical, Layers, Link2, Lock, LockOpen, Magnet, Mic, MoreHorizontal, MousePointer2, Music, Pencil, Plus, Scissors, Slice,
   Sparkles, Square, StretchHorizontal, Target, Trash2, Type, Undo2, Unlink, Volume2, VolumeX, Redo2, X, ZoomIn, ZoomOut, Captions, ScanLine, MessageSquarePlus, ChevronRight, Loader2,
 } from 'lucide-react';
-import { LAYERED, MIN_CLIP, clipLayer, effectObjects, findClipIn, findLinkPartner, formatTime, freeLen, isLayerLocked, layerCount, layerFree, layerName, layerOf, layerStateOf, prepareProjectAction, toFileUrl, trimActions, uid, videoClipAt, videoLayout } from "../../../state/store.js";
+import { LAYERED, MIN_CLIP, clipLayer, effectObjects, exportDuration, findClipIn, findLinkPartner, formatTime, freeLen, isLayerLocked, layerCount, layerFree, layerName, layerOf, layerStateOf, playheadTrimTarget, prepareProjectAction, projectTransitionHandles, toFileUrl, trimActions, uid, videoLayout } from "../../../state/store.js";
 import { animById, animOf, keyTimes, moveKeys } from '../anim.js';
 import { filterName } from "../../effects/filters.js";
 import { allTransitions, effectInfo } from "../../effects/effects.js";
@@ -63,7 +63,7 @@ const LANES = [
 ];
 
 export default function Timeline({
-  project, time: pausedTime, duration, selection, onSelect, onSeek, dispatch, onSplit, onDelete, onDuplicate,
+  project, time: pausedTime, duration, selection, onSelect, onSeek, dispatch, onSplit, onDelete, onDuplicate, finishTrimRef,
   onDropItem, onDropFiles, canUndo, canRedo, tool, setTool, onTrimSide, onMarker, recorder, onToggleRecord, onClipMenu, overlay, onAddText, clockRef, playing,
   onDetach, detachOk, onLinkToggle, linkMode, onAttachContext, contextVersion,
   agentRun, agentOwnsEdit, agentHasChanges, onShowAgent, agentFocus,onExtensionError,
@@ -146,6 +146,11 @@ export default function Timeline({
           onClick: () => setLayer(m.track, m.layer, { solo: !st.solo }) },
       );
     }
+    if (m.track !== 'video') items.push({
+      label: t(st.ripple ? 'timeline.ripple_main_off' : 'timeline.ripple_main_on'),
+      icon: st.ripple ? Unlink : Link2,
+      onClick: () => setLayer(m.track, m.layer, { ripple: !st.ripple }),
+    });
     if (m.track === 'effect') return items; // the Effects lane is one row: state toggles only
     const srcCount = m.track === 'video'
       ? project.videoClips.filter((c) => !c.gap).length
@@ -281,6 +286,12 @@ export default function Timeline({
   const visible = (id, start, length) => dragging === id || intersectsViewport(start, length, viewport);
   const mediaById = useMemo(() => Object.fromEntries(project.media.map((m) => [m.id, m])), [project.media]);
   const layout = useMemo(() => videoLayout(project.videoClips), [project.videoClips]);
+  const transitionLayout = useMemo(() => {
+    const projected = projectTransitionHandles(project);
+    return projected === project ? layout : videoLayout(projected.videoClips);
+  }, [project, layout]);
+  const renderEnd = useMemo(() => exportDuration(project), [project]);
+  const showRenderEnd = duration > renderEnd + 1e-6;
   // Room after the last clip is a fixed width in pixels, so zooming out to fit does not leave a huge empty tail.
   const width = Math.max(duration * pps + 600, 900);
   const overlays = project.overlayClips || [];
@@ -353,7 +364,8 @@ export default function Timeline({
   // A press is not an edit: the gesture (and its undo step) only begins once the pointer has
   // travelled a few pixels, so a click with a little jitter never nudges or trims the clip.
   const DRAG_THRESHOLD = 3;
-  const drag = (e, onMove, onEnd) => {
+  const drag = (e, onMove, onEnd, trimming = false) => {
+    if (trimming) finishTrimRef.current?.();
     e.stopPropagation();
     e.preventDefault();
     setDragging(e.currentTarget.closest('.clip')?.dataset.selId || null);
@@ -371,6 +383,7 @@ export default function Timeline({
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
+      if (trimming && finishTrimRef.current === up) finishTrimRef.current = null;
       setDragging(null);
       if (!started) return;
       onEnd?.(ev); // inside the gesture, so a move to another track is part of the same undo step
@@ -379,7 +392,9 @@ export default function Timeline({
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
+    if (trimming) finishTrimRef.current = up;
   };
+  useEffect(() => () => finishTrimRef.current?.(), [finishTrimRef, contextVersion]);
 
   // Drag a keyframe diamond along its clip (all the properties keyed at that moment move together).
   // Lands on whole frames and snaps to the playhead; a click without moving puts the playhead on it.
@@ -510,10 +525,10 @@ export default function Timeline({
       }
     });
   };
-  const endTrim = (onEnd) => (ev) => {
+  const endTrim = () => {
     cancelAnimationFrame(trimRaf.current);
     trimRaf.current = 0;
-    setTrimHud(null); setSnapAt(null); onEnd?.(ev);
+    setTrimHud(null); setSnapAt(null);
   };
 
   // Locked layers refuse every pointer edit (the reducer guard is the backstop; the UI
@@ -651,14 +666,9 @@ export default function Timeline({
       // Gaps only resize (and cannot be moved). The press still belongs to the gap: letting it
       // reach the lane would clear the selection it just made.
       if (mode === 'move') { e.stopPropagation(); e.preventDefault(); return; }
-      drag(e, trimAware('video', clip, mode, (d) => dispatch({ type: 'trimClip', track: 'video', id: clip.id, edge: mode, delta: mode === 'left' ? d : -d })), endTrim());
+      drag(e, trimAware('video', clip, mode, (d) => dispatch({ type: 'trimClip', track: 'video', id: clip.id, edge: mode, delta: mode === 'left' ? d : -d })), endTrim, true);
       return;
     }
-    const media = mediaById[clip.mediaId];
-    const isImage = media?.type === 'image';
-    const mediaEnd = media?.type === 'video' ? media.duration : clip.out;
-    const o = { ...clip };
-    const sp = clip.speed || 1;
     const grab = timeFromEvent(e) - (layout.find((l) => l.clip.id === clip.id)?.start ?? 0);
     let toOverlay = null; // time where the clip lands when dropped on the Overlay lane
     const videoMove = (d, ev) => {
@@ -669,17 +679,8 @@ export default function Timeline({
         return;
       }
       if (toOverlay !== null) { toOverlay = null; setDrop(null); }
-      if (mode === 'left' || (!magnet.video && mode !== 'move')) {
-        // Left edge (either magnet state) and every magnet-off trim go through trimClip:
-        // it anchors the edge that is NOT dragged — a left trim keeps the clip's right edge
-        // fixed, moves the start and advances the source in-offset by the same delta (the
-        // frame under any fixed timeline point does not change), and the removed head
-        // becomes a gap before the clip. (This branch used to patch `in` alone for the
-        // magnet-on left edge: the start stayed put, the right edge rushed in and the
-        // content slipped — the clip collapsed instead of trimming.)
+      if (mode !== 'move') {
         dispatch({ type: 'trimClip', track: 'video', id: clip.id, edge: mode, delta: mode === 'left' ? d : -d });
-      } else if (mode === 'right') {
-        dispatch({ type: 'update', track: 'video', id: clip.id, patch: { out: clamp(o.out + d * sp, o.in + MIN_CLIP * sp, isImage ? 3600 : mediaEnd) } });
       } else {
         // Reorder on the magnetic main track: drop index from the pointer position among the other clips.
         const others = videoLayout(project.videoClips.filter((c) => c.id !== clip.id));
@@ -697,7 +698,7 @@ export default function Timeline({
       onSelect({ track: 'overlay', id: clip.id });
     };
     if (mode === 'move') drag(e, videoMove, videoEnd);
-    else drag(e, trimAware('video', clip, mode, videoMove), endTrim(videoEnd));
+    else drag(e, trimAware('video', clip, mode, videoMove), endTrim, true);
   };
 
   const startFreeDrag = (e, track, clip, mode) => {
@@ -723,11 +724,9 @@ export default function Timeline({
     const mainPartner = track === 'audio' && clip.linkId ? findLinkPartner(project, clip) : null;
     if (mainPartner?.track === 'video') {
       if (mode === 'move') { e.stopPropagation(); e.preventDefault(); return; }
-      if (mode === 'left') {
-        if (trackLocked('video', mainPartner.clip)) return;
-        drag(e, trimAware(track, clip, mode, (d) => dispatch({ type: 'trimClip', track: 'video', id: mainPartner.clip.id, edge: 'left', delta: d })), endTrim());
-        return;
-      }
+      if (trackLocked('video', mainPartner.clip)) return;
+      drag(e, trimAware(track, clip, mode, (d) => dispatch({ type: 'trimClip', track: 'video', id: mainPartner.clip.id, edge: mode, delta: mode === 'left' ? d : -d })), endTrim, true);
+      return;
     }
     let toMain = null; // overlay clip dragged down onto the main track: insert index
     const freeMove = (d, ev) => {
@@ -763,8 +762,7 @@ export default function Timeline({
         dispatch({ type: 'update', track, id: clip.id, patch });
         return;
       }
-      if (magnet[track]) {
-        // Magnet on: trimming closes up the space (later clips shift with the edit).
+      if (magnet[track] || track === 'audio' || track === 'overlay') {
         dispatch({ type: 'trimClip', track, id: clip.id, edge: mode, delta: mode === 'left' ? d : -d });
         return;
       }
@@ -774,22 +772,12 @@ export default function Timeline({
         const snapped = snapPoint(edge0, clip.id, { playhead: false });
         if (snapped !== edge0) { d += snapped - edge0; setSnapAt(snapped); }
       }
-      let patch;
-      if (track === 'text' || track === 'effect') {
-        if (mode === 'left') {
-          const start = clamp(o.start + d, 0, o.start + o.duration - MIN_CLIP);
-          patch = { start, duration: o.start + o.duration - start };
-        } else patch = { duration: Math.max(MIN_CLIP, o.duration + d) };
-      } else {
-        // Audio and overlay clips: timeline seconds times speed give source seconds; photos have no end.
-        const sp = o.speed || 1;
-        const m = mediaById[o.mediaId];
-        const len = m?.type === 'image' ? Infinity : m?.duration ?? o.out;
-        if (mode === 'left') {
-          const dd = clamp(d, -Math.min(o.in / sp, o.start), (o.out - o.in) / sp - MIN_CLIP);
-          patch = { in: o.in + dd * sp, start: o.start + dd };
-        } else patch = { out: clamp(o.out + d * sp, o.in + MIN_CLIP * sp, len) };
+      if (track === 'text' && o.words?.length) {
+        dispatch({ type: 'trimClip', track, id: clip.id, edge: mode, delta: mode === 'left' ? d : -d });
+        return;
       }
+      const start = clamp(o.start + d, 0, o.start + o.duration - MIN_CLIP);
+      const patch = mode === 'left' ? { start, duration: o.start + o.duration - start } : { duration: Math.max(MIN_CLIP, o.duration + d) };
       dispatch({ type: 'update', track, id: clip.id, patch });
     };
     const freeEnd = () => {
@@ -802,7 +790,7 @@ export default function Timeline({
       onSelect({ track: 'video', id: clip.id });
     };
     if (mode === 'move') drag(e, freeMove, freeEnd);
-    else drag(e, trimAware(track, clip, mode, freeMove), endTrim(freeEnd));
+    else drag(e, trimAware(track, clip, mode, freeMove), endTrim, true);
   };
 
   // Zoom keeping one moment of the timeline under the same spot on screen (the mouse for Ctrl + wheel, the
@@ -1059,7 +1047,7 @@ export default function Timeline({
               </Clip>
             );
           })}
-          {layout.filter((l) => l.trans > 0 && visible(l.clip.id, l.start, l.trans)).map((l) => {
+          {transitionLayout.filter((l) => l.trans > 0 && visible(l.clip.id, l.start, l.trans)).map((l) => {
             const sel = selection?.track === 'transition' && selection.id === l.clip.id;
             const def = allTransitions().find((t) => t.id === l.clip.transition.type);
             const unavailable=!!pluginTransitionProblem(l.clip.transition.type,l.clip.transition.pluginTransition);
@@ -1188,6 +1176,9 @@ export default function Timeline({
               {ticks.map((t) => (
                 <div key={t} className="tick" style={{ left: t * pps }}><span>{tickLabel(t)}</span></div>
               ))}
+              {showRenderEnd && <span className="tl-export-end-label" style={{ left: renderEnd * pps }}>
+                {t('timeline.export_ends_at', { time: formatTime(renderEnd) })}
+              </span>}
             </div>
           </div>
 
@@ -1248,6 +1239,7 @@ export default function Timeline({
           })}
 
           <CustomTimelineTracks {...{project,selection,onSelect,onSeek,dispatch,pps}} header={HEADER}/>
+          {showRenderEnd && <div aria-hidden="true" className="tl-export-tail" style={{ left: HEADER + renderEnd * pps, width: (duration - renderEnd) * pps }} />}
           {visibleMarkers.map((m) => <div key={m.id} className="marker-line" style={{ left: HEADER + m.time * pps }} />)}
           {tool === 'razor' && razorAt != null && razorAt >= viewport.from && <div className="razor-line" style={{ left: HEADER + razorAt * pps }} />}
           {tool === 'razor' && razorAt != null && razorAt >= viewport.from && <div className="razor-time" style={{ left: HEADER + razorAt * pps }}>{formatTime(razorAt)}</div>}
@@ -1350,11 +1342,12 @@ function Clip({ pps, selection, track, selTrack, clip, start, length, label, ico
 // clip as diamonds.
 function ClipMotion({ clip, length, pps, selected, onKeyDrag }) {
   const a = animOf(clip, length);
+  const bandWidth = preset => Math.min(length, Math.max(0, preset.duration - (preset.offset || 0))) * pps;
   const times = selected ? keyTimes(clip).filter((t) => t >= -1e-6 && t <= length + 1e-6) : [];
   return (
     <>
-      {a.in && <div className="anim-band in" style={{ width: a.in.duration * pps }} title={t('timeline.in_name', { name: catalogName('animation', animById('in', a.in.type)) })} />}
-      {a.out && <div className="anim-band out" style={{ width: a.out.duration * pps }} title={t('timeline.out_name', { name: catalogName('animation', animById('out', a.out.type)) })} />}
+      {a.in && <div className="anim-band in" style={{ width: bandWidth(a.in) }} title={t('timeline.in_name', { name: catalogName('animation', animById('in', a.in.type)) })} />}
+      {a.out && <div className="anim-band out" style={{ width: bandWidth(a.out) }} title={t('timeline.out_name', { name: catalogName('animation', animById('out', a.out.type)) })} />}
       {a.combo && <div className="anim-band combo" title={t('timeline.combo_name', { name: catalogName('animation', animById('combo', a.combo.type)) })} />}
       {times.map((time) => (
         <span key={time} className="kf-dot" style={{ left: time * pps }} title={t('timeline.keyframe_drag_to_move_it_click_to_go_to_it')}
@@ -1441,12 +1434,9 @@ function ClockReadout({ clockRef, pausedTime, playing, duration }) {
 // enabled only when its shortcut would actually do something.
 function PlayheadEditButtons({ clockRef, pausedTime, playing, project, selection, onSplit, onTrimSide }) {
   const time = useClockTime(clockRef, pausedTime, playing);
-  const trimTargets = [];
-  if (selection) trimTargets.push(selection);
-  const underPlayhead = videoClipAt(project, time);
-  if (underPlayhead && !(selection && selection.id === underPlayhead.clip.id)) trimTargets.push({ track: 'video', id: underPlayhead.clip.id });
-  const canTrim = (side) => trimTargets.some((tgt) => trimActions(project, { track: tgt.track, id: tgt.id, t: time, side, newId: tgt.id }).length > 0);
-  const canSplit = !!(selection || underPlayhead);
+  const target = playheadTrimTarget(project, selection, time);
+  const canTrim = (side) => target && trimActions(project, { track: target.track, id: target.id, t: time, side }).length > 0;
+  const canSplit = !!target;
   return (
     <>
       <IconBtn label={withShortcut(t('keymap.split_at_playhead'), 'split')} onClick={onSplit} disabled={!canSplit}><Scissors size={16} /></IconBtn>

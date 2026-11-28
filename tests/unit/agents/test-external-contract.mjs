@@ -14,9 +14,12 @@ const names = (tools) => tools.map((t) => t.name);
 const PROJECT = names(PROJECT_TOOLS);
 
 await check('the external list excludes CraftAI-only plugin commands', () => {
-  assert.deepEqual(PROJECT, ['get_status', 'list_projects', 'create_project', 'duplicate_project', 'open_project', 'save_project', 'close_project']);
-  assert.deepEqual(names(externalTools('gemini').tools), [...PROJECT, ...names(nativeTools('claude-agent-sdk', [], { pluginCommands:false }).tools)]);
-  assert.deepEqual(names(externalTools('codex-sdk').tools), [...PROJECT, ...names(nativeTools('codex-sdk', [], { pluginCommands:false }).tools)]);
+  assert.deepEqual(PROJECT, ['get_status', 'list_projects', 'list_project_templates', 'create_project_from_template', 'create_project', 'duplicate_project', 'open_project', 'save_project', 'close_project']);
+  for (const provider of ['claude-agent-sdk', 'codex-sdk']) {
+    const native = names(nativeTools(provider, [], { pluginCommands:false }).tools);
+    assert.ok(['list_project_templates', 'create_project_from_template', 'list_template_fields', 'fill_template_fields'].every(name => native.includes(name)));
+    assert.deepEqual(names(externalTools(provider).tools), [...PROJECT, ...native.filter(name => !PROJECT.includes(name))]);
+  }
 });
 await check('image generation only with a Codex sign-in; no re-exported MCP tools', () => {
   assert.ok(!names(externalTools('claude-agent-sdk').tools).some((n) => /generate_image/.test(n)));
@@ -35,13 +38,14 @@ await check('the instructions are the native ones plus how projects work in the 
 await check('the per-edit call budget is the contract limit', () => assert.equal(TOOL_CALLS_PER_EDIT, LIMITS.toolCallsPerRequest));
 
 await check('on Home editor tools are refused; while CraftAI runs every change is refused', async () => {
-  globalThis.window = { api: {} };
+  globalThis.window = { api: { listProjectTemplates: async () => [{ id: 't1', title: 'Portraits' }, { id: 't2', title: 'Travel' }] } };
   let screen = 'home', busy = false;
   const calls = [];
   const host = createExternalHost({
     screen: () => screen, project: () => ({ id: 'p1', name: 'Demo', ratio: '9:16', fps: 30 }), loadVersion: () => 1,
     dispatch: () => {}, settle: async () => {}, pilotApp: {}, provider: () => 'gemini', craftBusy: () => busy,
     projects: { status: () => ({ file: null, save_state: 'new' }), list: async () => [{ id: 'p1' }], create: async (a) => { calls.push(['create', a]); screen = 'editor'; return { created: 'p1' }; },
+      createFromTemplate: async (a) => { calls.push(['template', a]); screen = 'editor'; return { created: 'p1' }; },
       open: async () => ({ opened: 'p1' }), save: async () => ({ saved: true }), close: async () => ({ screen: 'home' }) },
   });
   assert.match((await host.call({ callId: 'a', name: 'add_text', args: { text: 'x' } })).error, /No project is open/);
@@ -49,8 +53,11 @@ await check('on Home editor tools are refused; while CraftAI runs every change i
   const status = await host.call({ callId: 'b', name: 'get_status', args: {}, client: { name: 'Agent' } });
   assert.equal(status.screen, 'home'); assert.equal(status.connected_as, 'Agent'); assert.equal(status.project, null);
   assert.deepEqual((await host.call({ callId: 'c', name: 'list_projects', args: {} })).projects, [{ id: 'p1' }]);
+  assert.deepEqual((await host.call({ callId: 't-list', name: 'list_project_templates', args: { query: 'TRAV' } })).templates, [{ id: 't2', title: 'Travel' }]);
+  assert.match((await host.call({ callId: 't-invalid', name: 'create_project_from_template', args: {} })).error, /template_id/);
   busy = true;
   assert.match((await host.call({ callId: 'd', name: 'create_project', args: { format: '9:16' } })).error, /CraftAI is editing/);
+  assert.match((await host.call({ callId: 't-busy', name: 'create_project_from_template', args: { template_id: 't2' } })).error, /CraftAI is editing/);
   screen = 'editor';
   assert.match((await host.call({ callId: 'e-copy', name: 'duplicate_project' })).error, /CraftAI is editing/);
   assert.match((await host.call({ callId: 'e', name: 'add_text', args: { text: 'x' } })).error, /CraftAI is editing/);
@@ -59,7 +66,10 @@ await check('on Home editor tools are refused; while CraftAI runs every change i
   const created = await host.call({ callId: 'g', name: 'create_project', args: { format: '9:16' } });
   assert.equal(created.created, 'p1'); assert.equal(created.status.screen, 'editor');
   assert.equal(created.status.project.name, 'Demo');
-  assert.deepEqual(calls, [['create', { format: '9:16' }]]);
+  screen = 'home';
+  const fromTemplate = await host.call({ callId: 't-create', name: 'create_project_from_template', args: { template_id: 't2' } });
+  assert.equal(fromTemplate.created, 'p1'); assert.equal(fromTemplate.status.screen, 'editor');
+  assert.deepEqual(calls, [['create', { format: '9:16' }], ['template', { template_id: 't2' }]]);
 });
 
 console.log(`${checks.length} external contract checks passed`);

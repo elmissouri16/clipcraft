@@ -1,7 +1,7 @@
 // Keyboard shortcut keymap: key-press combos, defaults, remapping, conflicts and lookup.
 // Usage: node tests/unit/editor/test-keymap.mjs
 import assert from 'node:assert/strict';
-import { SHORTCUT_ACTIONS, comboFromEvent, validCombo, resolveKeymap, overridesFor, assignCombo, actionFor, setActiveKeymap, comboParts } from '../../../src/app/keymap.js';
+import { SHORTCUT_ACTIONS, comboFromEvent, validCombo, resolveKeymap, overridesFor, assignCombo, actionFor, setActiveKeymap, comboParts, shortcutHint } from '../../../src/app/keymap.js';
 
 const ev = (key, mods = {}, code = '') => ({ key, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
 // Combos from key presses.
@@ -35,6 +35,11 @@ assert.equal(assignCombo(defaults, 'split', 'Ctrl+').map, defaults, 'invalid com
 // The shared active keymap drives lookups.
 setActiveKeymap({});
 assert.equal(actionFor(ev('s')), 'split'); assert.equal(actionFor(ev('Z', { ctrlKey: true, shiftKey: true })), 'redo'); assert.equal(actionFor(ev('f')), 'fullscreen');
+assert.equal(SHORTCUT_ACTIONS.find(a => a.id === 'extractAudio').label, 'Detach audio');
+assert.equal(actionFor(ev('S', { ctrlKey: true, shiftKey: true })), 'extractAudio');
+setActiveKeymap({ extractAudio: ['K'] });
+assert.equal(shortcutHint('extractAudio'), 'K', 'the detach menu uses the saved binding');
+assert.equal(actionFor(ev('k')), 'extractAudio');
 setActiveKeymap({ split: ['K'], fullscreen: ['G'] });
 assert.equal(actionFor(ev('k')), 'split'); assert.equal(actionFor(ev('s')), null, 'the old key no longer splits');
 assert.equal(actionFor(ev('g')), 'fullscreen'); assert.equal(actionFor(ev('f')), null);

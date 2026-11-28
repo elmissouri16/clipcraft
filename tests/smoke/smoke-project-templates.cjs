@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { dialog, nativeImage } = require('electron');
 const { ffmpegPath, probe } = require('../../electron/media/ffmpeg.cjs');
+const ai = require('../../electron/agents/ai.cjs');
+const settings = require('../../electron/system/settings.cjs');
 
 module.exports = async (win, app, dir) => {
   const q = code => win.webContents.executeJavaScript(code);
@@ -36,6 +38,8 @@ module.exports = async (win, app, dir) => {
   const result = { checks: [] };
   const check = (condition, message) => { assert.ok(condition, message); result.checks.push(message); };
   const openDialog = dialog.showOpenDialog;
+  const agentStep = ai.agentStep;
+  let mcp;
   try {
     win.webContents.setBackgroundThrottling(false);
     const projectFile = path.join(dir, 'slideshow.clipcraft.json');
@@ -297,6 +301,17 @@ module.exports = async (win, app, dir) => {
     check(leftPreview[1] > 150 && leftPreview[2] < 100 && rightPreview[2] > 150 && rightPreview[1] < 100,
       'The reopened preview shows the portrait and the fixed backdrop through alpha');
 
+    const timedGraphic = { code: 'export default ({ frame, frames, time }) => `<svg viewBox="0 0 320 180"><path fill="${frame === 13 && frames === 48 && time === 13/24 ? "lime" : "red"}" d="M0 0H160V180H0Z"/></svg>`',
+      width: 320, height: 180, fps: 24, duration_sec: 2 };
+    const timedStill = await q(`window.api.renderGraphicStill(${JSON.stringify({ ...timedGraphic, at: .51 })})`);
+    assert.ok(timedStill.ok, timedStill.error);
+    const stillImage = nativeImage.createFromPath(timedStill.file);
+    const stillBitmap = stillImage.toBitmap();
+    check(stillImage.getSize().width === 320 && stillImage.getSize().height === 180 &&
+      stillBitmap[1] === 255 && stillBitmap[2] === 0 && stillBitmap[319 * 4 + 3] === 0 &&
+      !fs.existsSync(path.join(dir, 'graphics', timedStill.key)),
+    'A nonzero frozen frame preserves frame timing, full resolution and transparency without creating a video cache entry');
+
     const declaredCode = 'export const inputs = {cards:{type:"array",default:[],itemLabel:"name",items:{type:"object",fields:{portrait:{type:"image",label:"Portrait"}}}}};\n' + code;
     const declaredInputs = { cards: [{ name: 'First', portrait: pictureInput.id }, { name: 'Second', portrait: pictureInput.id }] };
     const declaredGraphic = await q(`window.api.renderGraphic(${JSON.stringify({
@@ -311,6 +326,7 @@ module.exports = async (win, app, dir) => {
       layer: 0, transform: { x: 0.02 }, keyframes: { x: [{ t: 0, v: 0.02 }, { t: .9, v: 0.05 }] } };
     const photoFieldsSource = {
       ...graphicSource, id: 'template-graphic-photo-fields', name: 'Graphic photo fields', overlayClips: [frozenClip],
+      textClips: [{ id: 'headline', start: 0, duration: 0.9, text: 'Original headline', size: 22, color: '#ffffff' }],
       media: [backdrop, pictureInput,
         { ...sample, id: 'frozen-card', name: 'Frozen card', path: frozenPath, origin: 'freeze' },
         { ...declaredGraphic.media, id: 'source-component', name: 'Editable cards', path: declaredGraphic.file, fps: 24,
@@ -323,8 +339,20 @@ module.exports = async (win, app, dir) => {
     await click('.template-photo-placeholders input');
     check(await q('document.querySelectorAll(".template-candidate input:checked").length === 2'),
       'The original graphic is recovered for an older freeze and exposes both nested photos');
+    await click('.template-candidate label[title="Original headline"] input');
+    await q(`(() => {
+      window.templateSaveProgress = [];
+      const dialog = document.querySelector('.project-template-modal');
+      const observer = new MutationObserver(() => {
+        const text = dialog.querySelector('.template-save-progress')?.textContent.trim();
+        if (text) window.templateSaveProgress.push(text);
+      });
+      observer.observe(dialog, { subtree: true, childList: true, characterData: true });
+    })()`);
     await click('.template-save-actions .btn-primary');
     await until('!document.querySelector(".project-template-modal")');
+    check(await q('window.templateSaveProgress.includes("Preparing graphics 0 of 1") && window.templateSaveProgress.includes("Writing template files…")'),
+      'Save as Template reports progress while preparing graphics and writing template files');
     await goHome();
     await click('button[aria-label="Use template Graphic photo fields"]');
     await until('window.__fve.rawProject().template?.title === "Graphic photo fields"');
@@ -332,6 +360,7 @@ module.exports = async (win, app, dir) => {
     const initialMedia = initial.media.find(item => item.id === initial.overlayClips[0].mediaId);
     check(initialMedia.type === 'image' && initialMedia.frozenGraphic.graphic.inputs.cards.every(card => card.portrait === ''),
       'The placeholder render stays a still and clears only the graphic’s portrait inputs');
+    check(!fs.existsSync(path.join(dir, 'graphics', initialMedia.frozenGraphic.graphic.key)), 'Saving a frozen placeholder does not bake a full video');
     await click('button[aria-label="Replace First · Portrait"]');
     await until('!!document.querySelector(".project-template-modal[open]")');
     await q(`[...document.querySelectorAll('.project-template-modal button')].find(button => button.textContent === 'Browse files').click()`);
@@ -349,6 +378,94 @@ module.exports = async (win, app, dir) => {
     await q('window.__fve.dispatch({type:"undo"})');
     await until('!window.__fve.rawProject().overlayClips[0].filledGraphicPhotos');
     check((await read()).overlayClips[0].mediaId === initial.overlayClips[0].mediaId, 'The portrait replacement is one undo step');
+
+    const replacement = (fields, mediaId, title) => fields.map(field => ({
+      field_id: field.field_id, ...(field.kind === 'text' ? { text: title } : { media_id: mediaId }),
+    }));
+    const preservedGraphic = (project, title) => {
+      const clip = project.overlayClips[0], media = project.media.find(item => item.id === clip.mediaId);
+      const before = initialMedia.frozenGraphic.graphic, after = media.frozenGraphic.graphic;
+      return media.type === 'image' && before.code === after.code &&
+        after.inputs.cards.every((card, index) => card.portrait && card.name === declaredInputs.cards[index].name) &&
+        JSON.stringify(clip.keyframes) === JSON.stringify(frozenClip.keyframes) && clip.out === frozenClip.out &&
+        project.textClips[0].text === title && project.textClips[0].size === 22;
+    };
+
+    settings.save({ provider: 'ollama' });
+    const steps = [
+      () => ['load_tools', { groups: ['templates', 'files'] }],
+      () => ['list_project_templates', { query: 'Graphic photo fields' }],
+      () => ['create_project_from_template', { template_id: savedTemplate.id, name: 'CraftAI portrait project' }],
+      () => ['list_template_fields', {}],
+      () => ['import_media', { paths: [portrait] }],
+      () => ['fill_template_fields', { fields: replacement(agentFields, imported.media[0].media_id, 'CraftAI headline') }],
+    ];
+    let phase = 0, savedTemplate, agentFields, imported;
+    ai.agentStep = async (_config, request) => {
+      const previous = request.contents.at(-1)?.parts.find(part => part.functionResponse)?.functionResponse.response.result;
+      if (previous?.error) throw Error(previous.error);
+      if (phase === 2) savedTemplate = previous.templates[0];
+      if (phase === 4) agentFields = previous.fields;
+      if (phase === 5) imported = previous;
+      const next = steps[phase++]?.();
+      const calls = next ? [{ name: next[0], args: next[1] }] : [];
+      const message = 'Filled the template portraits and headline.';
+      return { calls, text: next ? '' : message, content: { role: 'model', parts: next ? calls.map(functionCall => ({ functionCall })) : [{ text: message }] } };
+    };
+    await click('.pilot-fab');
+    await until('!!document.querySelector(".pilot-input textarea")');
+    await change('.pilot-input textarea', 'Create a project from the graphic template and fill it.');
+    await until('document.querySelector("button[aria-label=Send]")?.disabled === false');
+    await click('button[aria-label=Send]');
+    await until('window.__fve.rawProject().name === "CraftAI portrait project"');
+    await until('window.__fve.rawProject().textClips[0].text === "CraftAI headline"');
+    await until('document.querySelector(".pilot-panel").textContent.includes("Filled the template portraits and headline.")');
+    const craftCopy = await read();
+    check(craftCopy.id !== initial.id && preservedGraphic(craftCopy, 'CraftAI headline'),
+      'CraftAI discovers a template, switches projects, and fills two graphic photos and a title in one request');
+    await q('window.__fve.dispatch({type:"undo"})');
+    await until('window.__fve.rawProject().textClips[0].text === "Original headline"');
+    check((await read()).overlayClips[0].mediaId === initial.overlayClips[0].mediaId,
+      'Undo clears the CraftAI field edits in the new project');
+
+    await goHome();
+    // Use the isolated profile's port, seeded before Electron starts.
+    const { port } = settings.getExternalAgents();
+    const enabled = await q('window.api.externalSetEnabled(true)');
+    assert.ok(enabled.ok, enabled.error);
+    const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+    const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+    mcp = new Client({ name: 'Template smoke agent', version: '1.0' });
+    await mcp.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: { headers: { Authorization: `Bearer ${settings.externalToken()}` } },
+    }));
+    const call = async (name, args = {}) => {
+      const response = await mcp.callTool({ name, arguments: args }, undefined, { timeout: 120000 });
+      return JSON.parse(response.content.find(part => part.type === 'text').text);
+    };
+    const pendingList = call('list_project_templates', { query: 'Graphic photo fields' });
+    await until('!!document.querySelector(".external-approve")');
+    await q(`[...document.querySelectorAll('.external-approve button')].find(button => button.textContent === 'Allow').click()`);
+    const listing = await pendingList;
+    check(listing.templates[0]?.id === savedTemplate.id, 'The MCP client discovers the saved template from Home');
+    const created = await call('create_project_from_template', { template_id: savedTemplate.id, name: 'MCP portrait project' });
+    check(created.status.project.name === 'MCP portrait project' && created.created !== craftCopy.id,
+      'The MCP client opens a separate project from the same template');
+    const { fields: mcpFields } = await call('list_template_fields');
+    check(mcpFields.every(field => !field.filled) && mcpFields.find(field => field.kind === 'text').text === 'Original headline',
+      'The second copy starts from the original template values');
+    const bad = await call('fill_template_fields', { fields: replacement(mcpFields, 'unknown-image', 'Should not apply') });
+    check(bad.error && (await read()).textClips[0].text === 'Original headline', 'An invalid field batch leaves the title unchanged');
+    const { media: mcpMedia } = await call('import_media', { paths: [portrait] });
+    const fill = await call('fill_template_fields', { fields: replacement(mcpFields, mcpMedia[0].media_id, 'MCP headline'), retry_of: bad.failed_operation_id });
+    check(fill.filled?.length === 3 && preservedGraphic(await read(), 'MCP headline'),
+      'MCP fills graphic photos and text while preserving the authored graphic');
+    let validation;
+    for (let attempt = 0; attempt < 8 && !validation?.ready; attempt++) {
+      validation = await call('complete_edit');
+      if (validation.error) throw Error(validation.error);
+    }
+    check(validation.ready && validation.visual_samples_checked, 'MCP validates the filled project using rendered samples');
     result.ok = true;
   } catch (error) {
     result.error = error.stack;
@@ -356,6 +473,8 @@ module.exports = async (win, app, dir) => {
     try { fs.writeFileSync(path.join(dir, 'failure.png'), (await win.capturePage()).toPNG()); } catch { /* test result still required */ }
   } finally {
     dialog.showOpenDialog = openDialog;
+    ai.agentStep = agentStep;
+    await mcp?.close().catch(() => {});
     fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 2));
     app.exit(result.ok ? 0 : 1);
   }

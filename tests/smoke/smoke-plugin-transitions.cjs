@@ -40,10 +40,12 @@ module.exports=async(win,app,dir)=>{
   const project=JSON.parse(fs.readFileSync(saved,'utf8'));check('real persistence stores version and parameters',project.videoClips[1].transition.pluginTransition.params.tilt===.8);
   check('real persistence reopens project',!(await q(`window.api.openProjectPath(${JSON.stringify(saved)})`)).error);
   await q(`window.__fve.load(${JSON.stringify(project)})`);
+  check('source handles preserve both one-second shots',project.videoClips[1].transition.placement==='cut'&&await q('window.__fve.duration()')===2);
+  const sampleTimes=[1.125,1.25,1.375];
   const readFrame=async time=>{await q(`window.__fve.seek(${time})`);await wait(180);return q(`(()=>{const c=document.querySelector('canvas.fx-transition');if(c.style.display==='none')throw Error('Transition canvas hidden');return Array.from(c.getContext('2d').getImageData(0,0,320,180).data)})()`);};
   const compare=async(label,fixture)=>{
     await q(`window.__fve.load(${JSON.stringify(fixture)})`);await wait(100);
-    const frames=[];for(const time of [.625,.75,.875])frames.push({time,data:await readFrame(time)});
+    const frames=[];for(const time of sampleTimes)frames.push({time,data:await readFrame(time)});
     check(label+' visibly reveals incoming frame',frames[0].data.some((v,i)=>Math.abs(v-frames[2].data[i])>20));
     const exported=await q('window.__fve.exportNow()');check(label+' exports',exported.ok===true);
     for(const frame of frames){const rgb=execFileSync(ff.ffmpegPath,['-v','error','-ss',String(frame.time),'-i',path.join(dir,'ui-export.mp4'),'-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','-']);let error=0;
@@ -54,9 +56,9 @@ module.exports=async(win,app,dir)=>{
   await compare('plain',project);
   const styled=structuredClone(project);styled.videoClips[1]={...styled.videoClips[1],transform:{scale:.8,x:.07,y:-.03,rot:8,uniform:true,scaleX:1,scaleY:1},opacity:.85,crop:{l:.1,r:.05,t:.05,b:.05},chroma:{on:true,color:'#00ff00',intensity:10,feather:10,spill:0}};
   await compare('transformed cropped keyed',styled);
-  await q(`window.__fve.select({track:'transition',id:'b'});window.__fve.seek(.75)`);await wait(100);
+  await q(`window.__fve.select({track:'transition',id:'b'});window.__fve.seek(1.25)`);await wait(100);
   fs.writeFileSync(path.join(dir,'transition-inspector.png'),(await win.capturePage()).toPNG());
-  const cover=await q('window.api.exportCoverFrame(window.__fve.rawProject(),0.75)');check('hidden composition receives transition definitions',cover.ok===true);
+  const cover=await q('window.api.exportCoverFrame(window.__fve.rawProject(),1.25)');check('hidden composition receives transition definitions',cover.ok===true);
   const newer=JSON.parse(fs.readFileSync(path.resolve(__dirname,'../../examples/plugins/diagonal-reveal/plugin.json'),'utf8'));newer.version='1.1.0';newer.contributes.transitions[0].name='Diagonal reveal next';
   const updateFolder=path.join(dir,'update');fs.mkdirSync(updateFolder);fs.cpSync(path.resolve(__dirname,'../../examples/plugins/diagonal-reveal/assets'),path.join(updateFolder,'assets'),{recursive:true});fs.writeFileSync(path.join(updateFolder,'plugin.json'),JSON.stringify(newer));dialog.showOpenDialog=async()=>({canceled:false,filePaths:[updateFolder]});
   await q('window.api.pluginsInstall(true)');await wait(120);
@@ -72,9 +74,10 @@ module.exports=async(win,app,dir)=>{
   const before=await q('window.__fve.duration()');await click('.plugin-transition-controls input[type=checkbox]');await wait(60);
   check('crossfade bypass retains duration',before===await q('window.__fve.duration()'));
   check('explicit crossfade bypass exports',(await q('window.__fve.exportNow()')).ok===true);await close();
-  // Restore the old example and exercise a short overlap of exactly three frames.
+  // Restore the old example and exercise a legacy overlap of exactly three frames.
   dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path.resolve(__dirname,'../../examples/plugins/diagonal-reveal')]});await q('window.api.pluginsInstall(true)');await wait(100);
-  const short=structuredClone(project);short.videoClips=short.videoClips.map(c=>({...c,out:.25}));await q(`window.__fve.load(${JSON.stringify(short)})`);await until('window.__fve.rawProject().videoClips.length===2&&window.__fve.rawProject().videoClips.every(clip=>clip.out===.25)&&Math.abs(window.__fve.duration()-.375)<1e-8');
+  const short=structuredClone(project);short.videoClips=short.videoClips.map(c=>({...c,out:.25}));delete short.videoClips[1].transition.placement;
+  await q(`window.__fve.load(${JSON.stringify(short)})`);await until('window.__fve.rawProject().videoClips.length===2&&window.__fve.rawProject().videoClips.every(clip=>clip.out===.25)&&Math.abs(window.__fve.duration()-.375)<1e-8');
   check('short transition exports',(await q('window.__fve.exportNow()')).ok===true);const metadata=await ff.probe(path.join(dir,'ui-export.mp4'));
   result.shortOutput={duration:metadata.duration,fps:metadata.fps};check('short overlap keeps clamped timeline duration',Math.abs(metadata.duration-.375)<1/24);await close();
   // Change parameters to avoid a cache hit and inject an export-only GPU failure.

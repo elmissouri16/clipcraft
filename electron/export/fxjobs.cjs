@@ -11,14 +11,9 @@ const { ffmpegPath, buildExportArgs, fitSize, graphFile, narrowClip, stillInput,
 const { shiftCurves } = require('./layers.cjs');
 const { RenderCache } = require('./renderCache.cjs');
 const { spawnDecoder, fifoWriter, makeFifo } = require('./framePipes.cjs');
+const { videoLayout } = require('../../shared/projectRender.mjs');
 
 const clipLen = (c) => (c.out - c.in) / speedOf(c);
-function transitionDur(clips, i) {
-  const t = clips[i] && clips[i].transition;
-  if (!t || i === 0 || t.type === 'none') return 0;
-  if (Number.isFinite(t.timelineOverlap)) return Math.max(0, Math.min(t.timelineOverlap, clipLen(clips[i]), clipLen(clips[i - 1])));
-  return Math.max(0, Math.min(t.duration, clipLen(clips[i]) / 2, clipLen(clips[i - 1]) / 2));
-}
 const num = (n) => Number(n).toFixed(3);
 const stopProcess = proc => {
   if (!proc) return;
@@ -257,8 +252,8 @@ class FxJobs {
     // on the main track (fitted on the background, with their look and pre-rendered effects).
     const clips = project.videoClips.filter((c) => c.gap || mediaById[c.mediaId]);
     const i = clips.findIndex((c) => c.id === spec.clipId);
-    const td = transitionDur(clips, i);
-    if (i < 1 || td <= 0) throw new Error('Transition not found for the effect render.');
+    const td = videoLayout(clips, clipLen)[i]?.trans;
+    if (!(td > 0)) throw new Error('Transition not found for the effect render.');
     const A = clips[i - 1];
     const B = clips[i];
     const lenA = clipLen(A);

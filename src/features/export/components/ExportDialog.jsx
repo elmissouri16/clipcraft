@@ -18,6 +18,7 @@ import { coverTargetFor, posterSourceFor, spriteFrameStyle } from "../../../app/
 import Dropdown from "../../../components/ui/Dropdown.jsx";
 import MediaCredits from '../../library/components/MediaCredits.jsx';
 import { formatElapsed, formatRemaining } from '../exportProgress.js';
+import { coverFrameTime } from '../renderPlan.js';
 import { t } from '../../../i18n/index.js';
 
 const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}.${String(Math.floor((s % 1) * 10))}`;
@@ -30,11 +31,10 @@ const fmtMB = (mb) => (mb >= 100 ? mb.toFixed(0) : mb.toFixed(1));
 // or its thumbnail sprite) fills in. A landed render also becomes the project card picture.
 // Without export:coverFrame (older hosts) the preview falls back to a full-resolution frame of the
 // main-track source at the mapped time (media:frame), which is blind to overlay tracks.
-function Cover({ project, coverT, setCoverT, choosing, setChoosing, onPosterAt, onPosterImage, readOnly = false }) {
+function Cover({ project, fps, coverT, setCoverT, choosing, setChoosing, onPosterAt, onPosterImage, readOnly = false }) {
   const dur = exportDuration(project);
-  const fps = project.fps || 30;
-  const at = Math.min(Math.max(0, coverT), Math.max(0, dur - 1 / fps)); // inside the timeline: the last frame at most
-  const target = coverTargetFor(project, coverT);
+  const at = coverFrameTime(coverT, dur, fps);
+  const target = coverTargetFor(project, at);
   const composite = typeof window.api?.exportCoverFrame === 'function';
   const tKey = composite ? `composite|${at.toFixed(3)}` : target && target.kind === 'video' ? `${target.media.path}|${target.at.toFixed(2)}` : null;
   const [frame, setFrame] = useState(null); // { key, url } — the latest render / grab
@@ -69,10 +69,10 @@ function Cover({ project, coverT, setCoverT, choosing, setChoosing, onPosterAt, 
       </button>)}
       {!readOnly && choosing && (
         <div className="x-cover-pick">
-          <input type="range" min="0" max={Math.max(0.1, dur)} step={1 / (project.fps || 30)} value={coverT}
+          <input type="range" min="0" max={Math.max(0.1, dur)} step={1 / fps} value={Math.min(coverT, dur)}
             aria-label={t('export.cover_frame_time')}
             onChange={(e) => { const v = Number(e.target.value); setCoverT(v); onPosterAt(v); }} />
-          <span className="x-cover-time">{t('export.cover_at', { time: fmtDur(coverT) })}</span>
+          <span className="x-cover-time">{t('export.cover_at', { time: fmtDur(at) })}</span>
         </div>
       )}
     </div>
@@ -83,7 +83,7 @@ function Row({ label, children }) {
   return <div className="x-row"><span className="x-row-label">{label}</span><div className="x-row-ctl">{children}</div></div>;
 }
 
-export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen, onOpenLicenses, onStart, onPickTarget, onOutput, onRename, onSettings, onResolution, onPosterAt, onPosterImage, onExtensionActionResult }) {
+export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen, onOpenLicenses, onStart, onPickTarget, onOutput, onRename, onSettings, onResolution, onPosterAt, onPosterImage, onTail, onExtensionActionResult }) {
   const [choosing, setChoosing] = useState(false);
   const [pluginPresets, setPluginPresets] = useState([]);
   const [pluginError, setPluginError] = useState('');
@@ -182,7 +182,7 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
               {state.extension && <span className="dim">{t('plugins.requested_by_extension',{name:state.extension})}</span>}
             </div>
             <div className="x-enc-body">
-              <Cover project={project} coverT={coverT} setCoverT={setCoverT} choosing={false} setChoosing={setChoosing} onPosterAt={onPosterAt} onPosterImage={onPosterImage} readOnly />
+              <Cover project={project} fps={eff.outFps} coverT={coverT} setCoverT={setCoverT} choosing={false} setChoosing={setChoosing} onPosterAt={onPosterAt} onPosterImage={onPosterImage} readOnly />
               <div className="x-specs">
                 {[...specs,...(encodingDetails?extraSpecs:[])].map(([k, v]) => (
                   <div key={k} className="export-summary-row"><span>{k}</span><b>{v}</b></div>
@@ -247,7 +247,7 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
           <button type="button" className="icon-btn" onClick={onClose} aria-label={t('app.close')}><X size={16} /></button>
         </div>
         <div className="x-body">
-          <Cover project={project} coverT={coverT} setCoverT={setCoverT} choosing={choosing} setChoosing={setChoosing} onPosterAt={onPosterAt} onPosterImage={onPosterImage} readOnly={eff.format!=='mp4'} />
+          <Cover project={project} fps={eff.outFps} coverT={coverT} setCoverT={setCoverT} choosing={choosing} setChoosing={setChoosing} onPosterAt={onPosterAt} onPosterImage={onPosterImage} readOnly={eff.format!=='mp4'} />
           <div className="x-form">
             <MediaCredits project={project} />
             <Row label={t('export.output')}>
@@ -326,6 +326,10 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
             )}
             <Row label={t('home.format')}><Dropdown value={eff.format||'mp4'} ariaLabel={t('export.output_format')} options={Object.values(VIDEO_FORMATS).map(format=>({value:format.id,label:format.name,disabled:format.id==='webm'&&state.caps?.vp9===false}))} onChange={format=>onSettings(settingsPatch(project,{...stored,format}))}/></Row>
             <Row label={t('export.est_bitrate')}><span className="x-static">{est.exact ? t('export.mbps_value', { mbps: est.videoMbps }) : t('export.approx_mbps', { mbps: est.videoMbps.toFixed(1) })}</span></Row>
+            {state.tail && <label className="export-dialog-note">
+              <input type="checkbox" checked={!!state.includeTail} onChange={e => onTail(e.target.checked)} />{' '}
+              {t('export.include_timeline_tail')}
+            </label>}
             <button type="button" className="x-details-toggle" onClick={() => setDetails(!details)} aria-expanded={details}>
               <ChevronDown size={14} style={{ transform: details ? 'rotate(180deg)' : 'none' }} /> {t('export.export_summary')}
             </button>

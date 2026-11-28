@@ -135,24 +135,33 @@ one completion check, one call budget. Externally there are no messages, so:
   open edit, the changes are kept (and undoable), and the activity panel marks the edit **not
   validated**. Every change result carries `validation_pending: true` until `complete_edit` passes.
 
-### Project management tools (new, external only)
+### Project management tools
 
-They run in `App.jsx`, through the same functions Home uses. The current project is always flushed
-first (`flushAutosave`), as when the user leaves it.
+They run through the same project functions Home uses. Project switches flush the current project
+first (`flushAutosave`).
 
 | Tool | Does | Notes |
 |---|---|---|
 | `get_status` | screen (home/editor), open project (id, name, file, revision, save state), connected client, running export | first call an agent should make |
 | `list_projects` | Home's merged list: autosave slots and file recents, newest first (id, name, format, file, modified, open) | the same list Home shows |
+| `list_project_templates` | `{ query? }` filters saved templates by title and returns their IDs, format, and field counts | available from Home and in CraftAI |
 | `create_project` | `{ format, fps?, name? }`, format being one of Home's five presets | `startNewProject` |
+| `create_project_from_template` | `{ template_id, name? }` opens an independent autosaved project | available from Home and in CraftAI |
 | `duplicate_project` | `{ name? }` copies the open edit and switches to the copy | saves the source first, creates a separate Home slot and starts a fresh chat |
 | `open_project` | `{ id }` from `list_projects`, or `{ path }` to an existing `*.clipcraft.json` | `loadSlot` / `loadFile` (Home's open, returning errors instead of dialogs) |
 | `save_project` | saves to the project's file; `{ path }` saves to a new `.clipcraft.json` (parent folder must exist, never overwrites another file) | no dialog: the agent gives the path |
 | `close_project` | back to Home | flushes autosave |
 
-Editor tools return "No project is open. Call `list_projects` and `open_project`, or
-`create_project`." on Home. Switching projects ends the open edit, as switching does today.
-Deleting projects stays a user action on Home.
+Open or create a project before calling editor tools from Home. Switching projects ends the
+external agent's open edit. CraftAI can create a template project before making edits in a
+request, then continue that request in the new project. Deleting projects is a user action on Home.
+
+In a template project, `list_template_fields` returns field IDs, labels, current values and
+availability. Use `fill_template_fields` with `{ fields: [{ field_id, text }] }` for text or
+`{ fields: [{ field_id, media_id }] }` for photos. Import replacement images into the new project
+before filling. A batch of up to 50 fields applies as one tool operation after all replacements
+are prepared. This also supports image inputs inside motion graphics and captured graphic frames.
+The project retains its authored timing, layout, text styles, and animation.
 
 ### What the user sees
 

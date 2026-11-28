@@ -1,5 +1,5 @@
 import {registerPluginProviderMetadata} from '../providers.js';
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Bot, Check, CircleAlert, Clock3, ImagePlus, ListPlus, Paperclip, Zap, Captions, Loader2, MessageCircle, MessageSquarePlus, RectangleVertical, Scissors, SlidersHorizontal, Square, Undo2, X } from 'lucide-react';
 import { runAgent } from "../runAgent.js";
 import { graphicEdits } from '../../graphics/graphicEdits.js';
@@ -18,7 +18,7 @@ import MessageQueue from './MessageQueue.jsx';
 import ImageAttachments from './ImageAttachments.jsx';
 import VideoAttachments from './VideoAttachments.jsx';
 import { MAX_CHAT_VIDEOS, isVideoFile, videoMessagePart } from '../videoAttachments.js';
-import { MAX_CHAT_IMAGES, imageMessageParts } from '../imageAttachments.js';
+import { MAX_CHAT_IMAGES, imageMessageParts, normalizeChatImages } from '../imageAttachments.js';
 import { webSourceUrl } from "../../../../shared/webSource.mjs";
 import { t, tn, rich, formatNumber } from '../../../i18n/index.js';
 
@@ -51,7 +51,7 @@ function Rich({ text }) {
   });
 }
 
-export default function CraftAI({ getProject, getHistoryLength, dispatch, settle, onOpenSettings, settingsVersion, timelineContextRequest, presentation = 'floating', onExpand, onImport, onAttachSelection, hasSelection, onRunStateChange, onAgentFocus, runKey, onAttachmentDrag, app = {}, external = null }) {
+export default function CraftAI({ getProject, getHistoryLength, dispatch, settle, onOpenSettings, settingsVersion, timelineContextRequest, annotationDraftRef, presentation = 'floating', onExpand, onImport, onAttachSelection, hasSelection, onRunStateChange, onAgentFocus, runKey, onAttachmentDrag, app = {}, external = null }) {
   const [floatingOpen, setOpen] = useState(false);
   const docked = presentation === 'docked';
   const open = docked || floatingOpen;
@@ -63,7 +63,7 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
   const preparingRequest = useRef(false);
   const importingImages = useRef(false);
   const contextRequestSeen = useRef(null);
-  const projectId = useRef(getProject().id).current;
+  const projectId = useRef(getProject().id);
   const [chat, setChat] = useState(() => {
     const saved = normalizeChatSessions(getProject().craftAI);
     if (!saved.sessions.length) {
@@ -98,18 +98,18 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
     setOpen(false);
     requestAnimationFrame(() => launcherRef.current?.focus({ preventScroll: true }));
   };
-  const isCurrent = () => mounted.current && getProject().id === projectId;
+  const isCurrent = () => mounted.current && getProject().id === projectId.current;
   // The chat lives in the project (saved and restored with it). Storing it copies every session
   // into every history snapshot, so while the user types, the project copy is refreshed at most a
   // few times a second rather than once per keystroke; the composer shows `chat` at once. Any
   // other chat change, a send, a session switch or unmount stores the latest draft immediately.
   const pendingDraft = useRef(null); // a timer while a typed draft waits to reach the project
-  const storeChat = (next) => dispatch({ type: 'craftChat', projectId, chat: snapshotChatSessions(next) });
+  const storeChat = (next) => dispatch({ type: 'craftChat', projectId: projectId.current, chat: snapshotChatSessions(next) });
   const flushDraft = () => {
     if (!pendingDraft.current) return;
     clearTimeout(pendingDraft.current);
     pendingDraft.current = null;
-    if (getProject().id === projectId) storeChat(chatRef.current);
+    if (getProject().id === projectId.current) storeChat(chatRef.current);
   };
   const saveChat = (next, { typing = false } = {}) => {
     if (!isCurrent()) return;
@@ -189,9 +189,47 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
     finally { importingImages.current = false; if (isCurrent()) { setImagesLoading(false);requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true })); } }
   };
 
+  useImperativeHandle(annotationDraftRef, () => async (file, annotation, isAnnotationCurrent) => {
+    if (importingImages.current || preparingRequest.current) throw Error(t('annotation.attachment_busy'));
+    const before = chatRef.current;
+    const selected = before.sessions.find(s => s.id === before.activeSessionId);
+    const created = selected.external ? newChatSession() : null;
+    const sessionId = created?.id ?? selected.id;
+    if (!created && selected.images.length >= MAX_CHAT_IMAGES) throw Error(t('pilot.only_six_images_fit_in_a_message'));
+    importingImages.current = true;
+    setImagesLoading(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!isCurrent() || !isAnnotationCurrent()) return;
+      const result = await window.api.agentPasteImages([{ name: file.name, bytes }]);
+      if (!isCurrent() || !isAnnotationCurrent()) return;
+      if (!result.images?.length) throw Error(result.errors?.[0]?.error || t('annotation.attach_failed'));
+      const images = normalizeChatImages(result.images.map(image => ({ ...image, name: file.name, annotation })));
+      const current = chatRef.current;
+      if (created) {
+        contents.current = [];
+        saveChat({ ...current, activeSessionId: sessionId, sessions: [...current.sessions, { ...created, images }] });
+      } else {
+        mergeAttachments(sessionId, { ...result, images });
+        const updated = chatRef.current;
+        if (updated.activeSessionId !== sessionId) {
+          const target = updated.sessions.find(s => s.id === sessionId);
+          if (!target) throw Error(t('annotation.attach_failed'));
+          contents.current = structuredClone(target.contents);
+          saveChat({ ...updated, activeSessionId: sessionId });
+        }
+      }
+      setOpen(true);
+      requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+    } finally {
+      importingImages.current = false;
+      if (isCurrent()) setImagesLoading(false);
+    }
+  });
+
   useEffect(() => {
     const request = timelineContextRequest;
-    if (!request || request.id === contextRequestSeen.current || request.projectId !== projectId) return;
+    if (!request || request.id === contextRequestSeen.current || request.projectId !== projectId.current) return;
     contextRequestSeen.current = request.id;
     setOpen(true);setContextError('');
     if (request.error) { setContextError(request.error);return; }
@@ -296,7 +334,7 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
   const runningStep = messages.at(-1)?.steps?.find(step => step.status === 'running');
   useEffect(() => {
     onRunStateChange?.(busy ? { runKey, requestId: activeRequest.current, label: runningStep?.label || t('pilot.preparing_the_next_step'), stopping, onStop: stopRequest } : null);
-  }, [busy, stopping, runningStep?.label]);
+  }, [busy, stopping, runningStep?.label, runKey]);
   // Timeline spotlight and trail (App's agentFocus, docs/agents/agent-editing.md): the running step's
   // targets and the finished changes of this turn. Keyed on step ids, apart from the strip effect above.
   const turnSteps = busy ? messages.at(-1)?.steps || [] : [];
@@ -307,7 +345,7 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
     const pick = (s) => ({ id: s.id, name: s.name, title: s.activity.title || s.label || '', targets: s.activity.targets, at: Date.now() });
     onAgentFocus?.(busy ? { runKey, requestId: activeRequest.current, live: liveStep ? pick(liveStep) : null, trail: trailSteps.slice(-24).map(pick) } : null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [busy, focusKey]);
+  }, [busy, focusKey, runKey]);
 
   const startTurn = async (item, queued = false, preserveComposer = false) => {
     const msg = item.text.trim();
@@ -340,20 +378,53 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
     setBusy(true);
     canceled.current = false;setStopping(false);
     const requestId = crypto.randomUUID();
-    const requestRevision = projectRevision(getProject());
+    let requestRevision = projectRevision(getProject());
     activeRequest.current = requestId;
     updateSession((s) => ({ title: s.messages.length ? s.title : msg.replace(/\s+/g, ' ').slice(0, 60) }));
     setMessages((m) => [...m, { role: 'user', text: msg, images: item.images || [], ...(item.videos?.length ? { videos: item.videos } : {}), timelineAttachments: attached.map(({ snapshot, status, ...attachment }) => attachment) }, { role: 'assistant', text: '', steps: [], pending: true }]);
-    const conversationStart = contents.current.length;
+    let conversationStart = contents.current.length;
     const videoPart = videoMessagePart(item.videos);
-    contents.current.push({ role: 'user', parts: [{ text: msg }, ...(contextPart ? [{ text: contextPart }] : []), ...(videoPart ? [{ text: videoPart }] : []), ...imageMessageParts(item.images)] });
+    contents.current.push({ role: 'user', parts: [{ text: msg }, ...(contextPart ? [{ text: contextPart }] : []), ...(videoPart ? [{ text: videoPart }] : []), ...imageMessageParts(item.images, requestRevision)] });
 
     dispatch({ type: 'beginAgentEdit', token: requestId });
     await settle();
+    let adopted = false;
+    const createProjectFromTemplate = async (args, isActive) => {
+      if (adopted) throw Error('This request already created a project. Start a new request to create another.');
+      const current = chatRef.current.sessions.find(s => s.id === chatRef.current.activeSessionId);
+      const messages = current.messages.slice(-2);
+      // Preserve the source conversation without leaving an unfinished reply on disk.
+      updateLast(last => ({ ...last, pending: false, text: t('pilot.template_request_handoff'),
+        steps: last.steps.filter(step => step.status !== 'running') }));
+      try {
+        await settle();
+        const result = await app.createProjectFromTemplate(args, {
+          token: requestId, isActive,
+          adopt: id => {
+            // Only this turn follows the new document. Old drafts, queued requests,
+            // and saved conversations stay with the source project.
+            const session = { ...newChatSession(), title: msg.replace(/\s+/g, ' ').slice(0, 60), messages };
+            const next = { sessions: [session], activeSessionId: session.id };
+            projectId.current = id;
+            chatRef.current = next;
+            setChat(next);
+            contents.current.splice(0, conversationStart);
+            conversationStart = 0;
+            adopted = true;
+            return snapshotChatSessions(next);
+          },
+        });
+        requestRevision = projectRevision(getProject());
+        return result;
+      } catch (error) {
+        if (!adopted) updateLast(last => ({ ...last, pending: true, text: '', steps: messages.at(-1).steps }));
+        throw error;
+      }
+    };
     const result = await runAgent({
-      requestId, sessionKey: `${projectId}:${chatRef.current.activeSessionId}`,
+      requestId, sessionKey: `${projectId.current}:${chatRef.current.activeSessionId}`,
       contents: contents.current,
-      ctx: makeAgentCtx({ app, provider: config?.provider, getProject, dispatch, settle, requestId, isCurrent, isStopped: () => canceled.current, allowPluginCommands: true,
+      ctx: makeAgentCtx({ app, provider: config?.provider, getProject, dispatch, settle, requestId, isCurrent, isStopped: () => canceled.current, allowPluginCommands: true, createProjectFromTemplate,
         chatImageIds: (item.images || []).map(image => image.id) }),
       isCanceled: () => canceled.current || !isCurrent(),
       onEvent: (ev) => {

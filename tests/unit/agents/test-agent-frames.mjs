@@ -24,6 +24,11 @@ try{
   assert.ok(images.every(f=>fs.existsSync(f.path)&&fs.readFileSync(f.path)[0]===255));
   assert.throws(()=>store.images(2,[inspected.frames[0].id]),/expired/,'another renderer cannot retrieve frame files');
   for(const times of [[],Array(7).fill(0),[-1],[NaN],[1.5]])await assert.rejects(frames.planFrames(p,'timeline',null,times));
+  const rainTail = { ...p, effectClips: [{ id: 'rain', fx: 'fx_rain', start: 1, duration: 3 }] };
+  assert.equal((await frames.planFrames(rainTail, 'timeline', null, [3]))[0].time_sec, 3);
+  await assert.rejects(frames.planFrames(rainTail, 'timeline', null, [4]), /inside the timeline duration/);
+  const hiddenRain = { ...rainTail, layerState: { 'effect:0': { hidden: true } } };
+  await assert.rejects(frames.planFrames(hiddenRain, 'timeline', null, [3]), /inside the timeline duration/);
   await assert.rejects(frames.planFrames(p,'clip','invented',[0]),/clip_id/);
   await assert.rejects(store.inspect(1,{project:p,source:'clip',clip_id:'c',times_sec:[0]},AbortSignal.abort()),{name:'AbortError'});
   store.clearOwner(1);assert.ok(images.every(f=>!fs.existsSync(f.path)));

@@ -1,4 +1,5 @@
 import {isPluginTransition,pluginTransitionSpec,pluginTransitionInstance} from '../plugins/transitionRegistry.js';
+import { OVERLAY_EFFECT_IDS } from '../../../shared/projectRender.mjs';
 // Animated effects and transitions, written from scratch for ClipCraft.
 //
 // Transitions and "pixel" effects are expressions (see expr.js): the export prints them for FFmpeg (xfade custom /
@@ -927,23 +928,23 @@ function drawFireflies(ctx, W, H, t) {
 }
 
 export const OVERLAY_EFFECTS = [
-  { id: 'fx_snow', name: 'Snow Storm', icon: '❄', draw: drawSnow },
-  { id: 'fx_limelight', name: 'Limelight', icon: '✦', draw: drawLimelight },
-  { id: 'fx_fire', name: 'Fire Burn', icon: '🔥', draw: (c, W, H, t) => drawFire(c, W, H, t, 1) },
-  { id: 'fx_burning', name: 'Burning Glow', icon: '🌅', draw: drawBurning },
+  { id: OVERLAY_EFFECT_IDS.snow, name: 'Snow Storm', icon: '❄', draw: drawSnow },
+  { id: OVERLAY_EFFECT_IDS.limelight, name: 'Limelight', icon: '✦', draw: drawLimelight },
+  { id: OVERLAY_EFFECT_IDS.fire, name: 'Fire Burn', icon: '🔥', draw: (c, W, H, t) => drawFire(c, W, H, t, 1) },
+  { id: OVERLAY_EFFECT_IDS.burning, name: 'Burning Glow', icon: '🌅', draw: drawBurning },
   // -- Weather & particles, parameterized off the same canvas machinery --
-  { id: 'fx_snowlight', name: 'Snowfall Light', icon: '🌨', draw: (c, W, H, t) => drawSnow(c, W, H, t, 70, 0.03) },
-  { id: 'fx_blizzard', name: 'Blizzard', icon: '🌨', draw: (c, W, H, t) => drawSnow(c, W, H, t, 320, 0.22) },
-  { id: 'fx_rain', name: 'Rain', icon: '🌧', draw: (c, W, H, t) => drawRain(c, W, H, t, { n: 130, len: 0.05, speed: 1.15, alpha: 0.34 }) },
-  { id: 'fx_downpour', name: 'Downpour', icon: '🌧', draw: (c, W, H, t) => drawRain(c, W, H, t, { n: 330, len: 0.085, speed: 1.7, alpha: 0.46 }) },
-  { id: 'fx_dust', name: 'Dust Motes', icon: '✨', draw: (c, W, H, t) => drawDust(c, W, H, t, 'rgba(235,235,245,', 90) },
-  { id: 'fx_golddust', name: 'Golden Dust', icon: '✨', draw: (c, W, H, t) => drawDust(c, W, H, t, 'rgba(255,205,120,', 90) },
-  { id: 'fx_sparkles', name: 'Sparkles', icon: '✦', draw: drawSparkles },
-  { id: 'fx_embers', name: 'Rising Embers', icon: '🔥', draw: drawEmbers },
-  { id: 'fx_ash', name: 'Ash Fall', icon: '🌋', draw: drawAsh },
-  { id: 'fx_fog', name: 'Fog Banks', icon: '🌫', draw: drawFog },
-  { id: 'fx_confetti', name: 'Confetti', icon: '🎉', draw: drawConfetti },
-  { id: 'fx_fireflies', name: 'Fireflies', icon: '🪲', draw: drawFireflies },
+  { id: OVERLAY_EFFECT_IDS.snowlight, name: 'Snowfall Light', icon: '🌨', draw: (c, W, H, t) => drawSnow(c, W, H, t, 70, 0.03) },
+  { id: OVERLAY_EFFECT_IDS.blizzard, name: 'Blizzard', icon: '🌨', draw: (c, W, H, t) => drawSnow(c, W, H, t, 320, 0.22) },
+  { id: OVERLAY_EFFECT_IDS.rain, name: 'Rain', icon: '🌧', draw: (c, W, H, t) => drawRain(c, W, H, t, { n: 130, len: 0.05, speed: 1.15, alpha: 0.34 }) },
+  { id: OVERLAY_EFFECT_IDS.downpour, name: 'Downpour', icon: '🌧', draw: (c, W, H, t) => drawRain(c, W, H, t, { n: 330, len: 0.085, speed: 1.7, alpha: 0.46 }) },
+  { id: OVERLAY_EFFECT_IDS.dust, name: 'Dust Motes', icon: '✨', draw: (c, W, H, t) => drawDust(c, W, H, t, 'rgba(235,235,245,', 90) },
+  { id: OVERLAY_EFFECT_IDS.golddust, name: 'Golden Dust', icon: '✨', draw: (c, W, H, t) => drawDust(c, W, H, t, 'rgba(255,205,120,', 90) },
+  { id: OVERLAY_EFFECT_IDS.sparkles, name: 'Sparkles', icon: '✦', draw: drawSparkles },
+  { id: OVERLAY_EFFECT_IDS.embers, name: 'Rising Embers', icon: '🔥', draw: drawEmbers },
+  { id: OVERLAY_EFFECT_IDS.ash, name: 'Ash Fall', icon: '🌋', draw: drawAsh },
+  { id: OVERLAY_EFFECT_IDS.fog, name: 'Fog Banks', icon: '🌫', draw: drawFog },
+  { id: OVERLAY_EFFECT_IDS.confetti, name: 'Confetti', icon: '🎉', draw: drawConfetti },
+  { id: OVERLAY_EFFECT_IDS.fireflies, name: 'Fireflies', icon: '🪲', draw: drawFireflies },
 ];
 
 // The legacy Dissolve tile used a crossfade in preview and a noise dissolve in

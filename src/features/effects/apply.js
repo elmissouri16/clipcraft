@@ -11,7 +11,7 @@ import {isPluginEffect,pluginEffectSource} from '../plugins/effectRegistry.js';
 // (Before this map existed, a classic effect on the Effects track rendered NOTHING anywhere:
 // freeOn collected the clip, then both pass builders discarded it as neither pixel nor overlay.)
 import { OVERLAY_EFFECTS, PIXEL_EFFECTS } from './catalog.js';
-import { freeLen, videoLayout } from "../../state/store.js";
+import { clipEffectTime, freeLen, isOverlayEffect, videoLayout } from "../../state/store.js";
 import { gradeExpr, hasGrade } from './grade.js';
 import { getLut, lutOn } from './lut.js';
 import { filterExpr, filterFxLook, hasFilter, isFilterFx, lutFilterRef } from './filters.js';
@@ -33,7 +33,7 @@ function gradeSource(grade) {
 const PIXEL = Object.fromEntries(PIXEL_EFFECTS.map((e) => [e.id, e.expr]));
 const OVERLAY = Object.fromEntries(OVERLAY_EFFECTS.map((e) => [e.id, e.draw]));
 export const isPixel = (id) => !!PIXEL[id];
-export const isOverlay = (id) => !!OVERLAY[id];
+export const isOverlay = isOverlayEffect;
 
 // Shader forms of the classic effects, for Effects-track use (strengths mirror the per-clip
 // export filters in electron/media/ffmpeg.cjs: boxblur, noise alls=18, iw/24 mosaic, vignette).
@@ -111,7 +111,7 @@ const freeOn = (project, t) => (project.effectClips || []).filter((e) => !e.disa
 // The clip's color grade (Adjust) comes first, then its effects, then the free effects over it.
 export function pixelPasses(project, clip, clipStart, lt) {
   const list = [];
-  const clipTime = Number.isFinite(clip.frozenEffectTime) ? clip.frozenEffectTime : lt;
+  const clipTime = clipEffectTime(clip, lt);
   const effectTime = clip.customTime ? (clip.in || 0) + clipTime * (clip.speed || 1) : clipTime;
   // The filter first, then the LUT, then the Adjust settings on top of them.
   // A filter is one look: one of ours (an expression) or a LUT ("lut:<file>"), at the filter intensity.
@@ -137,16 +137,17 @@ export function pixelPasses(project, clip, clipStart, lt) {
   for (const e of freeOn(project, t)) {
     const k = e.strength;
     if (k === 0) continue;
-    if (isPluginEffect(e.fx)) { const source=pluginEffectSource(e.fx,e.pluginEffect);if(source)list.push({expr:fxWrap(source,e.region,k),T:t-e.start}); }
-    else if (isPixel(e.fx)) list.push({ expr: fxWrap(PIXEL[e.fx], e.region, k), T: t - e.start });
-    else if (isClassic(e.fx)) list.push({ expr: fxWrap(TRACK_CLASSIC[e.fx], e.region, k), T: t - e.start });
+    const T = clipEffectTime(e, t - e.start);
+    if (isPluginEffect(e.fx)) { const source=pluginEffectSource(e.fx,e.pluginEffect);if(source)list.push({expr:fxWrap(source,e.region,k),T}); }
+    else if (isPixel(e.fx)) list.push({ expr: fxWrap(PIXEL[e.fx], e.region, k), T });
+    else if (isClassic(e.fx)) list.push({ expr: fxWrap(TRACK_CLASSIC[e.fx], e.region, k), T });
     else if (isFilterFx(e.fx)) {
       // A filter look on the Effects track: the same look expression a clip filter uses, at the
       // layer's strength as intensity (filterExpr bakes it in), inside the layer's region if any.
       const look = { filter: filterFxLook(e.fx), filterIntensity: (k == null ? 1 : k) * 100 };
       const ref = lutFilterRef(look);
       if (ref) { const l = getLut(ref); if (l) list.push({ lut: l, K: k == null ? 1 : k }); }
-      else { const expr = filterExpr(look); if (expr) list.push({ expr: regionWrap(expr, e.region), T: t - e.start }); }
+      else { const expr = filterExpr(look); if (expr) list.push({ expr: regionWrap(expr, e.region), T }); }
     }
   }
   return list;
@@ -241,15 +242,21 @@ function drawStrength(ctx, k, draw) {
   try { draw(ctx); } finally { ctx.restore(); }
 }
 export function drawOverlayPasses(ctx, project, t, W, H) {
+  const drawClip = (clip, start) => {
+    const localTime = clipEffectTime(clip, t - start);
+    for (const id of clip.effects || []) if (OVERLAY[id]) {
+      drawStrength(ctx, clip.fxStrength?.[id], (c1) => drawRegioned(c1, W, H, clip.fxRegions?.[id], (c2) => OVERLAY[id](c2, W, H, localTime)));
+    }
+  };
   for (const l of videoLayout(project.videoClips)) {
     if (l.clip.gap || t < l.start || t >= l.end) continue;
-    for (const id of l.clip.effects || []) if (OVERLAY[id]) drawStrength(ctx, l.clip.fxStrength?.[id], (c1) => drawRegioned(c1, W, H, l.clip.fxRegions?.[id], (c2) => OVERLAY[id](c2, W, H, l.clip.frozenEffectTime ?? (t - l.start))));
+    drawClip(l.clip, l.start);
   }
   for (const c of project.overlayClips || []) {
     if (t < c.start || t >= c.start + freeLen('overlay', c)) continue;
-    for (const id of c.effects || []) if (OVERLAY[id]) drawStrength(ctx, c.fxStrength?.[id], (c1) => drawRegioned(c1, W, H, c.fxRegions?.[id], (c2) => OVERLAY[id](c2, W, H, c.frozenEffectTime ?? (t - c.start))));
+    drawClip(c, c.start);
   }
-  for (const e of freeOn(project, t)) if (OVERLAY[e.fx]) drawStrength(ctx, e.strength, (c1) => drawRegioned(c1, W, H, e.region, (c2) => OVERLAY[e.fx](c2, W, H, t - e.start)));
+  for (const e of freeOn(project, t)) if (OVERLAY[e.fx]) drawStrength(ctx, e.strength, (c1) => drawRegioned(c1, W, H, e.region, (c2) => OVERLAY[e.fx](c2, W, H, clipEffectTime(e, t - e.start))));
 }
 
 // Time ranges with a particle / light layer, so the export knows which frames to draw.

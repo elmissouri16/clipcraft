@@ -28,6 +28,7 @@ export function SaveTemplateDialog({ project, candidates, onClose, onSave }) {
     index,
   })));
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(null);
   const [error, setError] = useState('');
   const [photoPlaceholders, setPhotoPlaceholders] = useState(false);
   const hasPhotos = candidates.some(entry => entry.kind !== 'text' && !entry.locked && !entry.background && !entry.flattened);
@@ -55,9 +56,10 @@ export function SaveTemplateDialog({ project, candidates, onClose, onSave }) {
     if (!valid || busy) return;
     setBusy(true);
     setError('');
+    setProgress(null);
     try {
       const fields = selected.map(({ track, clipId, kind, label, inputPath }) => ({ track, clipId, kind, label: label.trim(), ...(inputPath ? { inputPath } : {}) }));
-      const substitutions = await onSave({ version: 1, title: title.trim(), fields }, { photoPlaceholders });
+      const substitutions = await onSave({ version: 1, title: title.trim(), fields }, { photoPlaceholders, onProgress: setProgress });
       onClose();
       if (substitutions?.length) {
         const more = substitutions.length > 5 ? '\n…' : '';
@@ -102,6 +104,10 @@ export function SaveTemplateDialog({ project, candidates, onClose, onSave }) {
           })}
         </fieldset>
         {error && <p role="alert">{error}</p>}
+        {busy && <p className="muted template-save-progress" role="status">
+          {progress?.total ? t('templates.preparing_graphics_progress', progress) :
+            t(progress?.writing ? 'templates.writing_template' : 'templates.preparing_template')}
+        </p>}
         <div className="modal-actions template-save-actions">
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>{t('app.cancel')}</button>
           <button type="submit" className="btn btn-primary" disabled={busy || !valid}>{t(busy ? 'topbar.saving' : 'templates.save')}</button>

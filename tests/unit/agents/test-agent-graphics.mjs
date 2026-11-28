@@ -11,7 +11,7 @@ import { TOOL_GROUPS } from '../../../src/features/agent/toolCatalog.js';
 import { graphicsGuide, GRAPHICS_EXAMPLES } from '../../../src/features/agent/graphicsGuide.js';
 import { resolveGraphicFonts, bundledGraphicFamilies } from '../../../src/features/graphics/graphicFonts.js';
 import { designWarnings } from '../../../src/features/agent/graphicsTools.js';
-import { swapGraphicActions, redrawGraphicAction, graphicOutdated } from '../../../src/features/graphics/graphicMedia.js';
+import { activeGraphicMedia, swapGraphicActions, restoredGraphicAction, graphicOutdated } from '../../../src/features/graphics/graphicMedia.js';
 import { mediaTreeCounts, mediaTreeFilter } from '../../../src/features/library/assetsLib.js';
 import { graphicInputDefaults, graphicInputField, graphicInputError } from '../../../src/features/graphics/graphicInputs.js';
 import { graphicDataError, graphicDataType } from '../../../src/features/graphics/graphicData.js';
@@ -172,6 +172,8 @@ await check('in the editor a graphic is a graphic: own library group, always a f
   assert.deepEqual(mediaTreeFilter([g, v], 'graphic').map((m) => m.id), ['g']);
   let st = { past: [], future: [], present: { ...emptyProject(), width: 1080, height: 1920, fps: 30, media: [g, v], videoClips: [{ id: 'm', mediaId: 'v', in: 0, out: 10, speed: 1 }] } };
   const go = (a) => { st = historyReducer(st, a); };
+  assert.deepEqual(activeGraphicMedia(st.present), [], 'library-only graphics do not need a render');
+  assert.deepEqual(activeGraphicMedia(st.present, 'g'), [g], 'previewing a graphic needs its render');
   go({ type: 'addToTimeline', mediaId: 'g', clipId: 'c', at: 2 });
   assert.equal(st.present.videoClips.length, 1, 'never onto the main track');
   const c = st.present.overlayClips.find((x) => x.id === 'c');
@@ -183,8 +185,12 @@ await check('in the editor a graphic is a graphic: own library group, always a f
   assert.deepEqual([st.present.overlayClips[0].mediaId, st.present.overlayClips[0].out, st.present.media.some((m) => m.id === 'g')], ['g2', 6, false]);
   go({ type: 'undo' }); assert.equal(st.present.overlayClips[0].mediaId, 'g', 'Undo brings the previous render back');
   assert.ok(graphicOutdated(g, { width: 720, height: 1280, fps: 30 }) && !graphicOutdated(g, { width: 1080, height: 1920, fps: 30 }));
-  go({ ...redrawGraphicAction(st.present, g, { ...g, id: 'g3', width: 720, height: 1280 }), transient: true });
-  assert.equal(st.present.overlayClips[0].mediaId, 'g3'); assert.equal(st.past.length, past, 'a re-draw is not its own Undo step');
+  assert.deepEqual(activeGraphicMedia(st.present), [g], 'a placed graphic needs its render');
+  const clip = st.present.overlayClips[0];
+  go(restoredGraphicAction(st.present, g, { ...g, path: '/rendered/g.mov' }));
+  assert.equal(st.present.media.find(item => item.id === 'g').path, '/rendered/g.mov');
+  assert.equal(st.present.overlayClips[0], clip, 'a re-draw preserves the clip and its timing');
+  assert.equal(st.past.length, past, 'a re-draw is not its own Undo step');
 });
 
 console.log(`${checks.length} graphics tool checks passed`);

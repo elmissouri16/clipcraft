@@ -35,7 +35,7 @@ Availability depends on the encoders available to the app. Use **Custom** to cho
 
 ## What sets the end of the video?
 
-Main picture clips and custom visual or audio clips determine the renderable extent. An ordinary audio or title clip past the last picture can extend the editable document without extending the delivered video. To hold the last image under a closing line, extend the picture intentionally and check the export duration again.
+Main picture clips and custom visual or audio clips determine the default renderable extent. If clips or visible particle and light effects extend past it, the timeline marks the export end. Select **Include clips past the end of Main** in Export to include them over the project background. To hold the last image under a closing line, extend that picture on the timeline.
 
 Entries on metadata-only custom tracks do not add pixels, sound or video duration. Extensions can render a section within the supported extent and inspect the actual output metadata. [Range export API](../design/plugin-extension-exports.md)
 

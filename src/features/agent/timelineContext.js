@@ -17,6 +17,31 @@ function entries(project) {
   }
   return out.filter(e=>finite(e.start)&&finite(e.end)&&e.end>e.start);
 }
+
+// This snapshot describes the composition when the annotation was captured.
+// Its clip IDs must never be silently refreshed to a different edit.
+export function captureAnnotationContext(project, picture, at) {
+  const fps = project.fps || 30;
+  const media = new Map((picture.media || []).map(item => [item.id, item]));
+  const rows = entries(picture).filter(row =>
+    ['video', 'overlay', 'text'].includes(row.track) && !row.clip.gap && row.start <= at && at < row.end);
+  return {
+    time_sec: at, frame_index: Math.round(at * fps), fps,
+    width: project.width, height: project.height, revision: projectRevision(project),
+    layers: rows.slice(0, 12).map(({ track, clip, start, end }) => {
+      const item = media.get(clip.mediaId);
+      const layer = clipLayer(track, clip);
+      return {
+        track, layer, layer_name: layerName(project, track, layer), clip_id: clip.id,
+        start_sec: time(start), end_sec: time(end),
+        ...(item ? { media_id: item.id, name: item.name, media_type: item.type,
+          ...(item.type === 'video' ? { source_time_sec: time((clip.in || 0) + (at - start) * (clip.speed || 1)) } : {}) } : {}),
+        ...(track === 'text' ? { text: clip.text, caption: !!clip.caption } : {}),
+      };
+    }),
+    omitted_layers: Math.max(0, rows.length - 12),
+  };
+}
 export function createTimelineAttachment(project, input) {
   const list=entries(project),extent=Math.max(0,...list.map(e=>e.end));
   let start=input.start_sec,end=input.end_sec,refs=[];

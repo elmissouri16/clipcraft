@@ -1,18 +1,20 @@
-import {validateCustomTimeline,customTimelineEdit,customTimelineDuration,customTypesRevision} from '../../shared/customTimeline.mjs';
+import {validateCustomTimeline,customTimelineEdit,customTypesRevision} from '../../shared/customTimeline.mjs';
 import {AUTOMATION_OPERATIONS} from '../../shared/pluginAutomation.mjs';
 import {effectParameters} from '../../shared/pluginEffects.mjs';
 import {PROPERTY_OPERATIONS} from '../../shared/pluginProperties.mjs';
 import {resolveStyle} from '../features/text/style.js';
 import {LIFECYCLE_OPERATIONS} from '../../shared/pluginLifecycle.mjs';
 import {
-  newGap, clipLen, layerOf, LAYER_STATE_DEFAULTS, layerKey, layerStateOf,
+  newGap, clipLen, authoredClipTime, clipEffectTime, layerOf, LAYER_STATE_DEFAULTS, layerKey, layerStateOf,
   isLayerLocked, AUDIO_LANES, anySolo, layerSounds, transitionDur, videoLayout,
-  exportDuration, renderable,
+  exportDuration, projectDuration, renderable, legacyVideoLayout, projectTransitionHandles,
+  OVERLAY_EFFECT_IDS, isOverlayEffect,
 } from '../../shared/projectRender.mjs';
 export {
-  newGap, clipLen, layerOf, LAYER_STATE_DEFAULTS, layerKey, layerStateOf,
+  newGap, clipLen, authoredClipTime, clipEffectTime, layerOf, LAYER_STATE_DEFAULTS, layerKey, layerStateOf,
   isLayerLocked, AUDIO_LANES, anySolo, layerSounds, transitionDur, videoLayout,
-  exportDuration, renderable,
+  exportDuration, projectDuration, renderable, legacyVideoLayout, projectTransitionHandles,
+  OVERLAY_EFFECT_IDS, isOverlayEffect,
 };
 import {clipTransaction,EDITABLE_LANES} from '../../shared/pluginEdits.mjs';
 import {TEXT_TEMPLATES} from '../features/text/catalog.js';
@@ -27,7 +29,8 @@ import {isPluginEffect,pluginEffectInstance,pluginEffectDefinition,pluginEffects
 // Overlay clips (picture-in-picture) are videos / photos with a free `start` drawn above the main track.
 
 import { RATIOS, sizeFor, EFFECTS, FILTERS } from "../features/effects/effects.js";
-import { cleanPins } from "../features/timeline/track.js";
+import { cleanPins, followSplitPins, pinStageSampler, pinTargets, withPinTargets } from "../features/timeline/track.js";
+import { sliceAnim } from "../features/timeline/anim.js";
 import { normalizeChatSessions } from "../features/agent/chatSessions.js";
 import { editWordTiming, cropWordTiming, captionWordTiming } from "../features/text/timing.js";
 import { clipAudioMix, sliceFades } from "../features/audio/fades.js";
@@ -75,7 +78,7 @@ const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const numbersIn = (o, fields) => fields.every((f) => o[f] == null || isNum(o[f]));
 function validateRenderFields(item, key, invalid) {
   const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-  for (const field of ['volume', 'opacity', 'frozenEffectTime', 'fadeIn', 'fadeOut', 'fadeInOffset', 'fadeOutOffset']) if (!numbersIn(item, [field])) invalid(`${key}.${field}`);
+  for (const field of ['volume', 'opacity', 'frozenEffectTime', 'effectTimeOffset', 'fadeIn', 'fadeOut', 'fadeInOffset', 'fadeOutOffset']) if (!numbersIn(item, [field])) invalid(`${key}.${field}`);
   const tr = item.transition;
   if (tr != null && (!record(tr) || (tr.type != null && !(typeof tr.type === 'string' && TRANSITION_TYPE.test(tr.type))) || !numbersIn(tr, ['duration', 'timelineOverlap']))) invalid(`${key}.transition`);
   if (item.blend != null && !(typeof item.blend === 'string' && /^[a-z-]{1,32}$/.test(item.blend))) invalid(`${key}.blend`);
@@ -140,7 +143,7 @@ export function normalizeProject(p) {
     delete copy[field];
     return copy;
   };
-  return {
+  const normalized = {
     ...base, ...p,
     // R1 (2026-11-01): the Stickers feature was removed. Projects saved before the removal
     // may still carry stickerClips — they are DROPPED here, so an old file loads cleanly
@@ -156,15 +159,42 @@ export function normalizeProject(p) {
     snapping: p.snapping ?? true,
     craftAI: normalizeChatSessions(p.craftAI),
   };
+  return restoreLegacyLinkedAudio(normalized);
+}
+
+function restoreLegacyLinkedAudio(project) {
+  if (project.videoClips.length < 3 || !project.audioClips.some(c => c.linkId)) return project;
+  const previous = legacyVideoLayout(project.videoClips);
+  const changed = new Map();
+  for (const { clip, index, start } of videoLayout(project.videoClips)) {
+    if (clip.linkId && Math.abs(start - previous[index].start) > 1e-6) {
+      changed.set(clip.linkId, { clip, start, previousStart: previous[index].start });
+    }
+  }
+  if (!changed.size) return project;
+  const pairs = linkPairs(project);
+  let shifted = false;
+  const audioClips = project.audioClips.map(sound => {
+    const timing = changed.get(sound.linkId);
+    const pair = pairs.get(sound.linkId);
+    if (!timing || pair?.pic?.clip !== timing.clip || pair?.aud?.clip !== sound) return sound;
+    const offset = sound.linkOff || 0;
+    // Only move sound that still follows the old picture clock. A project
+    // already opened and saved on the new clock needs no further adjustment.
+    if (!(Math.abs(sound.start - (timing.previousStart + offset)) <= 1e-6)) return sound;
+    shifted = true;
+    return { ...sound, start: timing.start + offset };
+  });
+  return shifted ? placeLayers({ ...project, audioClips }, project) : project;
 }
 
 // Merges neighbouring gaps, drops empty ones and removes a trailing gap (nothing plays after it).
-function normalizeGaps(list, { keepTrailing = false } = {}) {
+function normalizeGaps(list, { keepTrailing = false, minimum = 0.02 } = {}) {
   const out = [];
   for (const c of list) {
     if (c.gap) {
       const len = c.out - c.in;
-      if (len < 0.02) continue;
+      if (len < minimum) continue;
       const last = out[out.length - 1];
       if (last && last.gap) {
         out[out.length - 1] = { ...last, out: last.out + len };
@@ -179,8 +209,12 @@ function normalizeGaps(list, { keepTrailing = false } = {}) {
 
 // An id for a new gap on the main track that no clip of p uses: a gap that took a clip's id
 // would answer every lookup of that clip (and a second gap with the same id would too).
-function freshGapId(p, base) {
-  const used = new Set([...Object.values(TRACKS).flatMap((key) => (p[key] || []).map((c) => c.id)),...(p.customClips??[]).map(c=>c.id),...(p.customTracks??[]).map(c=>c.id)]);
+function timelineIds(p) {
+  return new Set([...Object.values(TRACKS).flatMap(key => (p[key] || []).map(c => c.id)),
+    ...(p.customClips || []).map(c => c.id), ...(p.customTracks || []).map(c => c.id)]);
+}
+
+function freshGapId(p, base, used = timelineIds(p)) {
   let id = `${base}-gap`;
   for (let n = 2; used.has(id); n++) id = `${base}-gap${n}`;
   return id;
@@ -321,15 +355,6 @@ function placeLayers(p, previous) {
   return out;
 }
 
-export function projectDuration(p) {
-  const v = videoLayout(p.videoClips);
-  const ends = [v.length ? v[v.length - 1].end : 0,customTimelineDuration(p)];
-  p.textClips.forEach((c) => ends.push(c.start + c.duration));
-  p.audioClips.forEach((c) => ends.push(c.start + freeLen('audio', c)));
-  (p.overlayClips || []).forEach((c) => ends.push(c.start + freeLen('overlay', c)));
-  return Math.max(0, ...ends);
-}
-
 export function videoClipAt(p, t) {
   const hits = videoLayout(p.videoClips).filter((l) => !l.clip.gap && t >= l.start && t < l.end);
   return hits[hits.length - 1] || null;
@@ -401,16 +426,18 @@ function reduceProjectInner(p, a) {
       });
       return changed ? { ...p, media } : p;
     }
-    case 'removeMedia':
+    case 'removeMedia': {
       if (reverseSourceUsed(p, a.id)) return p;
+      const mainIds = new Set(p.videoClips.filter(c => c.mediaId === a.id).map(c => c.id));
       return {
         ...p,
         media: p.media.filter((m) => m.id !== a.id),
-        videoClips: p.videoClips.filter((c) => c.mediaId !== a.id),
+        videoClips: removeMainClips(p, mainIds),
         audioClips: p.audioClips.filter((c) => c.mediaId !== a.id),
         overlayClips: p.overlayClips.filter((c) => c.mediaId !== a.id),
         ...(p.customClips?{customClips:p.customClips.filter(c=>c.mediaId!==a.id)}:{}),
       };
+    }
     case 'addToTimeline': {
       const m = p.media.find((x) => x.id === a.mediaId);
       if (!m) return p;
@@ -466,6 +493,14 @@ function reduceProjectInner(p, a) {
       const key = TRACKS[a.track], clip = p[key]?.find(c => c.id === a.id);
       if (!clip || Object.entries(a.patch || {}).every(([field,value]) => JSON.stringify(clip[field]) === JSON.stringify(value))) return p;
       const patch = a.track === 'text' ? editWordTiming(clip, a.patch) : { ...a.patch };
+      if (a.track === 'video' && a.preferTransitionHandles && patch.transition && clip.transition?.placement === 'cut') {
+        patch.transition = { ...patch.transition, placement: 'cut' };
+      } else if (a.track === 'video' && a.preferTransitionHandles && patch.transition && !clip.transition) {
+        const transition = { ...patch.transition, placement: 'cut' };
+        const candidate = mapClip(p, 'video', clip.id, c => ({ ...c, transition }));
+        const projected = projectTransitionHandles(candidate);
+        if (projected.videoClips.find(c => c.id === clip.id)?.transition?.timelineOverlap > 1e-6) patch.transition = transition;
+      }
       if(patch.transition&&isPluginTransition(patch.transition.type)&&!patch.transition.pluginTransition){
         const instance=pluginTransitionInstance(patch.transition.type);
         if(instance)patch.transition={...patch.transition,pluginTransition:instance};
@@ -633,12 +668,7 @@ function reduceProjectInner(p, a) {
       const c = p[key].find((x) => x.id === a.id);
       if (!c) return p;
       if (a.track === 'video') {
-        // Deleting a gap, or deleting with the magnet on, closes the space; otherwise leave a gap behind.
-        if (c.gap || p.magnet.video) return { ...p, videoClips: p.videoClips.filter((x) => x.id !== a.id) };
-        // The gap covers the clip's visible span: its length less the overlap of the transition
-        // into it, so every later clip keeps its position.
-        const list = p.videoClips.map((x, i) => (x.id === a.id ? newGap(freshGapId(p, x.id), clipLen(x) - transitionDur(p.videoClips, i)) : x));
-        return { ...p, videoClips: keepOverlaps(p.videoClips, normalizeGaps(list)) };
+        return { ...p, videoClips: removeMainClips(p, new Set([a.id]), a.keepExactGap) };
       }
       const rest = p[key].filter((x) => x.id !== a.id);
       if (!p.magnet[a.track]) return { ...p, [key]: rest };
@@ -756,6 +786,8 @@ function reduceProjectInner(p, a) {
     }
     case 'split':
       return splitLinked(p, a.track, a.id, a.t, a.newId);
+    case 'trimAtPlayhead':
+      return trimAtPlayhead(p, a);
     case 'moveToOverlay': {
       // Main clip -> overlay track at time `at` (the main track closes up or keeps a gap, per its magnet).
       const c = p.videoClips.find((x) => x.id === a.id);
@@ -835,14 +867,19 @@ function pasteClips(p, items, at) {
       if (!original) return p;
       copy.reversed = { ...clip.reversed, mediaId: original };
     }
-    if (copy.pin && ids.has(copy.pin.to)) copy.pin = { ...copy.pin, to: ids.get(copy.pin.to) };
-    else if (copy.pin && item.projectId && item.projectId !== p.id) delete copy.pin;
+    if (copy.pin) {
+      const external = item.projectId && item.projectId !== p.id;
+      const targets = pinTargets(copy.pin).map(id => ids.get(id) ?? (external ? null : id)).filter(Boolean);
+      const pin = withPinTargets(copy.pin, targets);
+      if (pin) copy.pin = pin;
+      else delete copy.pin;
+    }
     if (linkId) {
       const pair = links.get(linkId) || {};
       pair[track === 'audio' ? 'sound' : 'picture'] = { track, copy, linkOff, linkInOff };
       links.set(linkId, pair);
     }
-    copies.push({ track, copy, start: item.start });
+    copies.push({ track, copy, start: item.start, originalId: clip.id, previousMainId: item.previousMainId });
   }
 
   const main = copies.filter(item => item.track === 'video').sort((a, b) => a.start - b.start);
@@ -854,10 +891,13 @@ function pasteClips(p, items, at) {
     next.videoClips = [...p.videoClips];
     const sequence = [];
     let end = main[0].start;
-    for (const { start, copy } of main) {
+    for (const [i, { start, copy, previousMainId }] of main.entries()) {
       const gap = start - end;
       if (gap > 1e-7) sequence.push(newGap(freshGapId(p, copy.id), gap));
-      copy.transition = gap < -1e-7 && copy.transition ? { ...copy.transition, timelineOverlap: -gap } : null;
+      const transition = copy.transition;
+      const sameCut = i > 0 && previousMainId === main[i - 1].originalId && Math.abs(gap) <= 1e-7;
+      if (transition?.placement === 'cut') copy.transition = sameCut ? transition : null;
+      else copy.transition = gap < -1e-7 && transition ? { ...transition, timelineOverlap: -gap } : null;
       sequence.push(copy);
       end = start + clipLen(copy);
     }
@@ -887,7 +927,7 @@ function reduceProject(p, a) {
   const next = reduceProjectInner(p, a);
   if (next === p) return next;
   if (a.type === 'delete') return cleanPins(next, new Set([a.id]));
-  if (a.type === 'deleteLayer' || a.type === 'load') return cleanPins(next);
+  if (a.type === 'deleteLayer' || a.type === 'removeMedia' || a.type === 'load') return cleanPins(next);
   if (a.type === 'update' && 'track' in (a.patch || {}) && !a.patch.track) return cleanPins(next);
   if (a.type === 'updateMany') return cleanPins(next);
   return next;
@@ -899,16 +939,36 @@ function reduceProject(p, a) {
 // and overlays stay. Each surviving transition is pinned to its previous overlap, or to the one
 // in `kept` (by clip id) when the edit shortens that transition on purpose.
 function keepOverlaps(before, list, kept = new Map()) {
-  const old = new Map(before.map((c, i) => [c.id, transitionDur(before, i)]));
+  const old = new Map(videoLayout(before).map(({ clip, trans }) => [clip.id, trans]));
   let changed = false;
-  const out = list.map((c, i) => {
+  const out = videoLayout(list).map(({ clip: c, trans }) => {
     if (!c.transition || c.gap || !(kept.has(c.id) || old.has(c.id))) return c;
     const keep = kept.has(c.id) ? kept.get(c.id) : old.get(c.id);
-    if (Math.abs(transitionDur(list, i) - keep) < 1e-9) return c;
+    if (Math.abs(trans - keep) < 1e-9) return c;
     changed = true;
     return { ...c, transition: { ...c.transition, timelineOverlap: keep } };
   });
   return changed ? out : list;
+}
+
+function removeMainClips(p, ids, keepExactGap = false) {
+  const clips = p.videoClips;
+  if (!ids.size) return clips;
+  // Deleting a gap or a shot with Magnet on closes the space.
+  if (p.magnet.video || clips.every(c => !ids.has(c.id) || c.gap)) {
+    return clips.filter(c => !ids.has(c.id));
+  }
+  const used = timelineIds(p);
+  // Measure each affected shot on the original clock, before replacing any.
+  const list = videoLayout(clips).flatMap(({ clip, trans }) => {
+    if (!ids.has(clip.id)) return [clip];
+    if (clip.gap) return [];
+    const id = freshGapId(p, clip.id, used);
+    used.add(id);
+    return [newGap(id, clipLen(clip) - trans)];
+  });
+  const gaps = normalizeGaps(list, keepExactGap ? { minimum: 1e-9 } : undefined);
+  return keepOverlaps(clips, gaps);
 }
 
 // On the audio track, the sound of a Detach-audio pair is placed by its picture (link sync), not
@@ -919,11 +979,82 @@ function pictureLinked(p, track) {
   return (x) => !!x.linkId && pictures.has(x.linkId);
 }
 
-// Trims one edge of a clip. `delta` is how much that edge moves INTO the clip, in timeline seconds
-// (positive shortens, negative extends). Always computed from the project at gesture start, so repeated
-// pointer moves never accumulate. Main track (magnet off): the removed time becomes a gap, and extending
-// uses up the neighbouring gap. Free tracks (magnet on): the trimmed clip keeps its start and later clips
-// shift by the length change (ripple).
+function ripplesMain(action) {
+  if (action.type === 'batch') return action.actions?.some(ripplesMain);
+  if (action.type === 'update' && action.track === 'video') {
+    return ['in', 'out', 'speed', 'transition'].some(key => Object.hasOwn(action.patch || {}, key));
+  }
+  if (['delete', 'trimClip', 'trimAtPlayhead', 'setMagnet', 'paste'].includes(action.type)) {
+    return action.track === 'video' || action.type === 'trimAtPlayhead' && action.track === 'audio';
+  }
+  return ['addToTimeline', 'pasteSelection', 'duplicate', 'moveToMain', 'moveToOverlay', 'removeMedia'].includes(action.type);
+}
+
+function rippleWithMain(before, after, action) {
+  if (before.videoClips === after.videoClips || !Object.values(before.layerState || {}).some(state => state?.ripple)) return null;
+  const previous = videoLayout(before.videoClips);
+  if (!previous.length) return null;
+  const layout = videoLayout(after.videoClips);
+  const current = new Map(layout.map(row => [row.clip.id, row]));
+  if (action.type === 'trimAtPlayhead' && action.side === 'left') {
+    if (action.track === 'video') {
+      current.set(action.id, current.get(action.newId));
+    } else if (action.track === 'audio') {
+      const picture = findLinkPartner(before, findClipIn(before, 'audio', action.id));
+      if (picture?.track === 'video') current.set(picture.clip.id, current.get(`${action.newId}~l`));
+    }
+  }
+  const oldEnd = previous.at(-1).end;
+  const endShift = (layout.at(-1)?.end ?? 0) - oldEnd;
+  const shiftAt = time => {
+    if (time >= oldEnd - 1e-7) return endShift;
+    let low = 0, high = previous.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (previous[mid].start <= time + 1e-7) low = mid + 1;
+      else high = mid;
+    }
+    const row = previous[low - 1];
+    const retained = row && current.get(row.clip.id);
+    if (!retained) return 0;
+    if (row.clip.gap || retained.clip.gap || row.clip.mediaId !== retained.clip.mediaId) return retained.start - row.start;
+    // Keep the same source moment if a left trim or speed change changes
+    // its position inside the surviving shot.
+    const sourceTime = row.clip.in + (time - row.start) * (row.clip.speed || 1);
+    if (sourceTime < retained.clip.in - 1e-7 || sourceTime >= retained.clip.out) return 0;
+    return retained.start + (sourceTime - retained.clip.in) / (retained.clip.speed || 1) - time;
+  };
+  let next = after;
+  const moved = [];
+  for (const track of ['overlay', 'audio', 'text', 'effect']) {
+    const key = TRACKS[track], old = new Map((before[key] || []).map(c => [c.id, c]));
+    const linked = pictureLinked(after, track);
+    const count = moved.length;
+    const clips = (after[key] || []).map(clip => {
+      const state = layerStateOf(after, track, clipLayer(track, clip));
+      if (!state.ripple || state.locked || linked(clip) || old.get(clip.id)?.start !== clip.start) return clip;
+      const delta = shiftAt(clip.start);
+      if (Math.abs(delta) < 1e-7) return clip;
+      const shifted = { ...clip, start: clip.start + delta };
+      moved.push({ track, clip: shifted });
+      return shifted;
+    });
+    if (moved.length > count) next = { ...next, [key]: clips };
+  }
+  return moved.length ? { project: next, moved } : null;
+}
+
+function trimFades(clip, next) {
+  const speed = clip.speed || 1;
+  const from = (next.in - clip.in) / speed, to = (next.out - clip.in) / speed;
+  const length = clipLen(clip);
+  return from > 1e-9 || to < length - 1e-9 ? sliceFades(clip, from, to, length) : {};
+}
+
+// Trims one edge of a clip. `delta` moves the edge into the clip, in timeline seconds.
+// Pointer moves are measured from gesture start. With Magnet off, a Main trim leaves
+// or consumes a gap, and a free-track trim leaves the opposite edge in place.
+// With Magnet on, the clip keeps its start and later clips ripple.
 export function trimClip(p, { track, id, edge, delta }) {
   const key = TRACKS[track];
   const idx = p[key].findIndex((c) => c.id === id);
@@ -938,7 +1069,17 @@ export function trimClip(p, { track, id, edge, delta }) {
     }
     const m = p.media.find((x) => x.id === c.mediaId);
     const sp = c.speed || 1;
-    const maxOut = !m || m.type === 'image' ? Infinity : m.duration;
+    const maxOut = m?.type === 'image' ? (p.magnet.video ? Math.max(c.out, 3600) : Infinity) : m?.duration ?? c.out;
+    if (p.magnet.video) {
+      // Ripple both edges. The retained source begins at the same edit point
+      // and the following cuts move by the change in duration.
+      const next = edge === 'left'
+        ? { ...c, in: Math.max(0, Math.min(c.in + delta * sp, c.out - MIN_CLIP * sp)) }
+        : { ...c, out: Math.max(c.in + MIN_CLIP * sp, Math.min(c.out - delta * sp, maxOut)) };
+      if (next.in === c.in && next.out === c.out) return p;
+      list[idx] = { ...next, ...trimFades(c, next) };
+      return { ...p, videoClips: list };
+    }
     // A transition overlaps the two clips at the trimmed edge. The removed time comes out of
     // that overlap first (the transition shortens, nothing else moves) and only the rest becomes
     // a gap — so the far edge of the clip, and every later clip, stay where they were.
@@ -982,6 +1123,8 @@ export function trimClip(p, { track, id, edge, delta }) {
         }
       } else if (d < 0 && after && after.gap) list[idx + 1] = { ...after, out: after.out + d };
     }
+    const index = list.findIndex(clip => clip.id === id);
+    list[index] = { ...list[index], ...trimFades(c, list[index]) };
     return { ...p, videoClips: keepOverlaps(p.videoClips, normalizeGaps(list), kept) };
   }
 
@@ -990,33 +1133,29 @@ export function trimClip(p, { track, id, edge, delta }) {
   const m = c.mediaId && p.media.find((x) => x.id === c.mediaId);
   let d;
   let next;
-  if (track === 'overlay') {
-    // Same as audio, with speed (timeline seconds vs source seconds) and endless photos.
+  if (track === 'overlay' || track === 'audio') {
     const sp = c.speed || 1;
     if (edge === 'left') {
-      const newIn = Math.max(0, Math.min(c.in + delta * sp, c.out - MIN_CLIP * sp));
+      const shift = p.magnet[track] ? delta : Math.max(-c.start, delta);
+      const newIn = Math.max(0, Math.min(c.in + shift * sp, c.out - MIN_CLIP * sp));
       d = (newIn - c.in) / sp;
-      next = { ...c, in: newIn };
+      next = { ...c, in: newIn, start: p.magnet[track] ? c.start : c.start + d };
     } else {
-      const maxOut = m && m.type === 'video' ? m.duration : Infinity;
+      const maxOut = m?.type === 'image' ? Infinity : m?.duration ?? (p.magnet[track] ? Infinity : c.out);
       const newOut = Math.max(c.in + MIN_CLIP * sp, Math.min(c.out - delta * sp, maxOut));
       d = (c.out - newOut) / sp;
       next = { ...c, out: newOut };
     }
-  } else if (track === 'audio') {
-    // delta arrives in timeline seconds; the source window moves by delta * speed, and the
-    // ripple shift of later clips is the timeline difference again.
-    const sp = c.speed || 1;
-    if (edge === 'left') {
-      const newIn = Math.max(0, Math.min(c.in + delta * sp, c.out - MIN_CLIP * sp));
-      d = (newIn - c.in) / sp;
-      next = { ...c, in: newIn };
-    } else {
-      const maxOut = m ? m.duration : Infinity;
-      const newOut = Math.max(c.in + MIN_CLIP * sp, Math.min(c.out - delta * sp, maxOut));
-      d = (c.out - newOut) / sp;
-      next = { ...c, out: newOut };
-    }
+    if (!d) return p;
+    Object.assign(next, trimFades(c, next));
+  } else if (track === 'text' && c.words?.length) {
+    const fromLeft = edge === 'left', ripple = p.magnet.text;
+    d = Math.min(delta, len - MIN_CLIP);
+    if (fromLeft && !ripple) d = Math.max(-c.start, d);
+    const crop = cropWordTiming(c, fromLeft ? d : 0, fromLeft ? len : len - d);
+    if (!crop.words.length) return p;
+    next = { ...c, start: fromLeft && !ripple ? c.start + d : c.start, duration: len - d,
+      words: crop.words, text: crop.words.length === c.words.length ? c.text : crop.text };
   } else {
     d = Math.min(delta, len - MIN_CLIP);
     next = { ...c, duration: len - d };
@@ -1056,23 +1195,15 @@ export function trimActions(p, { track, id, t, side, newId }) {
     end = c.start + freeLen(track, c);
   }
   if (t - start < MIN_CLIP || end - t < MIN_CLIP) return [];
-  // A split the reducer refuses (inside a transition, for one) must not leave the delete
-  // alone in the group: it would remove the whole clip. No split, no trim.
-  if (splitAt(p, track, id, t, newId) === p) return [];
-  const actions = [{ type: 'split', track, id, t, newId }];
-  // Delete-left on the main track: the split builds the surviving right half with
-  // transition: null (correct for a plain split, whose right half starts mid-clip),
-  // and the left half — the one carrying the incoming transition — is the one being
-  // deleted. But after the ripple the remainder starts the clip, adjacent to the same
-  // previous clip, so the transition belongs to it: hand it over, stored verbatim like
-  // everywhere else. Its effective length is clamped at use time by transitionDur
-  // (half of either neighbour), the same clamp the split/trim paths already rely on.
-  // Delete-right keeps the original clip as the remainder, transition already in place.
-  if (track === 'video' && side === 'left' && c.transition) {
-    actions.push({ type: 'update', track: 'video', id: newId, patch: { transition: c.transition } });
-  }
-  actions.push({ type: 'delete', track, id: side === 'left' ? id : newId });
-  return actions;
+  const action = { type: 'trimAtPlayhead', track, id, t, side, newId: newId ?? freshGapId(p, id) };
+  return historyReducer({ past: [], present: p, future: [] }, action, true).present === p ? [] : [action];
+}
+
+// An explicit selection owns the edit even if its clips cannot be trimmed.
+export function playheadTrimTarget(p, selection, t) {
+  if (selection) return selection;
+  const hit = videoClipAt(p, t);
+  return hit ? { track: 'video', id: hit.clip.id } : null;
 }
 
 // A cut project -> Map(piece id -> id of the clip it was cut from), for the pieces that got a new id
@@ -1115,14 +1246,16 @@ export function cutRanges(p, ranges, { ripple = false, reportInvalidCustom = fal
   };
   // Earlier cuts' entries stay, so a piece's ancestry can be followed back through successive cuts.
   const records = new Map(), origins = new Map(cutOrigins(p) || []);
+  const pinAnchors = new Map();
   const sliceClip = (track, clip, start, end, shouldRipple) => {
+    if (shouldRipple && clip.pin?.to) pinAnchors.set(clip.id, start + (Number.isFinite(clip.pin.anchorOffset) ? clip.pin.anchorOffset : 0));
     const spans = shouldRipple ? piecesOf(start, end) : [[start, end]];
     const parts = spans.map(([a, b], i) => {
       const at = shouldRipple ? mapped(a) : a;
       if (spans.length === 1 && a === start && b === end && at === start) return { clip, start, end, originalStart: a, originalEnd: b };
       const id = i ? fresh(`${clip.id}-c${i}`) : clip.id;
       if (i) origins.set(id, clip.id);
-      let next = { ...clip, id };
+      let next = { ...clip, id, ...sliceEffectTiming(clip, a - start) };
       if (track === 'video' || track === 'overlay' || track === 'audio') {
         const speed = clip.speed || 1;
         next.in = clip.gap ? 0 : clip.in + (a - start) * speed;
@@ -1138,10 +1271,7 @@ export function cutRanges(p, ranges, { ripple = false, reportInvalidCustom = fal
         }
       }
       if (track !== 'video') next.start = at;
-      if (next.anim) {
-        const { in: enter, out: leave, ...rest } = next.anim;
-        next.anim = { ...rest, ...(a === start && enter ? { in: enter } : {}), ...(b === end && leave ? { out: leave } : {}) };
-      }
+      if (next.anim) next.anim = sliceAnim(clip.anim, a - start, b - start, end - start);
       if (['video', 'overlay', 'audio'].includes(track)) Object.assign(next, sliceFades(clip, a - start, b - start, end - start));
       // Source-time keyframes are deliberately retained without retiming.
       return { clip: next, start: at, end: shouldRipple ? mapped(b) : b, originalStart: a, originalEnd: b };
@@ -1150,11 +1280,16 @@ export function cutRanges(p, ranges, { ripple = false, reportInvalidCustom = fal
     records.set(clip.id, kept);
     return kept;
   };
-  const main = videoLayout(p.videoClips).flatMap(l => sliceClip('video', l.clip, l.start, l.end, true));
+  const mainLayout = videoLayout(p.videoClips);
+  const cutStarts = new Map(mainLayout.filter(({ clip }) => clip.transition?.placement === 'cut')
+    .map(({ clip, start }) => [clip.id, start]));
+  const main = mainLayout.flatMap(l => sliceClip('video', l.clip, l.start, l.end, true));
   let previous;
   for (const item of main) {
     const overlap = previous ? Math.max(0, previous.end - item.start) : 0;
-    item.clip = { ...item.clip, transition: overlap > 1e-7 && item.clip.transition?.type && item.clip.transition.type !== 'none'
+    const keepsCut = previous && Math.abs(previous.originalEnd - item.originalStart) < 1e-7
+      && cutStarts.get(item.clip.id) === item.originalStart;
+    if (!keepsCut) item.clip = { ...item.clip, transition: overlap > 1e-7 && item.clip.transition?.type && item.clip.transition.type !== 'none'
       ? { ...item.clip.transition, duration: overlap, timelineOverlap: overlap } : null };
     previous = item;
   }
@@ -1170,7 +1305,7 @@ export function cutRanges(p, ranges, { ripple = false, reportInvalidCustom = fal
   }
   // A detached pair is sliced from the picture's retained source intervals. Each
   // resulting pair receives its own link, never several pictures to one sound.
-  const mainSpan = new Map(videoLayout(p.videoClips).map(l => [l.clip.id, [l.start, l.end]]));
+  const mainSpan = new Map(mainLayout.map(l => [l.clip.id, [l.start, l.end]]));
   for (const [linkId, pair] of linkPairs(p)) {
     if (!pair.pic || !pair.aud) continue;
     const pictures = records.get(pair.pic.clip.id) || [];
@@ -1204,15 +1339,42 @@ export function cutRanges(p, ranges, { ripple = false, reportInvalidCustom = fal
   }
   const result = { ...p };
   for (const [track, key] of Object.entries(CLIP_LISTS)) {
-    const next = (lists[track] || []).map(item => item.clip);
+    const next = lists[track].map(item => item.clip);
+    result[key] = track === 'video' ? normalizeGaps(next, { keepTrailing: ripple }) : next;
+  }
+  for (const [track, key] of Object.entries(CLIP_LISTS)) {
+    if (lists[track].some(({ clip }) => clip.pin?.to)) {
+      const itemsById = new Map(lists[track].map(item => [item.clip.id, item]));
+      result[key] = result[key].map(clip => {
+        const { pin, ...rest } = clip;
+        if (!pin?.to) return clip;
+        const targets = pinTargets(pin);
+        const retained = targets.flatMap(id => (records.get(id) || []).filter(row => row.clip.track?.points?.length).map(row => row.clip.id));
+        let next = targets.length === retained.length && targets.every((id, i) => id === retained[i])
+          ? pin : withPinTargets(pin, retained);
+        if (!next) return rest;
+        const originalTime = pinAnchors.get(clip.id) ?? pinAnchors.get(origins.get(clip.id));
+        if (originalTime !== undefined && !pin.anchorPosition) {
+          const at = mapped(originalTime);
+          const offset = at - itemsById.get(clip.id).start;
+          if (Math.abs(offset - (pin.anchorOffset || 0)) > 1e-9) next = { ...next, anchorOffset: offset };
+          // If the cut removed the anchor frame, keep its sampled stage position.
+          const before = pinStageSampler(p, pin)?.(originalTime);
+          const after = pinStageSampler(result, next)?.(at);
+          if (before && after && (Math.abs(before.x - after.x) > 1e-9 || Math.abs(before.y - after.y) > 1e-9)) {
+            next = { ...next, anchorPosition: before };
+          }
+        }
+        return next === pin ? clip : { ...rest, pin: next };
+      });
+    }
     // Reject atomically if ripple, slicing or link maintenance would touch a
     // locked clip. Unaffected locked layers do not block an unrelated edit.
     for (const old of p[key] || []) {
       if (!clipLocked(p, track, old)) continue;
-      const now = next.find(c => c.id === old.id);
+      const now = result[key].find(c => c.id === old.id);
       if (!now || JSON.stringify(now) !== JSON.stringify(old)) return p;
     }
-    result[key] = track === 'video' ? normalizeGaps(next, { keepTrailing: ripple }) : next;
   }
   if (ripple) result.markers = (p.markers || []).filter(m => !cuts.some(r => m.time >= r.start && m.time < r.end))
     .map(m => ({ ...m, time: mapped(m.time) }));
@@ -1280,7 +1442,8 @@ function warpTimeline(p, { from, to, factor, clipId, speed, videoClips }) {
       if (Math.abs(nextStart - a) < epsilon && Math.abs(rate - 1) < epsilon && bounds.length === 2) {
         parts.push({ clip: c, start, end, originalStart: a, originalEnd: b }); continue;
       }
-      const next = { ...c, id: i ? fresh(`${c.id}-s${i}`) : c.id };
+      const next = { ...c, id: i ? fresh(`${c.id}-s${i}`) : c.id, ...sliceEffectTiming(c, a - start) };
+      if (track === 'video' && i && c.transition?.placement === 'cut') next.transition = null;
       if (media) {
         if (c.gap) Object.assign(next, { in: 0, out: nextEnd - nextStart, speed: 1 });
         else {
@@ -1334,7 +1497,9 @@ function warpTimeline(p, { from, to, factor, clipId, speed, videoClips }) {
     if (overlap > epsilon) {
       if (!item.clip.transition || item.clip.transition.type === 'none' || overlap > Math.min(item.end - item.start, previous.end - previous.start) + epsilon) return fail('The requested speed cannot preserve the adjacent transition overlap.');
       item.clip = { ...item.clip, transition: { ...item.clip.transition, duration: overlap, timelineOverlap: overlap } };
-    } else if (item.clip.transition) item.clip = { ...item.clip, transition: null };
+    } else if (item.clip.transition && (!previous || item.clip.transition.placement !== 'cut')) {
+      item.clip = { ...item.clip, transition: null };
+    }
   }
   for (const [linkId, pair] of linkPairs(p)) {
     if (!pair.pic || !pair.aud) continue;
@@ -1380,37 +1545,44 @@ export function retimeSourceData(clip, newIn, newSpeed = clip.speed || 1) {
   return patch;
 }
 
-// After a split the In animation stays on the left part and the Out animation on the right one.
-// Keyframes are in source time, so both parts keep them unchanged.
-function splitAnim(anim, side) {
-  if (!anim) return anim;
-  const { in: a, out: b, ...rest } = anim;
-  return side === 'left' ? { ...rest, ...(a ? { in: a } : {}) } : { ...rest, ...(b ? { out: b } : {}) };
+function slicePin(clip, from) {
+  if (!clip.pin?.to) return {};
+  const offset = Number.isFinite(clip.pin.anchorOffset) ? clip.pin.anchorOffset : 0;
+  return { pin: { ...clip.pin, anchorOffset: offset - from } };
+}
+
+function sliceEffectTiming(clip, from) {
+  if (!from || Number.isFinite(clip.frozenEffectTime) || !(clip.effects?.length || clip.fx || clip.effectTimeOffset)) return {};
+  return { effectTimeOffset: (clip.effectTimeOffset || 0) + from };
 }
 
 function splitAt(p, track, id, t, newId) {
+  const minLength = MIN_CLIP - 1e-9;
   if (track === 'video') {
     const l = videoLayout(p.videoClips).find((x) => x.clip.id === id);
-    if (!l || l.clip.gap || t - l.start < MIN_CLIP || l.end - t < MIN_CLIP) return p;
+    if (!l || l.clip.gap || t - l.start < minLength || l.end - t < minLength) return p;
     // A cut inside a transition would leave a half shorter than that transition's overlap:
     // the overlap could not be kept, and every later clip would move. Such a cut is refused.
     const next = p.videoClips[l.index + 1];
     if (t - l.start < l.trans - 1e-9 || (next && !next.gap && l.end - t < transitionDur(p.videoClips, l.index + 1) - 1e-9)) return p;
-    const cut = l.clip.in + (t - l.start) * (l.clip.speed || 1);
+    const from = t - l.start, length = l.end - l.start;
+    const cut = l.clip.in + from * (l.clip.speed || 1);
     const list = [];
     p.videoClips.forEach((c) => {
       if (c.id !== id) return list.push(c);
-      list.push({ ...c, out: cut, anim: splitAnim(c.anim, 'left'), ...sliceFades(c, 0, t - l.start, l.end - l.start) },
-        { ...c, id: newId, in: cut, transition: null, anim: splitAnim(c.anim, 'right'), ...sliceFades(c, t - l.start, l.end - l.start, l.end - l.start) });
+      list.push({ ...c, out: cut, anim: sliceAnim(c.anim, 0, from, length), ...sliceFades(c, 0, from, length) },
+        { ...c, id: newId, in: cut, transition: null, anim: sliceAnim(c.anim, from, length, length),
+          ...sliceFades(c, from, length, length), ...sliceEffectTiming(c, from), ...slicePin(c, from) });
     });
     // The transitions on both sides keep their overlap: the shorter halves must not re-clamp
     // them (which would move every later clip).
-    return { ...p, videoClips: keepOverlaps(p.videoClips, list) };
+    const nextProject = { ...p, videoClips: keepOverlaps(p.videoClips, list) };
+    return l.clip.track?.points?.length ? followSplitPins(nextProject, id, newId) : nextProject;
   }
   if (track === 'audio') {
     const c = p.audioClips.find((x) => x.id === id);
     const len = c ? freeLen('audio', c) : 0;
-    if (!c || t - c.start < MIN_CLIP || c.start + len - t < MIN_CLIP) return p;
+    if (!c || t - c.start < minLength || c.start + len - t < minLength) return p;
     const cut = c.in + (t - c.start) * (c.speed || 1);
     return {
       ...p,
@@ -1423,14 +1595,16 @@ function splitAt(p, track, id, t, newId) {
   if (track === 'overlay') {
     const c = p.overlayClips.find((x) => x.id === id);
     const len = c ? freeLen('overlay', c) : 0;
-    if (!c || t - c.start < MIN_CLIP || c.start + len - t < MIN_CLIP) return p;
-    const cut = c.in + (t - c.start) * (c.speed || 1);
-    return {
+    if (!c || t - c.start < minLength || c.start + len - t < minLength) return p;
+    const from = t - c.start, cut = c.in + from * (c.speed || 1);
+    const nextProject = {
       ...p,
       overlayClips: p.overlayClips.flatMap((x) => (x.id !== id ? [x]
-        : [{ ...x, out: cut, anim: splitAnim(x.anim, 'left'), ...sliceFades(x, 0, t - c.start, len) },
-          { ...x, id: newId, start: t, in: cut, anim: splitAnim(x.anim, 'right'), ...sliceFades(x, t - c.start, len, len) }])),
+        : [{ ...x, out: cut, anim: sliceAnim(x.anim, 0, from, len), ...sliceFades(x, 0, from, len) },
+          { ...x, id: newId, start: t, in: cut, anim: sliceAnim(x.anim, from, len, len),
+            ...sliceFades(x, from, len, len), ...sliceEffectTiming(x, from), ...slicePin(x, from) }])),
     };
+    return c.track?.points?.length ? followSplitPins(nextProject, id, newId) : nextProject;
   }
   if (track === 'text' || track === 'effect') {
     const key = TRACKS[track];
@@ -1438,6 +1612,8 @@ function splitAt(p, track, id, t, newId) {
     if (!c || t - c.start < MIN_CLIP || c.start + c.duration - t < MIN_CLIP) return p;
     const halves = splitTimed(c, t, newId);
     if (halves.length < 2) return p; // a caption whose words all fall on one side is not split
+    if (track === 'effect') Object.assign(halves[1], sliceEffectTiming(c, t - c.start));
+    if (track === 'text') Object.assign(halves[1], slicePin(c, t - c.start));
     return {
       ...p,
       [key]: p[key].flatMap((x) => (x.id !== id ? [x] : halves)),
@@ -1446,38 +1622,64 @@ function splitAt(p, track, id, t, newId) {
   return p;
 }
 
-// Splits a clip and, when it is linked (Detach audio) to a partner on the other kind of
-// track, splits the partner at the same timeline moment. The left halves keep the link;
-// the right halves form a new pair whose offsets are recomputed from the halves themselves,
-// so the sync invariants (see syncLinked) hold for both pairs from the start.
+// Split both sources at the same position within their linked windows. A mic
+// linked with a timeline offset reaches that position at a different time.
 function splitLinked(p, track, id, t, newId) {
   const out = splitAt(p, track, id, t, newId);
   if (out === p) return out;
-  const src = findClipIn(p, track, id);
-  if (!src || !src.linkId) return out;
-  const partner = findLinkPartner(p, src);
+  const source = findClipIn(p, track, id);
+  const partner = findLinkPartner(p, source);
   if (!partner) return out;
+  if ((track === 'audio') === (partner.track === 'audio')) return p;
+  const audio = track === 'audio' ? source : partner.clip;
+  const offset = audio.linkOff || 0;
+  const partnerTime = track === 'audio' ? t - offset : t + offset;
   const partnerNewId = `${newId}~l`;
-  const out2 = splitAt(out, partner.track, partner.clip.id, t, partnerNewId);
-  if (out2 === out) {
-    // The partner could not be split (its range differs): the right half of the first
-    // split must not stay linked to a whole partner — it becomes independent.
-    return mapClip(out, track, newId, (c) => ({ ...c, linkId: undefined, linkOff: undefined, linkInOff: undefined }));
+  if (Object.keys(CLIP_LISTS).some(lane => findClipIn(p, lane, partnerNewId))) return p;
+  const both = splitAt(out, partner.track, partner.clip.id, partnerTime, partnerNewId);
+  if (both === out) return p;
+  const linkId = `${source.linkId}~${newId}`;
+  const linked = mapClip(both, track, newId, (c) => ({ ...c, linkId }));
+  return mapClip(linked, partner.track, partnerNewId, (c) => ({ ...c, linkId }));
+}
+
+function trimAtPlayhead(p, { track, id, t, side, newId }) {
+  const source = findClipIn(p, track, id);
+  if (!source) return p;
+  const trimLeft = side === 'left';
+  if (track === 'text' && source.words?.length) {
+    const head = t - source.start, tail = source.duration - head;
+    if (!Number.isFinite(t) || head < MIN_CLIP - 1e-9 || tail < MIN_CLIP - 1e-9) return p;
+    // Trimming needs words in the retained range. The discarded range can
+    // be entirely silent, so it does not need to be a valid split piece.
+    const next = trimClip(p, { track, id, edge: side, delta: trimLeft ? head : tail });
+    return trimLeft && next !== p ? mapClip(next, track, id, c => ({ ...c, id: newId })) : next;
   }
-  const linkId = `${src.linkId}~${newId}`;
-  const picTrack = track === 'audio' ? partner.track : track;
-  const picRight = findClipIn(out2, picTrack, track === 'audio' ? partnerNewId : newId);
-  const audRight = findClipIn(out2, 'audio', track === 'audio' ? newId : partnerNewId);
-  if (!picRight || !audRight) return out2;
-  let res = mapClip(out2, picTrack, picRight.id, (c) => ({ ...c, linkId }));
-  res = mapClip(res, 'audio', audRight.id, (c) => ({
-    ...c, linkId,
-    linkOff: audRight.start - (picTrack === 'video'
-      ? (videoLayout(res.videoClips).find((l) => l.clip.id === picRight.id)?.start ?? audRight.start)
-      : picRight.start),
-    linkInOff: audRight.in - picRight.in,
-  }));
-  return res;
+  const partner = findLinkPartner(p, source);
+  let split = splitLinked(p, track, id, t, newId);
+  if (split === p) return p;
+  const fromSound = track === 'audio' && !!partner;
+  const target = fromSound ? partner : { track, clip: source };
+  const targetRightId = fromSound ? `${newId}~l` : newId;
+  // With Magnet off, the split already accounted for the removed overlap
+  // and the retained shot must leave a gap at the old cut.
+  if (trimLeft && target.track === 'video' && p.magnet.video && target.clip.transition) {
+    split = mapClip(split, 'video', targetRightId, c => ({ ...c, transition: target.clip.transition }));
+  }
+  const deletion = { type: 'delete', track: target.track, id: trimLeft ? target.clip.id : targetRightId,
+    keepExactGap: trimLeft && !p.magnet.video && target.track === 'video' };
+  if (!partner) return reduceProject(split, deletion);
+  const sound = fromSound ? source : partner.clip;
+  const soundRightId = fromSound ? newId : `${newId}~l`;
+  const removedSound = trimLeft ? sound.id : soundRightId;
+  // Only the picture's magnet controls the pair. Discarding its sound half
+  // must not ripple unrelated audio on that layer.
+  split = { ...split, audioClips: split.audioClips.filter(c => c.id !== removedSound) };
+  const result = reduceProject(split, deletion);
+  const keptPicture = findClipIn(result, target.track, trimLeft ? targetRightId : target.clip.id);
+  if (!keptPicture) return p;
+  const keptStart = picStart(result, target.track, keptPicture);
+  return mapClip(result, 'audio', trimLeft ? soundRightId : sound.id, c => ({ ...c, start: keptStart + (c.linkOff || 0) }));
 }
 
 const CLIP_LISTS = { custom:'customClips', video: 'videoClips', overlay: 'overlayClips', text: 'textClips', audio: 'audioClips', effect: 'effectClips' };
@@ -1563,7 +1765,8 @@ export function actionLocked(p, a) {
         || (a.patch?.layer !== undefined && LAYERED[a.track] && isLayerLocked(p, a.track, a.patch.layer));
     case 'updateMany': return a.updates.some((u) => clipLocked(p, u.track, clipOf(u.track, u.id)));
     case 'duplicate':
-    case 'split': {
+    case 'split':
+    case 'trimAtPlayhead': {
       // Both halves of a linked pair are cut, so a locked partner refuses the split too.
       const clip = clipOf(a.track, a.id), partner = findLinkPartner(p, clip);
       return clipLocked(p, a.track, clip) || !!(partner && clipLocked(p, partner.track, partner.clip));
@@ -1698,7 +1901,7 @@ function outOfBounds(before, next) {
   return false;
 }
 
-function syncLinked(prev, next, preservedLinks) {
+function syncLinked(prev, next, preservedLinks, preserveTrimFades) {
   const before = linkPairs(prev);
   const after = linkPairs(next);
   if (!before.size && !after.size) return next;
@@ -1738,7 +1941,10 @@ function syncLinked(prev, next, preservedLinks) {
       };
       const patch = {};
       for (const f of ['start', 'in', 'out', 'speed']) if (num(au, f) !== want[f]) patch[f] = want[f];
-      if (Object.keys(patch).length && !isLayerLocked(next, 'audio', layerOf(au))) put('audio', au.id, patch);
+      if (Object.keys(patch).length && !isLayerLocked(next, 'audio', layerOf(au))) {
+        if (preserveTrimFades) Object.assign(patch, trimFades(au, want));
+        put('audio', au.id, patch);
+      }
     } else if (aChanged) {
       const patch = {};
       const wantIn = au.in - (au.linkInOff || 0);
@@ -1752,7 +1958,10 @@ function syncLinked(prev, next, preservedLinks) {
         const wantStart = au.start - (au.linkOff || 0);
         if ((v.start || 0) !== wantStart) patch.start = wantStart;
       }
-      if (Object.keys(patch).length && !clipLocked(next, pair.pic.track, v)) put(pair.pic.track, v.id, patch);
+      if (Object.keys(patch).length && !clipLocked(next, pair.pic.track, v)) {
+        if (preserveTrimFades) Object.assign(patch, trimFades(v, { in: wantIn, out: wantOut }));
+        put(pair.pic.track, v.id, patch);
+      }
     }
   }
   return out;
@@ -1766,9 +1975,7 @@ function syncLinked(prev, next, preservedLinks) {
 // carried keys of that track are remapped through it. (A state entry dropped by deleting
 // its layer is not resurrected — toggles made after the snapshot always win.)
 function followLayerState(cur, restored) {
-  const ls = cur.layerState || {};
-  if (!Object.keys(ls).length) return restored.layerState;
-  let out = { ...ls };
+  let out = { ...cur.layerState };
   for (const track of Object.keys(LAYERED)) {
     // Structural layer reducers replace this lane's names map even when empty.
     // Moving individual clips leaves track identity and its toggles unchanged.
@@ -1811,10 +2018,13 @@ function followLayerState(cur, restored) {
 // Background thumbnails/waveforms arrive by file path; patch them into every history state so
 // undo/redo never brings back a media item without its visuals.
 function patchVisuals(p, a, mediaCache) {
+  const target = a.graphicTarget;
+  if (target && (p.id !== target.projectId || p.width !== target.width || p.height !== target.height || p.fps !== target.fps)) return p;
+  const matches = m => m.path === a.path && (!target || m.id === target.id && m.graphic === target.recipe);
   let media = mediaCache.get(p.media);
   if (!media) {
-    media = p.media.some(m => m.path === a.path)
-      ? p.media.map(m => m.path === a.path ? { ...m, ...a.patch } : m) : p.media;
+    media = p.media.some(matches)
+      ? p.media.map(m => matches(m) ? { ...m, ...a.patch, ...(target ? { name: m.name } : {}) } : m) : p.media;
     mediaCache.set(p.media, media);
   }
   return media === p.media ? p : { ...p, media };
@@ -1872,13 +2082,13 @@ function planPluginMainRange(main,id,op,allocateId){
  let sourceIndex=index,successorIndex;const list=[...main],expected=new Map();
  if(op.type==='split'){
   const sourceCut=clip.in+cut*speed,rightId=allocateId();
-  const left={...clip,out:sourceCut,anim:splitAnim(clip.anim,'left'),...sliceFades(clip,0,cut,length)};
-  const right={...clip,id:rightId,in:sourceCut,transition:null,anim:splitAnim(clip.anim,'right'),...sliceFades(clip,cut,length,length)};
+  const left={...clip,out:sourceCut,anim:sliceAnim(clip.anim,0,cut,length),...sliceFades(clip,0,cut,length)};
+  const right={...clip,id:rightId,in:sourceCut,transition:null,anim:sliceAnim(clip.anim,cut,length,length),...sliceFades(clip,cut,length,length),...sliceEffectTiming(clip,cut)};
   list.splice(index,1,left,right);successorIndex=index+2;
   expected.set(id,{start,end:op.at_sec});expected.set(rightId,{start:op.at_sec,end});
  }else{
-  const patch={in:clip.in+head*speed,out:clip.in+Math.min(length,to)*speed,...sliceFades(clip,head,Math.min(length,to),length)};
-  if(clip.anim){const {in:enter,out:leave,...rest}=clip.anim;patch.anim={...rest,...(head<epsilon&&enter?{in:enter}:{}),...(tail<epsilon&&leave?{out:leave}:{})};}
+  const patch={in:clip.in+head*speed,out:clip.in+Math.min(length,to)*speed,...sliceFades(clip,head,Math.min(length,to),length),...sliceEffectTiming(clip,head)};
+  if(clip.anim)patch.anim=sliceAnim(clip.anim,head,length-tail,length);
   const replacement=[],headGap=Math.max(0,head-incoming),tailGap=Math.max(0,tail-outgoing);
   if(headGap>epsilon){replacement.push(newGap(allocateId(),headGap));sourceIndex++;}
   replacement.push({...clip,...patch});
@@ -1959,9 +2169,9 @@ function planPluginFreeRange(clip,start,end,op,newId){
  const length=end-start,speed=clip.speed||1,split=op.type==='split',from=split?0:op.start_sec-start,to=split?length:op.end_sec-start;
  if(!split&&(from<-1e-8||to>length+1e-8||to-from<MIN_CLIP-1e-9))throw Error('Linked trim must crop both current ranges without extension.');
  const cut=op.at_sec-start;if(split&&(cut<MIN_CLIP-1e-9||length-cut<MIN_CLIP-1e-9))throw Error('Both linked split halves must retain at least 0.1 seconds.');
- if(split)return [{...clip,out:clip.in+cut*speed,anim:splitAnim(clip.anim,'left'),...sliceFades(clip,0,cut,length)}, {...clip,id:newId,start:op.at_sec,in:clip.in+cut*speed,anim:splitAnim(clip.anim,'right'),...sliceFades(clip,cut,length,length)}];
- const head=Math.max(0,from),tail=Math.max(0,length-to),patch={start:start+head,in:clip.in+head*speed,out:clip.in+Math.min(length,to)*speed,...sliceFades(clip,head,Math.min(length,to),length)};
- if(clip.anim){const {in:enter,out:leave,...rest}=clip.anim;patch.anim={...rest,...(head<1e-8&&enter?{in:enter}:{}),...(tail<1e-8&&leave?{out:leave}:{})};}
+ if(split)return [{...clip,out:clip.in+cut*speed,anim:sliceAnim(clip.anim,0,cut,length),...sliceFades(clip,0,cut,length)}, {...clip,id:newId,start:op.at_sec,in:clip.in+cut*speed,anim:sliceAnim(clip.anim,cut,length,length),...sliceFades(clip,cut,length,length),...sliceEffectTiming(clip,cut)}];
+ const head=Math.max(0,from),tail=Math.max(0,length-to),patch={start:start+head,in:clip.in+head*speed,out:clip.in+Math.min(length,to)*speed,...sliceFades(clip,head,Math.min(length,to),length),...sliceEffectTiming(clip,head)};
+ if(clip.anim)patch.anim=sliceAnim(clip.anim,head,length-tail,length);
  return [{...clip,...patch}];
 }
 function preparePluginClipPlan(project,expected,clipsChanged,preservedLinks,tracksChanged=0,verify){
@@ -2035,7 +2245,7 @@ function preparePluginProperties(project,context,bindings,operations){
  const expected={...project},changed=new Set();let clipsChanged=0;
  for(const [id,clip] of updates){const target=originals.get(id);if(equal(clip,target.clip))continue;changed.add(clip.id);clipsChanged++;const list=TRACKS[target.track];expected[list]=expected[list].map(c=>c.id===target.id?clip:c);}
  for(const track of [...Object.keys(TRACKS),'sticker'])for(const clip of project[`${track}Clips`]||[]){
-  if(clip.pin?.to&&(changed.has(clip.id)||changed.has(clip.pin.to)))throw Error('Property edit affects a motion-pin dependency.');
+  if(clip.pin?.to&&(changed.has(clip.id)||pinTargets(clip.pin).some(id => changed.has(id))))throw Error('Property edit affects a motion-pin dependency.');
   if(clip.linkId)preservedLinks.add(clip.linkId);
  }
  return preparePluginClipPlan(project,expected,clipsChanged,preservedLinks);
@@ -2121,7 +2331,7 @@ function preparePluginAutomation(project,context,bindings,operations){
   changed.add(c.id);clipsChanged++;
  }
  for(const track of [...Object.keys(TRACKS),'sticker'])for(const c of project[`${track}Clips`]||[]){
-  if(c.pin?.to&&(changed.has(c.id)||changed.has(c.pin.to)))throw Error('Source automation affects a motion-pin dependency.');if(c.linkId)preservedLinks.add(c.linkId);
+  if(c.pin?.to&&(changed.has(c.id)||pinTargets(c.pin).some(id => changed.has(id))))throw Error('Source automation affects a motion-pin dependency.');if(c.linkId)preservedLinks.add(c.linkId);
  }
  for(const id of preservedLinks)if(Object.values(TRACKS).some(list=>expected[list].some(c=>c.linkId===id&&changed.has(c.id))))pluginLinkedPair(expected,id,false);
  return preparePluginClipPlan(project,expected,clipsChanged,preservedLinks,0,operations.some(o=>o.type.includes('effect'))?()=>pluginEffectsRevision()===effectRevision:undefined);
@@ -2241,7 +2451,7 @@ function preparePluginLifecycle(project,context,bindings,operations,allocateId){
  }
  if(clipsChanged+tracksChanged>64)throw Error('Lifecycle may affect at most 64 clip and track records.');
  for(const lane of [...Object.keys(TRACKS),'sticker'])for(const c of project[`${lane}Clips`]||[]){
-  if(c.pin?.to&&(changedIds.has(c.id)||changedIds.has(c.pin.to)))throw Error('Lifecycle affects a motion-pin dependency.');
+  if(c.pin?.to&&(changedIds.has(c.id)||pinTargets(c.pin).some(id => changedIds.has(id))))throw Error('Lifecycle affects a motion-pin dependency.');
   if(c.linkId)preservedLinks.add(c.linkId);
  }
  for(const track of EDITABLE_LANES)for(const clip of expected[TRACKS[track]])if(changedIds.has(clip.id)){
@@ -2299,8 +2509,8 @@ function preparePluginRipple(project,context,bindings,op,allocateId){
     else{
      const patch=track==='text'?cropWordTiming(clip,from-at,until-at):{};
      if(clip.caption&&clip.words?.length&&patch.words?.length===0)throw Error('Ripple would retain a caption piece with no measured words.');
-     next={...clip,duration:until-from,...patch};
-     if(clip.anim){const {in:enter,out:leave,...rest}=clip.anim;next.anim={...rest,...(Math.abs(from-at)<epsilon&&enter?{in:enter}:{}),...(Math.abs(until-to)<epsilon&&leave?{out:leave}:{})};}
+     next={...clip,duration:until-from,...patch,...sliceEffectTiming(clip,from-at)};
+     if(clip.anim)next.anim=sliceAnim(clip.anim,from-at,until-at,to-at);
     }
    }
    if(track==='video'){
@@ -2352,7 +2562,7 @@ function preparePluginRipple(project,context,bindings,op,allocateId){
  }
  if(clipsChanged>64)throw Error('A clip transaction may affect at most 64 clips.');
  for(const track of [...Object.keys(TRACKS),'sticker'])for(const clip of project[`${track}Clips`]||[]){
-  if(clip.pin?.to&&(affected.has(clip.id)||affected.has(clip.pin.to)))throw Error('Ripple affects a motion-pin dependency.');
+  if(clip.pin?.to&&(affected.has(clip.id)||pinTargets(clip.pin).some(id => affected.has(id))))throw Error('Ripple affects a motion-pin dependency.');
   // Untouched groups must not acquire implicit source-window repairs either.
   if(clip.linkId)preservedLinks.add(clip.linkId);
  }
@@ -2524,13 +2734,13 @@ export function preparePluginEdits(project,context,targets,value,permissions=['c
     const speed=current.speed||1;if(!Number.isFinite(speed)||speed<=0)throw Error('Invalid clip speed.');
     // A start within the validator's tolerance of the clip start must not push the source in-point
     // a hair below zero (frame-snapped times rarely equal the stored float exactly).
-    patch={...patch,in:Math.max(0,current.in+from*speed),out:current.in+to*speed,...sliceFades(current,from,to,oldEnd-oldStart)};
+    patch={...patch,in:Math.max(0,current.in+from*speed),out:current.in+to*speed,...sliceFades(current,from,to,oldEnd-oldStart),...sliceEffectTiming(current,from)};
     if(current.in+from*speed<-1e-8)patch.in=current.in+from*speed;
     const media=project.media.find(m=>m.id===current.mediaId);
     if(!Number.isFinite(patch.in)||!Number.isFinite(patch.out)||patch.in<0||(media?.type!=='image'&&Number.isFinite(media?.duration)&&patch.out>media.duration+1e-8))throw Error('Trim exceeds source bounds.');
-   }else patch={...patch,duration:op.end_sec-op.start_sec,...(binding.track==='text'?cropWordTiming(current,from,to):{})};
+   }else patch={...patch,duration:op.end_sec-op.start_sec,...(binding.track==='text'?cropWordTiming(current,from,to):sliceEffectTiming(current,from))};
    if(binding.track==='text'&&current.caption&&current.words?.length&&patch.words?.length===0)throw Error('Trim would remove every measured caption word.');
-   if(current.anim){const {in:enter,out:leave,...rest}=current.anim;patch.anim={...rest,...(Math.abs(from)<1e-9&&enter?{in:enter}:{}),...(Math.abs(op.end_sec-oldEnd)<1e-9&&leave?{out:leave}:{})};}
+   if(current.anim)patch.anim=sliceAnim(current.anim,from,to,oldEnd-oldStart);
   }
   updated.set(privateKey,{...current,...patch});
  }
@@ -2561,10 +2771,10 @@ export function preparePluginEdits(project,context,targets,value,permissions=['c
     affectedMain.add(l.clip.id);
    }
   }
-  for(const lane of ['video','overlay','audio','text','effect'])for(const clip of project[TRACKS[lane]]||[])if(clip.pin?.to&&(affectedMain.has(clip.pin.to)||lane==='video'&&affectedMain.has(clip.id)))throw Error('Main edit would affect a motion-pin dependency.');
+  for(const lane of ['video','overlay','audio','text','effect'])for(const clip of project[TRACKS[lane]]||[])if(clip.pin?.to&&(pinTargets(clip.pin).some(id => affectedMain.has(id))||lane==='video'&&affectedMain.has(clip.id)))throw Error('Main edit would affect a motion-pin dependency.');
  }
  const dependencyIds=new Set([...affectedMain,...managedTargets,...freeChanges.filter(({clip})=>clip.linkId).map(({clip})=>clip.id)]);
- for(const track of Object.keys(TRACKS))for(const c of project[TRACKS[track]])if(c.pin?.to&&(dependencyIds.has(c.pin.to)||dependencyIds.has(c.id)))throw Error('Linked edit would affect a motion-pin dependency.');
+ for(const track of Object.keys(TRACKS))for(const c of project[TRACKS[track]])if(c.pin?.to&&(pinTargets(c.pin).some(id => dependencyIds.has(id))||dependencyIds.has(c.id)))throw Error('Linked edit would affect a motion-pin dependency.');
  for(const c of approvedLinked.values())pluginLinkedPair(expected,c.linkId,!shiftedLinks.has(c.linkId));
  const clipsChanged=freeChanges.length+affectedMain.size;
  if(clipsChanged>64)throw Error('A clip transaction may affect at most 64 clips.');
@@ -2707,7 +2917,7 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     const key = layerKey(a.track, a.layer);
     const cur = { ...layerStateOf(state.present, a.track, a.layer), ...a.patch };
     const layerState = { ...(state.present.layerState || {}) };
-    if (!cur.locked && !cur.hidden && !cur.muted && !cur.solo) delete layerState[key];
+    if (!cur.locked && !cur.hidden && !cur.muted && !cur.solo && !cur.ripple) delete layerState[key];
     else layerState[key] = cur;
     if (JSON.stringify(layerState) === JSON.stringify(state.present.layerState || {})) return state;
     return { ...state, present: { ...state.present, layerState } };
@@ -2772,7 +2982,10 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
   const reuse = prepared && prepared.base === state.present && !state.gestureStart
     && Object.keys(prepared.action).every(key => prepared.action[key] === a[key])
     && Object.keys(a).every(key => key === 'preparedAction' || key === 'agentToken' || Object.hasOwn(prepared.action, key));
-  let reduced = reuse ? prepared.next : a.type === 'trimClip' ? trimClip(state.gestureStart || state.present, a) : reduceProject(state.present, a);
+  const editBase = a.type === 'trimClip' && state.gestureStart ? state.gestureStart : state.present;
+  let reduced = reuse ? prepared.next : a.type === 'trimClip' ? trimClip(editBase, a) : reduceProject(state.present, a);
+  const ripple = !reuse && !extensionEdit && ripplesMain(a) ? rippleWithMain(editBase, reduced, a) : null;
+  if (ripple) reduced = ripple.project;
   const cutPieces = cutOrigins(reduced);
   if ((!reuse || extensionEdit) && a.coverExport && reduced !== state.present) {
     // This tail is coverage for free-track content, not a user-authored gap.
@@ -2808,7 +3021,7 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
   // A trim drag recomputes every move from the gesture's start, so its linked partner is
   // synced against that same start: diffed against the previous move, the side the user
   // drags looked unchanged and the pair flipped back.
-  const linkBase = a.type === 'trimClip' && state.gestureStart ? state.gestureStart : state.present;
+  const linkBase = editBase;
   let next = reduced;
   if (!reuse) {
     // Only an exact private prepared batch can preserve already validated
@@ -2816,9 +3029,12 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     const clipPlan=a.type==='batch'&&a.actions.length===1&&a.actions[0].type==='preparedPluginClips'?pluginClipArrays.get(a.actions[0].token):null;
     const placedPlan=clipPlan?.base===state.present?placeLayers(reduced,state.present):null;
     const preserved=placedPlan&&Object.entries(clipPlan.arrays).every(([key,value])=>placedPlan[key]===value)?clipPlan.preservedLinks:null;
-    // Partners follow first, then every clip gets its layer: a sound that followed its picture
-    // onto a taken spot moves to a free layer like any other placed clip.
-    next = placeLayers(syncLinked(linkBase, reduced, preserved), state.present);
+    // Loads carry their own pairs. Check ripple collisions at the partners'
+    // final positions, before automatic layer placement can hide a collision.
+    const synced = a.type === 'load' ? reduced : syncLinked(linkBase, reduced, preserved, a.type === 'trimClip');
+    if (ripple?.moved.some(({ track, clip }) => clip.start < -1e-6 ||
+      LAYERED[track] && !layerFree(synced, track, layerOf(clip), clip.start, freeLen(track, clip), clip.id))) return state;
+    next = placeLayers(synced, a.type === 'load' ? undefined : state.present);
   }
   if (next !== state.present && placementBlocked(state.present, next, a)) return state;
   if (!reuse && next !== state.present) {

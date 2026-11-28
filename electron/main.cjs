@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, net, nativeImage, powerSaveBlocker, Menu, screen, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, clipboard, dialog, shell, net, nativeImage, powerSaveBlocker, Menu, screen, protocol } = require('electron');
 
 require('./plugins/ipcGuard.cjs').installExtensionViewIpcGuard(ipcMain);
 protocol.registerSchemesAsPrivileged([require('./plugins/extensionViewProtocol.cjs').VIEW_SCHEME]);
@@ -1576,12 +1576,49 @@ async function captureTimelineFrame(plan,signal){
     const image=await renderer.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true});
     if(signal?.aborted)throw Object.assign(new Error('Frame inspection stopped.'),{name:'AbortError'});
     if(image.isEmpty())throw new Error('The preview frame was empty.');
-    return image.resize({width:plan.width,height:plan.height,quality:'best'}).toJPEG(88);
+    const resized = image.resize({ width: plan.width, height: plan.height, quality: 'best' });
+    return plan.annotation ? resized.toPNG() : resized.toJPEG(88);
   }finally{
     clearTimeout(timer);signal?.removeEventListener('abort',abort);frameRenderJobs.delete(id);
     if(!renderer.isDestroyed())renderer.destroy();
   }
 }
+const ANNOTATION_MAX_SIDE = 1568;
+let annotationCapture;
+ipcMain.handle('preview:captureAnnotationFrame', async (event, project, time) => {
+  if (event.sender !== win?.webContents) throw Error('Frame annotation is only available in the editor.');
+  annotationCapture?.abort();
+  const controller = new AbortController();
+  annotationCapture = controller;
+  const stop = () => controller.abort();
+  event.sender.once('destroyed', stop);
+  try {
+    const { planFrames } = require('./agents/agentFrames.cjs');
+    const [plan] = await planFrames(project, 'timeline', undefined, [time]);
+    const scale = Math.min(1, ANNOTATION_MAX_SIDE / Math.max(project.width, project.height));
+    const width = Math.max(1, Math.round(project.width * scale));
+    const height = Math.max(1, Math.round(project.height * scale));
+    const bytes = await captureTimelineFrame({ ...plan, width, height, annotation: true, strict: true }, controller.signal);
+    return { width, height, bytes };
+  } finally {
+    if (annotationCapture === controller) annotationCapture = undefined;
+    if (!event.sender.isDestroyed()) event.sender.removeListener('destroyed', stop);
+  }
+});
+ipcMain.handle('preview:copyAnnotationImage', (event, bytes) => {
+  if (event.sender !== win?.webContents) throw Error('Frame annotation is only available in the editor.');
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 33 || bytes.byteLength > 20 * 1024 ** 2) {
+    throw Error('Invalid annotation image.');
+  }
+  const png = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' || png.toString('ascii', 12, 16) !== 'IHDR' ||
+    [png.readUInt32BE(16), png.readUInt32BE(20)].some(side => side < 1 || side > ANNOTATION_MAX_SIDE)) {
+    throw Error('Invalid annotation PNG.');
+  }
+  const image = nativeImage.createFromBuffer(png);
+  if (image.isEmpty()) throw Error('Could not decode the annotation image.');
+  clipboard.writeImage(image);
+});
 const {AgentFrames}=require("./agents/agentFrames.cjs");
 const agentFrames=new AgentFrames(captureTimelineFrame);
 const { ChatImages, EXTENSIONS: CHAT_IMAGE_EXTENSIONS } = require('./agents/chatImages.cjs');
@@ -2019,6 +2056,29 @@ ipcMain.handle('agent:renderGraphic', (event, req = {}) => withAgentJob(event, r
     label: `Graphic frame at ${sample.time_sec}s of the graphic (timeline ${Math.round((start + sample.time_sec) * 1000) / 1000}s), drawn over neutral grey: grey is transparent.` }));
   const { samples, media, ...rest } = result;
   return { ok: true, ...rest, media: { ...media, path: result.file }, frames };
+}));
+
+ipcMain.handle('graphics:renderStill', (event, req = {}) => withAgentJob(event, req.agent ? req.requestId : undefined, async signal => {
+  const { validate } = require('./graphics/service.cjs');
+  const { randomUUID } = require('node:crypto');
+  const job = validate(await graphics().prepare(req, { signal }));
+  if (!Number.isFinite(req.at) || req.at < 0) throw Error('Choose a source time for the graphic still.');
+  // Match FFmpeg's input seek: use the first frame at or after the requested time.
+  const frame = Math.min(job.frames - 1, Math.max(0, Math.ceil(Math.round(req.at * 1e6) * job.fps / 1e6 - 0.00005)));
+  const key = graphics().key(job);
+  const file = path.join(mediaCacheDir(), `graphic-still-${key}-${frame}.png`);
+  if (!fs.existsSync(file)) {
+    const bytes = await require('./graphics/render.cjs').renderGraphicStill(job, frame, signal);
+    const temporary = `${file}.${process.pid}-${randomUUID().replaceAll('-', '')}.part.png`;
+    try {
+      await fs.promises.writeFile(temporary, bytes);
+      checkAbort(signal);
+      if (!fs.existsSync(file)) fs.renameSync(temporary, file);
+    } finally {
+      await fs.promises.rm(temporary, { force: true });
+    }
+  }
+  return { ok: true, file, key };
 }));
 
 // The editor re-rendering a graphic (inspector fields, a new canvas size, missing cached files): the

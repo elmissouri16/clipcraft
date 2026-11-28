@@ -5,6 +5,7 @@ import { graphicPhotoInputs, graphicRecipe, photoInputKey, updateGraphicPhotos }
 import { renderGraphicMedia } from '../graphics/graphicMedia.js';
 import { cropForAspect, keptAspect } from '../preview/cropMath.js';
 import { cropOf, hasCustomMask } from '../preview/visual.js';
+import { t } from '../../i18n/index.js';
 
 export const isSlot = (c) => !!c?.slot && !c.gap;
 
@@ -76,14 +77,15 @@ export function templateFields(project) {
     const matches = candidates.filter(entry => entry.clip.id === field.clipId && entry.kind === field.kind &&
       photoInputKey(entry.inputPath) === photoInputKey(field.inputPath));
     const entry = matches.find(entry => entry.track === field.track) || (matches.length === 1 ? matches[0] : null);
-    return entry ? { ...field, ...entry, locked: clipLocked(project, entry.track, entry.clip) } : { ...field, unavailable: true };
+    const fieldId = JSON.stringify([field.track, field.clipId, field.kind, field.inputPath || []]);
+    return entry ? { ...field, ...entry, label: field.label, fieldId, locked: clipLocked(project, entry.track, entry.clip) } : { ...field, fieldId, unavailable: true };
   });
 }
 
 // Render the original component with only its image inputs changed. A captured
 // frame stays a still, so timeline transforms, keyframes and source ranges
 // remain exactly as authored.
-export async function renderTemplateGraphic(api, project, asset, edits, requestId) {
+export async function renderTemplateGraphic(api, project, asset, edits, requestId, agent = null) {
   const frozen = asset.frozenGraphic;
   const graphic = graphicRecipe(asset);
   const inputs = updateGraphicPhotos(graphic, edits);
@@ -92,16 +94,15 @@ export async function renderTemplateGraphic(api, project, asset, edits, requestI
     media: project.media.filter(item => !item.missing) };
   const rendered = await renderGraphicMedia({
     api, project: library, code: graphic.code, inputs, fonts: graphic.fonts || [],
-    duration_sec: dimensions.duration, name: asset.name, requestId,
+    duration_sec: dimensions.duration, name: asset.name, requestId, agent,
+    ...(frozen ? { stillAt: frozen.at ?? 0 } : {}),
   });
   if (rendered.error) throw Error(rendered.error);
   if (!frozen) return rendered.media;
-  const frame = await api.frameImage(rendered.media.path, frozen.at);
-  if (frame?.error || !frame?.path) throw Error(frame?.error || 'Could not update the graphic frame.');
   return {
-    ...asset, path: frame.path, id: rendered.media.id,
+    ...asset, path: rendered.media.path, id: rendered.media.id,
     imageThumb: undefined,
-    frozenGraphic: { ...frozen, graphic: rendered.media.graphic },
+    frozenGraphic: { ...frozen, graphic: { ...graphic, ...rendered.media.graphic } },
   };
 }
 
@@ -120,4 +121,39 @@ export function replaceTemplatePhoto(clip, previous, photo) {
   // The editor's crop model keeps at least 10% of either dimension.
   if (!actual || Math.abs(actual / ratio - 1) > 1e-4) return null;
   return { ...patch, crop, cropAspect: 'free' };
+}
+
+// Prepare the entire replacement before dispatching. Fields in one graphic share a
+// single render, and a failed render leaves every clip in the batch untouched.
+export async function prepareTemplateFieldEdit(api, project, edits, { additions = [], requestId, agent } = {}) {
+  const media = [...additions], actions = [], graphics = new Map();
+  const update = (slot, patch) => ({ type: 'update', track: slot.track, id: slot.clip.id, patch });
+  for (const { slot, photo, text } of edits) {
+    if (!slot.clip || slot.locked || clipLocked(project, slot.track, slot.clip)) throw Error(t('templates.fields_changed'));
+    if (slot.kind === 'text') {
+      actions.push(update(slot, { text, filled: true }));
+      continue;
+    }
+    if (!photo || photo.type !== 'image' || photo.missing || !(photo.width > 0 && photo.height > 0)) {
+      throw Error(t('templates.photo_required'));
+    }
+    const previous = project.media.find(item => item.id === slot.clip.mediaId);
+    if (slot.kind === 'image') {
+      const patch = replaceTemplatePhoto(slot.clip, previous, photo);
+      if (!patch) throw Error(t('templates.photo_aspect_error'));
+      actions.push(update(slot, patch));
+      continue;
+    }
+    if (!graphics.has(slot.clip)) graphics.set(slot.clip, { slot, previous, replacements: [] });
+    graphics.get(slot.clip).replacements.push({ inputPath: slot.inputPath, inputId: photo.id });
+  }
+  for (const { slot, previous, replacements } of graphics.values()) {
+    const rendered = await renderTemplateGraphic(api, { ...project, media: [...project.media, ...additions] }, previous, replacements, requestId, agent);
+    media.push(rendered);
+    const filledGraphicPhotos = { ...slot.clip.filledGraphicPhotos };
+    for (const { inputPath } of replacements) filledGraphicPhotos[photoInputKey(inputPath)] = true;
+    actions.push(update(slot, { mediaId: rendered.id, filledGraphicPhotos }));
+  }
+  if (media.length) actions.unshift({ type: 'addMedia', items: media });
+  return actions.length === 1 ? actions[0] : { type: 'batch', actions };
 }

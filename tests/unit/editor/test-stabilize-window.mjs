@@ -28,6 +28,7 @@ const close = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-9, `${msg}: ${a} vs 
   p.audioClips = [{ id: 'a1', mediaId: 'aud', start: 0, in: 0, out: 5, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, linkId: 'L', linkOff: 0, linkInOff: -10 }];
   let st = load(p);
   const before = st.present.videoClips[0];
+  const audioBefore = st.present.audioClips[0];
   const scales = (c) => [0, 1, 2, 3].map((t) => baseAt(c, t).scale);
   assert.deepEqual(originalWindow(before), { mediaId: 'orig', in: 10, out: 15 });
   const stab = { id: 'stab', type: 'video', path: '/v-stab.mp4', duration: 5, width: 1920, height: 1080, hasAudio: true };
@@ -48,7 +49,7 @@ const close = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-9, `${msg}: ${a} vs 
   const off = st.present.videoClips[0];
   assert.deepEqual([off.mediaId, off.in, off.out, off.stabilize], ['orig', 10, 15, null]);
   assert.deepEqual(off.keyframes, before.keyframes);assert.deepEqual(off.track, before.track);assert.deepEqual(off.volumeKeys, before.volumeKeys);assert.deepEqual(off.enhance, before.enhance);
-  assert.deepEqual(st.present.audioClips[0], p.audioClips[0], 'the partner is exactly as before');
+  assert.deepEqual(st.present.audioClips[0], audioBefore, 'the partner is exactly as before');
 }
 
 {

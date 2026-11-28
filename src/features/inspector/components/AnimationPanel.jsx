@@ -71,7 +71,8 @@ export default function AnimationPanel({ clip, len, set, dispatch }) {
     set({ anim: a });
   };
   const cats = [...new Set(ANIMATIONS[kind].map((a) => a.cat))];
-  const dur = current[kind]?.duration;
+  const preset = current[kind];
+  const dur = preset && Math.min(len, Math.max(0, preset.duration - (preset.offset || 0)));
   return (
     <div className="anim-panel">
       {!!preferredPackMotions().length&&<section data-pack-motions><h4>{t('plugins.motion_packs')}</h4>{preferredPackMotions().map(p=><div className="settings-actions" key={`${p.digest}/${p.id}`}><span title={p.pluginName}>{p.name}</span><button type="button" className="btn btn-sm" data-pack-motion={`${p.digest}/${p.id}`} onClick={()=>set(motionPresetPatch(p,clip))}>{t('plugins.replace_motion')}</button></div>)}</section>}
@@ -104,7 +105,7 @@ export default function AnimationPanel({ clip, len, set, dispatch }) {
       ))}
       {chosen && kind !== 'combo' && (
         <Slider dispatch={dispatch} label={t('animation-panel.duration')} value={dur} min={0.1} max={Math.max(0.2, Math.min(5, len))} step={0.1}
-          fmt={(v) => `${v.toFixed(1)}s`} onChange={(d) => set({ anim: { ...clip.anim, [kind]: { ...clip.anim[kind], duration: d } } })} />
+          fmt={(v) => `${v.toFixed(1)}s`} onChange={(d) => set({ anim: { ...clip.anim, [kind]: { type: chosen, duration: d } } })} />
       )}
     </div>
   );

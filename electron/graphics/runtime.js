@@ -185,6 +185,13 @@
               const img = new Image(); img.src = url;
               try { await img.decode(); } finally { URL.revokeObjectURL(url); }
               canvas.width = w; canvas.height = h; ctx.drawImage(img, 0, 0, w, h);
+              if (job.still) {
+                const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+                if (!blob) throw Error('Could not encode the graphic frame.');
+                const bytes = new Uint8Array(await blob.arrayBuffer());
+                await host.liveResult(token, request.index, { bytes });
+                return;
+              }
               image = canvas.toDataURL('image/png'); previous = key;
             }
             await host.liveResult(token, request.index, { image, width: w, height: h, render_ms: clock() - started });

@@ -20,6 +20,8 @@ const count=(n,key)=>Number.isFinite(n)?tn(key,n):'';
 const motionNote=m=>{if(!m)return '';const turns=(m.reversals||[]).filter(r=>!r.after_hold).length,issues=[[m.stops?.length||0,'activity.stops'],[m.jerks?.length||0,'activity.jolts'],[turns,'activity.reversals']].filter(([n])=>n>0).map(([n,key])=>tn(key,n));return issues.length?issues.join(', '):t('activity.smooth_motion');};
 const TITLES={
   list_plugin_commands:t('plugins.agent_discover'),run_plugin_command:t('plugins.agent_run'),
+  list_project_templates:t('activity.listing_project_templates'),create_project_from_template:t('activity.creating_project_from_template'),
+  list_template_fields:t('activity.reading_template_fields'),fill_template_fields:t('activity.filling_template_fields'),
   delegate_video_analysis:t('subagents.delegating'),
   get_video_analysis:t('discovery.analysis'),read_video_transcript:t('discovery.transcript'),
   index_video:t('discovery.indexing'),find_video_moments:t('discovery.finding'),review_video_moment:t('discovery.reviewing'),propose_video_clips:t('discovery.proposing'),add_video_clip:t('discovery.adding'),
@@ -86,6 +88,8 @@ function activity(name,args={},project={},result) {
     case 'caption_tools':description=join([clip,human(a.action),a.path?basename(a.path):'']);break;
     case 'list_plugin_commands':description=clean(a.query);break;
     case 'run_plugin_command':description=clean(r.command_name||a.command_id);break;
+    case 'list_project_templates':description=clean(a.query);break;
+    case 'create_project_from_template':description=clean(r.name||a.name);break;
     case 'export_subtitles':description=join([t('activity.srt_subtitle_file'),a.path?basename(a.path):'']);break;
     case 'inspect_frames':case 'get_storyboard':description=join([a.source==='clip'?t('activity.source_before_edits'):a.source==='media'?t('activity.library_source'):t('activity.composed_timeline'),count((a.times_sec||a.source_times_sec)?.length,'activity.frames'),(a.times_sec||a.source_times_sec||[]).map(activityTime).join(', ')]);break;
     case 'review_section':description=join([range,t('activity.local_picture_and_audio_measurements')]);break;

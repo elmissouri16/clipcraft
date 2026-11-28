@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { emptyProject, videoLayout, normalizeProject, historyReducer } from '../../../src/state/store.js';
+import { emptyProject, videoLayout, normalizeProject, historyReducer, renderable } from '../../../src/state/store.js';
 import { projectRevision, prepareContext } from '../../../src/features/agent/context.js';
-import { createTimelineAttachment as attach, resolveTimelineAttachments as resolve, timelineContextPart, normalizeTimelineAttachments, addTimelineAttachment, contextTime } from '../../../src/features/agent/timelineContext.js';
+import { captureAnnotationContext, createTimelineAttachment as attach, resolveTimelineAttachments as resolve, timelineContextPart, normalizeTimelineAttachments, addTimelineAttachment, contextTime } from '../../../src/features/agent/timelineContext.js';
+import { imageMessageParts } from '../../../src/features/agent/imageAttachments.js';
 import { newChatSession, normalizeChatSessions, snapshotChatSessions, hasChatContent } from '../../../src/features/agent/chatSessions.js';
 
 const project = {
@@ -38,6 +39,15 @@ assert.equal(bound.owner_layer, 1);assert.equal(bound.layer, 0);assert.equal(bou
 const part = timelineContextPart(resolved);
 assert.ok(!part.includes('SECRET') && !part.includes('/private/source.mp4'));
 assert.equal(prepareContext([{ role: 'user', parts: [{ text: 'Change this' }, { text: part }] }]).contents[0].parts[1].text, part, 'latest attachment reaches the model intact');
+const annotation = captureAnnotationContext(project, renderable(project), 3);
+assert.deepEqual(annotation.layers.map(layer => layer.clip_id), ['v1', 't']);
+assert.equal(annotation.layers[0].source_time_sec, 8);
+const image = { id: 'a'.repeat(64), name: 'Annotation.png', annotation };
+const [annotationPart, imagePart] = imageMessageParts([image], projectRevision(project));
+const frameData = JSON.parse(annotationPart.text.split('\n').at(-1));
+assert.equal(frameData.changed_since_capture, false);
+assert.equal(frameData.image_id, imagePart.chatImage.id);
+assert.ok(!annotationPart.text.includes('SECRET') && !annotationPart.text.includes('/private/source.mp4'));
 
 const clip = attach(project, { kind: 'clips', clip_refs: [{ track: 'overlay', id: 'o' }, { track: 'text', id: 't' }] });
 const moved = { ...project, overlayClips: [{ ...project.overlayClips[0], start: 12 }] };

@@ -52,6 +52,19 @@ const S = (track, layer, patch) => ({ type: 'setLayerState', track, layer, patch
   ok(!('audio:1' in (s.present.layerState || {})), 'toggling everything off removes the entry (defaults)');
 }
 
+// --- Clearing the last toggle still wins over both history directions.
+{
+  let s = { past: [], present: base(), future: [] };
+  s = run(s, [S('audio', 1, { muted: true }), { type: 'addMarker', id: 'cue', time: 2 },
+    S('audio', 1, { muted: false }), { type: 'undo' }]);
+  ok(!s.present.markers.length && Object.keys(s.present.layerState).length === 0,
+    'undo removes the marker and keeps the only layer unmuted');
+  s = run(s, [{ type: 'redo' }, S('audio', 1, { muted: true }), { type: 'undo' },
+    S('audio', 1, { muted: false }), { type: 'redo' }]);
+  ok(s.present.markers.length === 1 && Object.keys(s.present.layerState).length === 0,
+    'redo restores the marker and keeps the only layer unmuted');
+}
+
 // --- Persistence: states survive a JSON save/load round-trip.
 {
   let s = { past: [], present: base(), future: [] };

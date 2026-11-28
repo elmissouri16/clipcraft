@@ -10,8 +10,11 @@
 //   transition overlap is refused with nothing changed.
 // Usage: node tests/unit/editor/test-timeline-edit-sync.mjs
 import assert from 'node:assert/strict';
-import { cutRanges, historyReducer, normalizeProject, videoLayout } from '../../../src/state/store.js';
+import { cutRanges, historyReducer, linkPairBatch, normalizeProject, trimActions, videoLayout } from '../../../src/state/store.js';
+import { audioGain } from '../../../src/features/audio/fades.js';
+import { stateAt } from '../../../src/features/timeline/anim.js';
 import { forwardWindow, reverseEase, reverseUpdates, unreverseUpdates } from '../../../src/features/timeline/reverse.js';
+import { pinOffsetAt } from '../../../src/features/timeline/track.js';
 
 const R = (st, ...as) => as.reduce((s, a) => historyReducer(s, a), st);
 const start = (p) => ({ past: [], present: p, future: [] });
@@ -133,4 +136,206 @@ const media = [{ id: 'm', type: 'video', duration: 60, hasAudio: true }, { id: '
   assert.notEqual(ok, p, 'a cut from inside the overlap to after it still applies');
   close(videoLayout(ok.videoClips).at(-1).end, 20 - 2.5, 'and removes exactly its span');close(ok.textClips[0].start, 12 - 2.5, 'captions move by the same span');
 }
+
+{ // A Link-created offset is preserved when splitting from either side.
+  const p = { ...normalizeProject({}), media,
+    videoClips: [{ id: 'v', mediaId: 'm', in: 20, out: 30, speed: 1 }],
+    audioClips: [{ id: 'a', mediaId: 's', start: 2, in: 0, out: 10, speed: 1 }] };
+  const linked = R(start(p), linkPairBatch(p, { track: 'video', id: 'v' }, { track: 'audio', id: 'a' }, 'pair'));
+  for (const [track, id, time, cut] of [['video', 'v', 1, 1], ['video', 'v', 5, 5], ['audio', 'a', 7, 5]]) {
+    const result = R(linked, { type: 'split', track, id, t: time, newId: 'right' });
+    const { videoClips, audioClips } = result.present;
+    assert.deepEqual(videoClips.map(c => [c.in, c.out]), [[20, 20 + cut], [20 + cut, 30]]);
+    assert.deepEqual(audioClips.map(c => [c.start, c.in, c.out, c.linkOff, c.linkInOff]),
+      [[2, 0, cut, 2, -20], [2 + cut, cut, 10, 2, -20]]);
+    assert.deepEqual(audioClips.map(c => c.linkId), videoClips.map(c => c.linkId));
+    assert.notEqual(audioClips[0].linkId, audioClips[1].linkId);
+    assert.deepEqual(R(result, { type: 'undo' }).present, linked.present);
+  }
+  const locked = R(linked, { type: 'setLayerState', track: 'audio', layer: 0, patch: { locked: true } });
+  assert.equal(R(locked, { type: 'split', track: 'video', id: 'v', t: 1, newId: 'right' }), locked);
+  assert.deepEqual(trimActions(locked.present, { track: 'video', id: 'v', t: 1, side: 'left', newId: 'right' }), []);
+}
+
+{ // A retained fade after a split uses up most of the left piece.
+  const p = { ...normalizeProject({}), media,
+    videoClips: [{ id: 'a', mediaId: 'm', in: 0, out: 10 },
+      { id: 'b', mediaId: 'm', in: 10, out: 20, transition: { type: 'fade', duration: 2 } }] };
+  const { present } = R(start(p), { type: 'split', track: 'video', id: 'b', t: 10.1, newId: 'right' },
+    { type: 'update', track: 'video', id: 'right', patch: { transition: { type: 'fade', duration: 2 } } });
+  const [a, left, right] = videoLayout(present.videoClips);
+  assert.equal(left.trans, 2, 'keep the first transition');
+  assert.equal(right.start, a.end, 'the second transition starts as the first ends');
+  close(right.trans, 0.1, 'only the unoccupied part of the middle clip can overlap');
+}
+
+{ // Q/W trim both members without moving independent audio.
+  const p = normalizeProject({ media,
+    videoClips: [{ id: 'v', mediaId: 'm', in: 20, out: 30 }],
+    audioClips: [
+      { id: 'a', mediaId: 's', start: 2, in: 0, out: 10 },
+      { id: 'music', mediaId: 's', start: 12, in: 0, out: 2, layer: 0 },
+    ] });
+  const linked = R(start(p), linkPairBatch(p, { track: 'video', id: 'v' }, { track: 'audio', id: 'a' }, 'pair'));
+  for (const [track, id, t] of [['video', 'v', 4], ['audio', 'a', 6]]) {
+    for (const side of ['left', 'right']) {
+      const actions = trimActions(linked.present, { track, id, t, side, newId: 'trimmed' });
+      assert.equal(actions.length, 1, 'the trim commits both members in one action');
+      const trimmed = R(linked, ...actions);
+      const picture = trimmed.present.videoClips[0], sound = trimmed.present.audioClips.find(c => c.id !== 'music');
+      assert.equal(trimmed.present.audioClips.length, 2);
+      assert.deepEqual([picture.in, picture.out], side === 'left' ? [24, 30] : [20, 24]);
+      assert.deepEqual([sound.start, sound.in, sound.out, sound.linkId],
+        [2, side === 'left' ? 4 : 0, side === 'left' ? 10 : 4, picture.linkId]);
+      assert.equal(trimmed.present.audioClips.find(c => c.id === 'music').start, 12);
+      assert.deepEqual(R(trimmed, { type: 'undo' }).present, linked.present);
+    }
+  }
+}
+
+{ // Q leaves the following edit in place and keeps pins on the surviving tracked shot.
+  const p = normalizeProject({ media, magnet: { video: false },
+    videoClips: [
+      { id: 'a', mediaId: 'm', in: 0, out: 10 },
+      { id: 'v', mediaId: 'm', in: 0, out: 10, transition: { type: 'fade', duration: 2 },
+        track: { points: [{ t: 0, x: 0.1, y: 0.5 }, { t: 10, x: 0.9, y: 0.5 }] } },
+      { id: 'c', mediaId: 'm', in: 0, out: 10 },
+    ],
+    textClips: [{ id: 'title', start: 12, duration: 1, text: 'Tracked', pin: { to: 'v' } }],
+    audioClips: [{ id: 'a-mic', mediaId: 's', in: 0, out: 10, start: 8.5 }],
+  });
+  const linked = R(start(p), linkPairBatch(p, { track: 'video', id: 'v' }, { track: 'audio', id: 'a-mic' }, 'pair'));
+  for (const t of [10, 10.01, 11]) {
+    for (const [track, id, offset] of [['video', 'v', 0], ['audio', 'a-mic', 0.5]]) {
+      const q = R(linked, ...trimActions(linked.present, { track, id, t: t + offset, side: 'left', newId: 'retained' }));
+      const [, ...rest] = videoLayout(q.present.videoClips).filter(row => !row.clip.gap);
+      const [retained, following] = rest;
+      close(retained.start, t, 'the retained shot starts at the requested cut');
+      close(following.start, 18, 'the following shot does not ripple');
+      close(q.present.audioClips[0].start, t + 0.5, 'the linked audio keeps its timeline offset');
+      assert.equal(q.present.textClips[0].pin.to, retained.clip.id);
+      assert.deepEqual(retained.clip.track, p.videoClips[1].track);
+      assert.deepEqual(R(q, { type: 'undo' }).present, linked.present);
+    }
+  }
+}
+
+{ // Opening a project on the old clock brings its linked sound onto the new one.
+  const legacy = { ...normalizeProject({}), media, videoClips: [
+    { id: 'a', mediaId: 'm', in: 0, out: 10 },
+    { id: 'b', mediaId: 'm', in: 0, out: 2.1, transition: { type: 'fade', duration: 2, timelineOverlap: 2 } },
+    { id: 'c', mediaId: 'm', in: 0, out: 7.9, transition: { type: 'fade', duration: 2 }, linkId: 'pair' },
+  ], audioClips: [
+    { id: 'mic', mediaId: 's', start: 9.55, in: 0, out: 7.9, linkId: 'pair', linkOff: 0.5, layer: 0 },
+    { id: 'music', mediaId: 's', start: 0, in: 0, out: 5, layer: 1 },
+  ] };
+  const loaded = R(start(normalizeProject({})), { type: 'load', project: legacy }).present;
+  assert.equal(videoLayout(loaded.videoClips)[2].start, 10);
+  assert.equal(loaded.audioClips[0].start, 10.5);
+  assert.deepEqual(loaded.audioClips[1], legacy.audioClips[1]);
+  assert.deepEqual(R(start(legacy), { type: 'load', project: structuredClone(loaded) }).present.audioClips, loaded.audioClips);
+  const drifted = { ...legacy, audioClips: [{ ...legacy.audioClips[0], start: 8 }, legacy.audioClips[1]] };
+  assert.equal(normalizeProject(drifted).audioClips[0].start, 8, 'unrelated legacy drift is left alone');
+}
+{ // Trim caption time without stretching measured words into the new duration.
+  const words = [{ text: 'Hello', start: 0.25, end: 0.75 }, { text: 'world', start: 1, end: 1.5 }];
+  const cue = { id: 'cue', start: 3, duration: 3, layer: 0, caption: true, word_timing: 'measured', text: 'Hello\nworld', words };
+  const p = normalizeProject({ textClips: [cue, { id: 'next', start: 7, duration: 1, layer: 0, text: 'Next' }] });
+  const trim = (edge, delta) => ({ type: 'trimClip', track: 'text', id: 'cue', edge, delta });
+  const [w] = trimActions(p, { track: 'text', id: 'cue', t: 5, side: 'right', newId: 'trimmed' });
+  assert.ok(w, 'W can remove a silent tail');
+  const right = R(start(p), w);
+  assert.deepEqual(right.present.textClips[0], { ...cue, duration: 2 });
+  assert.deepEqual(R(right, { type: 'undo' }).present, p);
+  const drag = R(start(p), { type: 'beginGesture' }, trim('right', 1.75), trim('right', 1), { type: 'endGesture' });
+  assert.deepEqual(drag.present.textClips[0], { ...cue, duration: 2 }, 'moving a held handle back restores original measured timing');
+  assert.equal(drag.past.length, 1);
+  const [q] = trimActions(p, { track: 'text', id: 'cue', t: 3.125, side: 'left', newId: 'trimmed' });
+  const left = R(start(p), q).present.textClips[0];
+  assert.deepEqual([left.id, left.start, left.duration, left.text, left.word_timing], ['trimmed', 3.125, 2.875, cue.text, 'measured']);
+  assert.deepEqual(left.words.map(word => [left.start + word.start, left.start + word.end]),
+    words.map(word => [cue.start + word.start, cue.start + word.end]));
+  const ripple = R(start(p), { type: 'setMagnet', track: 'text', on: true }, w).present;
+  assert.deepEqual([ripple.textClips[0].words, ripple.textClips[1].start], [words, 6]);
+  assert.equal(R(start(p), trim('right', 2.8)).present, p, 'dragging past every measured word leaves the cue intact');
+}
+
+{ // Combo presets keep their original timing through repeated splits and project reloads.
+  const clip = { id: 'zoom', mediaId: 'm', in: 10, out: 26, speed: 2, anim: { combo: { type: 'kenburns' } } };
+  const p = normalizeProject({ media, videoClips: [clip] });
+  const sliced = R(start(p),
+    { type: 'split', track: 'video', id: 'zoom', t: 4, newId: 'middle' },
+    { type: 'split', track: 'video', id: 'middle', t: 6, newId: 'last' });
+  const reloaded = R(sliced, { type: 'load', project: JSON.parse(JSON.stringify(sliced.present)) }).present;
+  const pieces = videoLayout(reloaded.videoClips);
+  assert.deepEqual(pieces.map(({ start, end }) => [start, end]), [[0, 4], [4, 6], [6, 8]]);
+  for (const { clip: part, start, end } of pieces) {
+    for (const t of [start, (start + end) / 2, end]) {
+      close(stateAt(part, t - start, end - start).transform.scale, stateAt(clip, t, 8).transform.scale, `original zoom at ${t}s`);
+    }
+  }
+}
+
+{ // In/Out presets preserve their fitted duration even if the cut lands inside the preset.
+  const clip = { id: 'fade', mediaId: 'm', in: 0, out: 8,
+    anim: { in: { type: 'fade_in', duration: 7 }, out: { type: 'fade_out', duration: 7 } } };
+  const p = normalizeProject({ media, videoClips: [clip] });
+  const split = R(start(p),
+    { type: 'split', track: 'video', id: 'fade', t: 2, newId: 'middle' },
+    { type: 'split', track: 'video', id: 'middle', t: 6, newId: 'last' });
+  const saved = R(split, { type: 'load', project: JSON.parse(JSON.stringify(split.present)) }).present;
+  for (const { clip: part, start, end } of videoLayout(saved.videoClips)) {
+    for (const t of [start, (start + end) / 2, end]) {
+      close(stateAt(part, t - start, end - start).opacity, stateAt(clip, t, 8).opacity, `original fade at ${t}s`);
+    }
+  }
+}
+
+{ // Splitting either end of a motion pin preserves the tracked position across the cut.
+  const source = { id: 'source', mediaId: 'm', in: 0, out: 8,
+    track: { points: [{ t: 0, x: 0.5, y: 0.5 }, { t: 8, x: 0.5, y: 0.5 }] },
+    keyframes: { x: [{ t: 0, v: 0 }, { t: 8, v: 0.4, e: 'linear' }] } };
+  const follower = { id: 'follower', mediaId: 'm', start: 2, in: 0, out: 6, pin: { to: source.id } };
+  const p = normalizeProject({ media, videoClips: [source], overlayClips: [follower] });
+  const offset = (project, clip, t) => pinOffsetAt(project, { track: 'overlay', clip }, t).dx;
+  const afterSourceSplit = R(start(p),
+    { type: 'split', track: 'video', id: 'source', t: 4, newId: 'middle' },
+    { type: 'split', track: 'video', id: 'middle', t: 6, newId: 'last' });
+  const split = R(afterSourceSplit, { type: 'split', track: 'overlay', id: 'follower', t: 5, newId: 'follow-tail' });
+  const q = R(split, { type: 'load', project: JSON.parse(JSON.stringify(split.present)) }).present;
+  const [head, tail] = q.overlayClips;
+  assert.deepEqual(head.pin, { to: 'source', continuations: ['middle', 'last'] });
+  for (const t of [2, 3, 4, 4.75, 5, 5.5, 6, 7, 8]) {
+    close(offset(q, t < 5 ? head : tail, t), offset(p, follower, t), `original follower position at ${t}s`);
+  }
+  const updated = R(split, { type: 'update', track: 'video', id: 'last', patch: { keyframes: { x: [{ t: 6, v: 0.6 }] } } }).present;
+  close(offset(updated, updated.overlayClips[1], 7), 0.5, 'the follower sees edits to the last tracked piece');
+  const deleted = R(split, { type: 'delete', track: 'video', id: 'source' }, { type: 'delete', track: 'video', id: 'last' });
+  assert.deepEqual(deleted.present.overlayClips[1].pin, { to: 'middle', anchorOffset: -3 });
+  assert.equal(R(deleted, { type: 'delete', track: 'video', id: 'middle' }).present.overlayClips[1].pin, undefined);
+
+  for (const range of [{ start: 3, end: 5 }, { start: 1, end: 3 }]) {
+    const cut = cutRanges(afterSourceSplit.present, [range], { ripple: true });
+    const reloaded = R(start(cut), { type: 'load', project: JSON.parse(JSON.stringify(cut)) }).present;
+    const retained = reloaded.overlayClips.at(-1);
+    for (const t of [4.25, 5, 5.75]) {
+      const originalTime = t + range.end - range.start;
+      close(offset(reloaded, retained, t), offset(p, follower, originalTime), `tracking source frame ${originalTime}s after removing ${range.start}–${range.end}s`);
+    }
+  }
+}
+
+{ // Dragging either audio edge preserves the gain on the retained source window.
+  const clip = { id: 'mic', mediaId: 's', start: 1, in: 0, out: 7, fadeIn: 4, fadeOut: 3 };
+  const p = normalizeProject({ media, audioClips: [clip], magnet: { audio: false } });
+  const trim = (edge, delta) => ({ type: 'trimClip', track: 'audio', id: 'mic', edge, delta });
+  const dragged = R(start(p), { type: 'beginGesture' }, trim('left', 4.5), trim('left', 2), { type: 'endGesture' });
+  const retained = dragged.present.audioClips[0];
+  assert.deepEqual([retained.start, retained.in, retained.out], [3, 2, 7]);
+  close(audioGain(retained, 1, 5), audioGain(clip, 3, 7), 'left drag keeps the fade in');
+  assert.deepEqual(R(dragged, { type: 'undo' }).present, p);
+  const right = R(start(p), trim('right', 1)).present.audioClips[0];
+  close(audioGain(right, 5, 6), audioGain(clip, 5, 7), 'right drag keeps the fade out');
+}
+
 console.log('timeline edit sync OK');

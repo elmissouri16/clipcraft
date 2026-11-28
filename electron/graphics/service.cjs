@@ -5,7 +5,7 @@
 //   preview.webm  transparent VP9 copy: what the preview plays (Chromium cannot play RLE, and
 //                 FFmpeg's own VP9 decoder drops alpha, so each format has its one job);
 //   meta.json     size, frame rate, frame count and render timings.
-// Graphics referenced by saved projects live here, so nothing is evicted automatically.
+// Projects store the recipe so the render can be rebuilt on demand.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const { execFile } = require('../system/childProcesses.cjs');
 const { GraphicImages, validateImages } = require('./images.cjs');
@@ -42,9 +42,8 @@ function validate(job) {
   return { code, inputs, fonts, images: validateImages(images), width: width + (width % 2), height: height + (height % 2), fps, frames: Math.max(1, Math.round(duration_sec * fps)) };
 }
 
-// The cache keeps at most this much; least recently used graphics go first. Graphics an open project
-// uses and anything used in the last few minutes are never removed; a removed graphic is drawn
-// again when a project that uses it opens (src/app/App.jsx).
+// Automatic pruning targets this total. Active renders and graphics in use are protected,
+// and newly rendered files have a grace period to reach their consumer.
 const CACHE_MAX_BYTES = 4 * 1024 ** 3, RECENT_MS = 10 * 60 * 1000;
 const dirSize = (dir) => { let n = 0; for (const f of fs.readdirSync(dir)) { try { n += fs.statSync(path.join(dir, f)).size; } catch {} } return n; };
 
@@ -73,6 +72,7 @@ class GraphicsService {
 
   // Quitting: every render stops and its partial folder goes now (the app is gone before the renders settle).
   abortAll() {
+    clearTimeout(this.pruneTimer);
     for (const { controller, work } of this.active.values()) {
       controller.abort();
       try { fs.rmSync(work, { recursive: true, force: true }); } catch { /* removed at the next start */ }
@@ -89,9 +89,25 @@ class GraphicsService {
     return { ...request, images: await this.images.prepare(refs, { side, signal }) };
   }
 
-  // Keys an open project uses, per owner (a window); they survive pruning and clearing.
-  setInUse(owner, keys) { if (keys?.length) this.inUse.set(owner, new Set(keys.map(String))); else this.inUse.delete(owner); }
-  protectedKeys() { return new Set([...this.inUse.values()].flatMap((set) => [...set])); }
+  // Each consumer reports its keys before opening files. Recheck the budget after a project switch
+  // or when a preview/export releases files, even when there are no new renders.
+  setInUse(owner, keys) {
+    if (keys?.length) this.inUse.set(owner, new Set(keys));
+    else this.inUse.delete(owner);
+    this.schedulePrune();
+  }
+
+  protectedKeys() {
+    const keys = new Set([...this.inUse.values()].flatMap(set => [...set]));
+    for (const job of this.active.values()) if (job.key) keys.add(job.key);
+    return keys;
+  }
+
+  schedulePrune(delay = 350) {
+    clearTimeout(this.pruneTimer);
+    this.pruneTimer = setTimeout(() => { try { this.prune(); } catch { /* cache maintenance is best-effort */ } }, delay);
+    this.pruneTimer.unref();
+  }
 
   // Cached graphics, least recently used first: [{ key, dir, bytes, used }].
   entries() {
@@ -101,17 +117,26 @@ class GraphicsService {
       try { const meta = path.join(dir, 'meta.json'); return { key, dir, bytes: dirSize(dir), used: fs.existsSync(meta) ? fs.statSync(meta).mtimeMs : 0 }; } catch { return null; }
     }).filter(Boolean).sort((a, b) => a.used - b.used);
   }
-  usage() { const all = this.entries(); return { entries: all.length, bytes: all.reduce((n, e) => n + e.bytes, 0) }; }
+  usage() {
+    const all = this.entries(), kept = this.protectedKeys();
+    const bytes = all.reduce((n, e) => n + e.bytes, 0);
+    const protectedBytes = all.reduce((n, e) => n + (kept.has(e.key) ? e.bytes : 0), 0);
+    return { entries: all.length, bytes, protectedBytes, clearableBytes: bytes - protectedBytes };
+  }
 
   // Remove least recently used graphics until the cache fits (or all removable ones, for Clear).
   prune({ all = false, keep = [] } = {}) {
     const keepSet = new Set([...this.protectedKeys(), ...keep]), list = this.entries();
     let bytes = list.reduce((n, e) => n + e.bytes, 0), removed = 0;
+    let nextExpiry = Infinity;
     for (const e of list) {
       if (!all && bytes <= this.maxBytes) break;
-      if (keepSet.has(e.key) || (!all && this.now() - e.used < RECENT_MS)) continue;
+      if (keepSet.has(e.key)) continue;
+      const delay = e.used + RECENT_MS - this.now();
+      if (!all && delay > 0) { nextExpiry = Math.min(nextExpiry, delay); continue; }
       fs.rmSync(e.dir, { recursive: true, force: true }); bytes -= e.bytes; removed++;
     }
+    if (!all && bytes > this.maxBytes && Number.isFinite(nextExpiry)) this.schedulePrune(Math.min(nextExpiry + 1, RECENT_MS));
     return { removed, ...this.usage() };
   }
   clear() { this.sweepParts(); return this.prune({ all: true }); }
@@ -129,11 +154,13 @@ class GraphicsService {
     const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
     this.active.set(token, { controller, work: null });
     try { return await this.renderOnce(request, { signal, onProgress, sampleTimes, wantSamples, token }); }
-    finally { this.active.delete(token); }
+    finally { this.active.delete(token); this.schedulePrune(); }
   }
 
   async renderOnce(request, { signal, onProgress, sampleTimes, wantSamples, token }) {
     const job = validate(await this.prepare(request, { signal })), key = this.key(job), dir = path.join(this.root, key);
+    signal.throwIfAborted();
+    this.active.get(token).key = key;
     const file = path.join(dir, 'graphic.mov'), preview = path.join(dir, 'preview.webm'), metaFile = path.join(dir, 'meta.json');
     let cached = fs.existsSync(file) && fs.existsSync(preview) && fs.existsSync(metaFile), stats;
     if (cached) {
@@ -149,8 +176,13 @@ class GraphicsService {
         await encodeGraphicPreview(this.ffmpegPath, out.file, path.join(work, 'preview.webm'), signal);
         stats.preview_ms = Date.now() - t;
         fs.writeFileSync(path.join(work, 'meta.json'), JSON.stringify({ version: VERSION, width: job.width, height: job.height, fps: job.fps, frames: job.frames, stats }));
-        fs.rmSync(dir, { recursive: true, force: true });
-        fs.renameSync(work, dir);
+        if (fs.existsSync(file) && fs.existsSync(preview) && fs.existsSync(metaFile)) {
+          // Another render of this same recipe finished first. Keep its files openable.
+          fs.rmSync(work, { recursive: true, force: true });
+        } else {
+          fs.rmSync(dir, { recursive: true, force: true });
+          fs.renameSync(work, dir);
+        }
       } catch (error) { fs.rmSync(work, { recursive: true, force: true }); throw error; }
       try { this.prune({ keep: [key] }); } catch {} // a full cache never fails a render
     }

@@ -1,5 +1,7 @@
 // Motion tracking, renderer side: the tracked path stored on a clip (clip.track, produced by
 // electron/media/track.cjs) and the pin that ties a follower clip to it (clip.pin = { to: <clip id> }).
+// A split source adds its new ID to pin.continuations. A split follower stores a timeline-relative
+// pin.anchorOffset so it still measures movement from the original start.
 //
 // Representation: the SOURCE clip keeps the path — { box, fps, points: [{ t, x, y, c }] } with t in the
 // clip's SOURCE seconds and x/y the target's center in fractions of the MEDIA frame (the same time base
@@ -15,7 +17,7 @@
 // fractions; each position passes through the source's crop, mirroring and live
 // transform before taking the stage-space delta. A reframed subject can therefore
 // remain stationary while a label attached to it also remains stationary.
-import { videoLayout, clipLen, freeLen } from "../../state/store.js";
+import { videoLayout, clipLen, clipEffectTime, freeLen } from "../../state/store.js";
 import { stateAt, hasMotion, MOTION_TOLERANCE } from './anim.js';
 
 export const CLIP_LISTS = [
@@ -96,30 +98,59 @@ export function mediaToStage(project, media, p) {
   return { x: (1 - fx) / 2 + p.x * fx, y: (1 - fy) / 2 + p.y * fy };
 }
 
-// The pin offset (project-frame fractions) a follower gets at timeline time tlT — { dx, dy }, zeros when
-// the pin is missing, dangling, or the anchor moment itself. fRef: { track, clip } of the follower.
-export function pinOffsetAt(project, fRef, tlT) {
-  const zero = { dx: 0, dy: 0 };
-  const pin = fRef?.clip?.pin;
-  if (!pin || !pin.to) return zero;
-  const src = findClipAnywhere(project, pin.to);
-  if (!src || !src.clip.track || !src.clip.track.points?.length) return zero;
-  const srcStart = clipStartTl(project, src.track, src.clip);
-  const fStart = clipStartTl(project, fRef.track, fRef.clip);
-  const media = src.clip.mediaId && (project.media || []).find((m) => m.id === src.clip.mediaId);
-  const p = trackAt(src.clip.track, srcTimeAt(src.clip, srcStart, tlT));
-  const p0 = trackAt(src.clip.track, srcTimeAt(src.clip, srcStart, fStart));
-  if (!p || !p0) return zero;
-  const len = clipLen(src.clip);
-  const stageAt = (point, time) => {
-    const transform = stateAt(src.clip, Math.max(0, Math.min(len, time - srcStart)), len).transform;
-    return sourceToStage(pictureGeometry(project, media, src.clip, transform), point.x, point.y);
+function clipStarts(project) {
+  let mainLayout;
+  return (track, clip) => {
+    if (track !== 'video') return clip.start || 0;
+    mainLayout ??= videoLayout(project.videoClips);
+    return mainLayout.find(row => row.clip.id === clip.id)?.start ?? 0;
   };
-  const now = stageAt(p, tlT), anchor = stageAt(p0, fStart);
+}
+
+export function pinStageSampler(project, pin, startAt = clipStarts(project)) {
+  const sources = pinTargets(pin).map(id => findClipAnywhere(project, id)).filter(src => src?.clip.track?.points?.length)
+    .map(src => {
+      const start = startAt(src.track, src.clip);
+      return { clip: src.clip, start, authoredStart: start + (src.clip.renderHandles?.before || 0) };
+    }).sort((a, b) => a.authoredStart - b.authoredStart);
+  if (!sources.length) return null;
+  return time => {
+    const { clip, start } = sources.findLast(src => src.authoredStart <= time + 1e-9) || sources[0];
+    const media = clip.mediaId && (project.media || []).find(m => m.id === clip.mediaId);
+    const point = trackAt(clip.track, srcTimeAt(clip, start, time));
+    const len = clipLen(clip);
+    const transform = stateAt(clip, Math.max(0, Math.min(len, time - start)), len).transform;
+    return sourceToStage(pictureGeometry(project, media, clip, transform), point.x, point.y);
+  };
+}
+
+// The pin offset (project-frame fractions) a follower gets at timeline time tlT.
+export function pinOffsetAt(project, fRef, tlT) {
+  const pin = fRef?.clip?.pin;
+  const startAt = clipStarts(project);
+  const stageAt = pinStageSampler(project, pin, startAt);
+  if (!stageAt) return { dx: 0, dy: 0 };
+  // Source handles only extend the blend. Anchor tracking at the authored start.
+  const anchorOffset = Number.isFinite(pin.anchorOffset) ? pin.anchorOffset : 0;
+  const fStart = startAt(fRef.track, fRef.clip) + (fRef.clip.renderHandles?.before || 0) + anchorOffset;
+  const anchor = Number.isFinite(pin.anchorPosition?.x) && Number.isFinite(pin.anchorPosition?.y)
+    ? pin.anchorPosition : stageAt(fStart);
+  const now = stageAt(tlT);
   return { dx: now.x - anchor.x, dy: now.y - anchor.y };
 }
 
 export const hasPin = (clip) => !!(clip && clip.pin && clip.pin.to);
+
+export function pinTargets(pin) {
+  return pin?.to ? [pin.to, ...(Array.isArray(pin.continuations) ? pin.continuations : [])] : [];
+}
+
+export function withPinTargets(pin, targets) {
+  const [to, ...continuations] = new Set(targets);
+  if (!to) return undefined;
+  const { continuations: previous, ...rest } = pin;
+  return { ...rest, to, ...(continuations.length ? { continuations } : {}) };
+}
 
 // stateAt with the pin offset applied (the follower's own animation/keyframes first, the track on top).
 export function stateAtPinned(project, fRef, lt, len) {
@@ -142,7 +173,7 @@ export function frozenAppearance(project, track, clip, localTime, length) {
     'effects', 'pluginEffects', 'fxRegions', 'fxStrength']) {
     if (clip[key] !== undefined) look[key] = clip[key];
   }
-  return { ...look, ...stateAtPinned(project, { track, clip }, localTime, length), frozenEffectTime: clip.frozenEffectTime ?? localTime };
+  return { ...look, ...stateAtPinned(project, { track, clip }, localTime, length), frozenEffectTime: clipEffectTime(clip, localTime) };
 }
 
 // ---- Export curves ----
@@ -212,20 +243,37 @@ export function motionDataPinned(project) {
   return out;
 }
 
-// The project with every pin that points at one of `removedIds` (or at a clip that no longer has a
-// track) taken off its followers. Returns the same object when nothing changed.
-export function cleanPins(project, removedIds = new Set()) {
+function mapPins(project, update) {
   let changed = false;
   const lists = {};
   for (const [, key] of CLIP_LISTS) {
     lists[key] = (project[key] || []).map((c) => {
       if (!hasPin(c)) return c;
-      const src = removedIds.has(c.pin.to) ? null : findClipAnywhere(project, c.pin.to);
-      if (src && src.clip.track?.points?.length) return c;
+      const next = update(c.pin);
+      if (next === c.pin) return c;
       changed = true;
       const { pin, ...rest } = c;
-      return rest;
+      return next ? { ...rest, pin: next } : rest;
     });
   }
   return changed ? { ...project, ...lists } : project;
+}
+
+// Discard missing segments. A pin stays attached while any of its source remains.
+export function cleanPins(project, removedIds = new Set()) {
+  return mapPins(project, pin => {
+    const targets = pinTargets(pin);
+    const remaining = targets.filter(id => !removedIds.has(id) && findClipAnywhere(project, id)?.clip.track?.points?.length);
+    return remaining.length === targets.length ? pin : withPinTargets(pin, remaining);
+  });
+}
+
+export function followSplitPins(project, leftId, rightId) {
+  return mapPins(project, pin => {
+    const targets = pinTargets(pin);
+    const index = targets.indexOf(leftId);
+    if (index < 0) return pin;
+    targets.splice(index + 1, 0, rightId);
+    return withPinTargets(pin, targets);
+  });
 }

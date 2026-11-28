@@ -7,6 +7,8 @@ import { createToolRunner, summarizeProject, TOOL_DECLARATIONS } from "../../../
 import { createToolCatalog, TOOL_GROUPS } from "../../../src/features/agent/toolCatalog.js";
 import geminiTts from "../../../electron/audio/geminiTts.cjs";
 import { clearsFailure, editTarget, failureTargets, pruneFailures, unresolvedReport } from "../../../src/features/agent/runAgent.js";
+import { createToolHost } from "../../../src/features/agent/toolHost.js";
+import { nativeTools } from "../../../src/features/agent/runNativeAgent.js";
 
 let state = {
   past: [], future: [],
@@ -384,6 +386,67 @@ assert.ok(!clearsFailure('op-1', failed, 'add_sound', { sound_id: 's1', retry_of
   const report = unresolvedReport(failures);
   assert.deepEqual(report.unresolved_operations.map((o) => o.failed_operation_id), ['b', 'c']);
   assert.match(report.error, /2 failed operations not resolved: b \(add_text\)/); assert.match(report.how_to_resolve, /retry_of/);
+}
+
+// A project switch resets verification to the new template. It must compare
+// only changes made after creation and keep those changes in the new undo group.
+{
+  const picture = { id: 'frame', mediaId: 'old', in: 0.2, out: 2, speed: 1, transform: { scale: 0.8 } };
+  const template = normalizeProject({
+    id: 'new-template-project', name: 'New template project', width: 1920, height: 1080,
+    media: [{ id: 'old', type: 'image', width: 320, height: 180 }, { id: 'portrait', type: 'image', width: 180, height: 320 }],
+    videoClips: [picture],
+    textClips: [{ id: 'title', text: 'Original', start: 0, duration: 1, size: 22 }],
+    template: { version: 1, title: 'Template', fields: [
+      { track: 'video', clipId: 'frame', kind: 'image', label: 'Photo' },
+      { track: 'text', clipId: 'title', kind: 'text', label: 'Headline' },
+    ] },
+  });
+  let editor = { past: [], future: [], present: normalizeProject({ id: 'source-project' }) };
+  const apply = action => { editor = historyReducer(editor, action); };
+  apply({ type: 'beginAgentEdit', token: 'template-test' });
+  const ctx = {
+    getProject: () => editor.present,
+    dispatch: action => apply({ ...action, agentToken: 'template-test' }),
+    editActive: () => editor.agentEdit?.token === 'template-test',
+    settle: async () => {},
+    api: { agentInspectFrames: async req => ({
+      revision: req.revision, frames: req.times_sec.map(time_sec => ({ id: String(time_sec), source: 'timeline', time_sec })),
+    }) },
+    createProjectFromTemplate: async () => {
+      apply({ type: 'load', project: template });
+      apply({ type: 'beginAgentEdit', token: 'template-test' });
+      return { created: template.id };
+    },
+  };
+  const host = createToolHost({ ctx, contents: [], onEvent: () => {}, isCanceled: () => false, requestId: 'template-test', ...nativeTools('codex-sdk') });
+  const invoke = (name, args = {}) => host.enqueue({ name, args });
+  const created = await invoke('create_project_from_template', { template_id: 'saved-template' });
+  assert.equal(created.created, template.id);
+  assert.equal(host.changed(), false);
+  const before = editor.present;
+  const { fields: [photo, title] } = await invoke('list_template_fields');
+  const textEdit = { field_id: title.field_id, text: 'Replacement' };
+  const refused = await invoke('fill_template_fields', { fields: [textEdit, { field_id: photo.field_id, media_id: 'missing' }] });
+  assert.ok(refused.error);
+  assert.equal(editor.present, before);
+  const filled = await invoke('fill_template_fields', {
+    fields: [textEdit, { field_id: photo.field_id, media_id: 'portrait' }], retry_of: refused.failed_operation_id,
+  });
+  assert.ok(filled.changed, JSON.stringify(filled));
+  assert.equal(editor.present.textClips[0].size, 22);
+  assert.equal(editor.present.textClips[0].text, 'Replacement');
+  assert.equal(editor.present.videoClips[0].in, 0.2);
+  assert.equal(editor.present.videoClips[0].out, 2);
+  assert.equal(editor.present.videoClips[0].mediaId, 'portrait');
+  assert.deepEqual(editor.present.videoClips[0].transform, before.videoClips[0].transform);
+  assert.equal((await invoke('complete_edit')).review_required, true);
+  assert.equal((await invoke('complete_edit')).ready, true);
+  apply({ type: 'endAgentEdit', token: 'template-test' });
+  apply({ type: 'undo' });
+  assert.equal(editor.present.id, template.id);
+  assert.equal(editor.present.textClips[0].text, 'Original');
+  assert.equal(editor.present.videoClips[0].mediaId, 'old');
 }
 
 console.log(`AGENT TOOLS OK (${names.length} tools)`);

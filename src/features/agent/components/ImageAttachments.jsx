@@ -9,7 +9,9 @@ function AttachedImage({ image, onRemove }) {
     window.api.agentImagePreview?.(image.id).then(result => { if (current) setPreview(result); }).catch(() => { if (current) setPreview({ error: t('pilot.image_preview_unavailable') }); });
     return () => { current = false; };
   }, [image.id]);
-  return <div className={`pilot-image${preview?.error ? ' is-unavailable' : ''}`} title={preview?.error || `${image.name} · ${image.width} × ${image.height}`}>
+  const layers = image.annotation?.layers.map(layer => `${layer.layer_name} · ${layer.name || layer.text || layer.clip_id}`) || [];
+  const title = [`${image.name} · ${image.width} × ${image.height}`, ...layers].join('\n');
+  return <div className={`pilot-image${preview?.error ? ' is-unavailable' : ''}`} title={preview?.error || title}>
     {preview?.url ? <img src={preview.url} alt={image.name} draggable={false} /> : <span className="pilot-image-placeholder"><Image size={18} /></span>}
     <span className="pilot-image-name">{image.name}</span>
     {onRemove && <button type="button" className="pilot-image-remove" aria-label={t('pilot.remove_image', { name: image.name })} onClick={() => onRemove(image.id)}><X size={12} /></button>}

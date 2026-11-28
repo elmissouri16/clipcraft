@@ -17,9 +17,9 @@ import PluginWorkbench from '../features/plugins/components/PluginWorkbench.jsx'
 import {useExtensionUi,extensionUiError} from '../features/plugins/useExtensionUi.js';
 import {refreshPluginEffects,subscribePluginEffects,pluginEffectsRevision,assertPluginEffects} from '../features/plugins/effectRegistry.js';
 import { useMemo, useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { createTimelineAttachment } from '../features/agent/timelineContext.js';
+import { captureAnnotationContext, createTimelineAttachment } from '../features/agent/timelineContext.js';
 import { recentEntryFor } from './recents.js';
-import { LAYERED, LINK_FILE_SLACK, IMAGE_DEFAULT, openLayer, canvasFor, clipLocked, clipLayer, emptyProject, exportDuration, findClipIn, findLinkPartner, linkPairBatch, freeLen, historyReducer, isLayerLocked, layerCount, layerFree, layerName, layerOf, levelCopyState, lockedMediaUse, reverseSourceUsed, markerNear, normalizeProject, parseEffectKey, pickAttributes, prepareProjectAction, projectDuration, renderable, setPlaybackQuality, toFileUrl, trimActions, uid, videoClipAt, videoLayout } from "../state/store.js";
+import { LAYERED, LINK_FILE_SLACK, IMAGE_DEFAULT, openLayer, canvasFor, clipLocked, clipLayer, emptyProject, exportDuration, findClipIn, findLinkPartner, linkPairBatch, freeLen, historyReducer, isLayerLocked, layerCount, layerFree, layerName, layerOf, levelCopyState, lockedMediaUse, reverseSourceUsed, markerNear, normalizeProject, parseEffectKey, pickAttributes, playheadTrimTarget, prepareProjectAction, projectDuration, renderable, setPlaybackQuality, toFileUrl, trimActions, uid, videoClipAt, videoLayout } from "../state/store.js";
 import HomeScreen, { PRESETS } from './components/HomeScreen.jsx';
 import { ExternalAgentApproval, ExternalAgentBadge } from './components/ExternalAgent.jsx';
 import { useExternalAgent } from './useExternalAgent.js';
@@ -34,7 +34,7 @@ import ErrorBoundary from "../components/ui/ErrorBoundary.jsx";
 import {
   MessageSquarePlus, ScanLine, AudioLines, CircleAlert, ClipboardPaste, Copy, CopyPlus, Crop, Crosshair, Eraser, Eye, EyeOff, FileAudio, FlipHorizontal2, Gauge, Info, Layers, Link2, ListChecks, Loader2, Paintbrush, PanelBottom, Pin, PinOff, Pipette, Repeat, Rewind, RotateCcw, RotateCw, Scissors, ScissorsLineDashed, Snowflake, Sparkles, Split, Trash2, Unlink,
 } from 'lucide-react';
-import { fillSlot, renderTemplateGraphic, replaceTemplatePhoto, templateCandidates, templateFields, withTemplateGraphicSources } from "../features/templates/templates.js";
+import { fillSlot, prepareTemplateFieldEdit, renderTemplateGraphic, templateCandidates, templateFields, withTemplateGraphicSources } from "../features/templates/templates.js";
 import { SaveTemplateDialog } from '../features/templates/components/TemplateDialog.jsx';
 import PhotoFieldDialog from '../features/templates/components/PhotoFieldDialog.jsx';
 import { frozenGraphicRecipe, photoInputKey } from '../../shared/graphicPhotoInputs.mjs';
@@ -58,7 +58,7 @@ import SpeedDialog from "../features/timeline/components/SpeedDialog.jsx";
 import Inspector from "../features/inspector/components/Inspector.jsx";
 import ExportDialog from "../features/export/components/ExportDialog.jsx";
 import { EXPORT_PRESETS, resolveExport, settingsPatch, storedExportSettings } from "../features/export/exportQuality.js";
-import { exportRenderPlan, includeTimelineTail } from '../features/export/renderPlan.js';
+import { coverFrameTime, exportRenderPlan, includeTimelineTail } from '../features/export/renderPlan.js';
 import { agentExportPlan } from '../features/export/agentExport.js';
 import { ExportProgress, exportStages, readExportProfile } from '../features/export/exportProgress.js';
 import { serializeProject, serializeProjectParts } from '../state/projectSerialization.js';
@@ -67,7 +67,7 @@ import { projectDoc, projectChat, classifyChange, mergeChat, sameDoc } from '../
 import CloseDialog from './components/CloseDialog.jsx';
 import TopBar from './components/TopBar.jsx';
 import SettingsDialog from './components/SettingsDialog.jsx';
-import { actionFor, setActiveKeymap, WORKS_IN_FIELDS } from './keymap.js';
+import { actionFor, setActiveKeymap, shortcutHint, WORKS_IN_FIELDS } from './keymap.js';
 import { showAlert, askConfirm } from './dialogs.js';
 import { AboutDialog } from './components/About.jsx';
 import ScreenRecordDialog from "../features/recording/components/ScreenRecordDialog.jsx";
@@ -79,7 +79,7 @@ import { renderTextFrames } from "../features/export/exportText.js";
 import { fxWork, renderFxPass } from "../features/export/fxExport.js";
 import { TEXT_TEMPLATES } from "../features/text/catalog.js";
 import { allFonts,fontsReady } from "../features/text/fonts.js";
-import { activeGraphicMedia, graphicOutdated, graphicsToRestore, isGraphicMedia, redrawGraphicAction, renderGraphicMedia, restoreGraphicMedia } from '../features/graphics/graphicMedia.js';
+import { activeGraphicMedia, graphicsToRestore, restoreGraphicMedia, restoredGraphicAction } from '../features/graphics/graphicMedia.js';
 import { graphicEdits } from '../features/graphics/graphicEdits.js';
 import { t, tn } from '../i18n/index.js';
 import { catalogName } from '../i18n/catalog.js';
@@ -99,17 +99,27 @@ export default function App() {
 
   const [state, reduceDispatch] = useReducer(historyReducer, { past: [], present: emptyProject(), future: [] });
   const [projectLoadVersion, setProjectLoadVersion] = useState(0);
+  const [craftMountKey, setCraftMountKey] = useState(null);
+  const [frameAnnotation, setFrameAnnotation] = useState(null);
+  const annotationRequest = useRef(null);
+  const annotationDraft = useRef(null);
+  const closeAnnotation = useCallback(() => {
+    annotationRequest.current = null;
+    setFrameAnnotation(null);
+  }, []);
   const loadVersionRef = useRef(projectLoadVersion);
   loadVersionRef.current = projectLoadVersion;
   const dispatch = useCallback((action) => {
     // Opening a saved file can replace the same project id. Remount its chat too,
     // so the file's conversations win over the previous in-memory copy.
     if (action.type === 'load') {
+      closeAnnotation();
       setProjectLoadVersion((n) => n + 1);
+      setCraftMountKey(action.craftMountKey ?? null);
       setPlaying(false);setTime(0);clockRef.current.playing = false;
     }
     reduceDispatch(action);
-  }, []);
+  }, [closeAnnotation]);
   const project = state.present;
   const [time, setEditorTime] = useState(0);
   // Shared playback clock: Preview (writer) publishes { time, stamp, playing, rate } every
@@ -226,7 +236,7 @@ export default function App() {
   });
   const recentsRef = useRef(recents);
   recentsRef.current = recents;
-  const [seqAsk, setSeqAsk] = useState(null); // { media, mismatch, proceed }: sequence mismatch waiting for the user
+  const [seqAsk, setSeqAsk] = useState(null); // sequence mismatch waiting for the user
   const storeRecents = (list) => {
     setRecents(list);
     try { localStorage.setItem('clipcraft.recents', JSON.stringify(list)); } catch { /* storage full: recents just don't persist */ }
@@ -540,38 +550,37 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaKey]);
 
-  // Graphics follow the canvas: a new size or frame rate draws them again, and so does opening a
-  // project whose cached graphic files are gone. Not a separate Undo step (the change that caused it
-  // is); during an agent request it belongs to the agent's edit instead of interrupting it.
-  const graphicsKey = project.media.filter(isGraphicMedia).map((m) => m.id).join(',');
-  // The cache never removes the graphics this project uses.
-  const graphicCacheKeys = project.media.filter(isGraphicMedia).map((m) => m.graphic?.key).filter(Boolean).join(',');
-  useEffect(() => { window.api.graphicsInUse?.(graphicCacheKeys ? graphicCacheKeys.split(',') : []); }, [graphicCacheKeys]);
-  const redrawing = useRef(new Set());
+  const [peekId, setPeekId] = useState(null);
+  // Library-only recipes stay in the project and acquire a render when previewed or placed.
+  const activeGraphics = activeGraphicMedia(project, peekId);
+  const graphicCacheKeys = activeGraphics.map(m => m.graphic.key).filter(Boolean).join(',');
+  const graphicsKey = activeGraphics.map(m => m.id).join(',');
+  useEffect(() => {
+    window.api.graphicsInUse?.(graphicCacheKeys ? graphicCacheKeys.split(',') : []).catch(() => {});
+  }, [graphicCacheKeys, projectLoadVersion]);
+  const graphicRestore = useRef(Promise.resolve());
   useEffect(() => graphicEdits.connect({ getProject: () => projectRef.current, getGesture: () => !!historyRef.current.gestureStart,
     dispatch, api: window.api }), []);
   const graphicDraftKey = [...project.videoClips, ...(project.overlayClips || [])].filter(c => c.graphicDraft)
     .map(c => `${c.id}:${c.mediaId}:${c.in}:${c.out}:${c.speed || 1}:${JSON.stringify(c.graphicDraft)}`).join('|');
   useEffect(() => { graphicEdits.sync(); }, [project.id, projectLoadVersion, project.width, project.height, project.fps, graphicDraftKey, !!state.gestureStart]);
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const graphics = projectRef.current.media.filter(isGraphicMedia);
-      if (!graphics.length || !window.api.renderGraphic) return;
-      const missing = new Set((await window.api.graphicsMissing?.(graphics.map((m) => ({ id: m.id, path: m.path, preview: m.proxy, portable: projectRef.current.portableMedia === true })))) || []);
-      for (const m of graphics) {
-        if (cancelled || redrawing.current.has(m.id) || !(missing.has(m.id) || graphicOutdated(m, projectRef.current))) continue;
-        redrawing.current.add(m.id);
+    const controller = new AbortController(), { signal } = controller;
+    const snapshot = projectRef.current;
+    graphicRestore.current = (async () => {
+      const missing = await graphicsToRestore(window.api, snapshot, activeGraphics);
+      for (const item of missing) {
+        if (signal.aborted) return;
         try {
-          const out = await renderGraphicMedia({ api: window.api, project: projectRef.current, code: m.graphic.code, inputs: m.graphic.inputs || {},
-            fonts: m.graphic.fonts || [], duration_sec: m.duration, name: m.name, requestId: `auto-${m.id}` });
-          if (out.error || !projectRef.current.media.some((x) => x.id === m.id)) continue;
-          const token = historyRef.current.agentEdit?.token;
-          dispatch({ ...redrawGraphicAction(projectRef.current, m, out.media), transient: true, ...(token ? { agentToken: token } : {}) });
-        } finally { redrawing.current.delete(m.id); }
+          const media = await restoreGraphicMedia(window.api, snapshot, item, `auto-${item.id}`, signal);
+          if (projectLoadVersion !== loadVersionRef.current) return;
+          dispatch(restoredGraphicAction(snapshot, item, media));
+        } catch (error) {
+          if (!signal.aborted) console.warn('Could not restore motion graphic', error);
+        }
       }
-    })();
-    return () => { cancelled = true; };
+    })().catch(error => { if (!signal.aborted) console.warn('Could not check motion graphics', error); });
+    return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, projectLoadVersion, project.width, project.height, project.fps, graphicsKey]);
 
@@ -617,7 +626,6 @@ export default function App() {
 
   // Media item watched in the player before it is on the timeline (click a card in the Media panel). Seeking or
   // playing the project goes back to it.
-  const [peekId, setPeekId] = useState(null);
   const peek = useCallback((id) => { setPlaying(false); setPeekId(id); }, []);
   // Library (pack / Generated) item watched in the player before adding it — the same
   // MediaPeek surface, fed a media-shaped object that carries its own add target
@@ -627,12 +635,14 @@ export default function App() {
 
   const [seekVer, setSeekVer] = useState(0);
   const seek = useCallback((t) => {
+    if (annotationRequest.current) return;
     setPeekId(null);
     setTime(Math.max(0, t));
     setSeekVer((v) => v + 1);
   }, []);
 
   const togglePlay = useCallback(() => {
+    if (annotationRequest.current) return;
     setPeekId(null);
     if (playing) return setPlaying(false);
     if (readTime() >= duration - 0.05) setTime(0);
@@ -647,14 +657,21 @@ export default function App() {
     return ok;
   };
 
-  const importMedia = async () => addItems(await window.api.importMedia());
+  const importMedia = async () => {
+    const still = projectStamp();
+    const items = await window.api.importMedia();
+    if (still()) addItems(items);
+  };
 
   const onDrop = async (e) => {
     e.preventDefault();
     setDragOver(false);
     if (isInternal(e)) return;
     const files = [...e.dataTransfer.files];
-    if (files.length) addItems(await window.api.probeFiles(files));
+    if (!files.length) return;
+    const still = projectStamp();
+    const items = await window.api.probeFiles(files);
+    if (still()) addItems(items);
   };
 
   // Drop from an asset panel onto the timeline (info: { lane, time, index, clipId } from Timeline).
@@ -670,7 +687,7 @@ export default function App() {
       if (!vClip || project.videoClips[0].id === clipId) return; // transitions live between main-track clips only
       patch = { transition: { type: payload.id, duration: payload.duration || 0.5 } };
     }
-    dispatch({ type: 'update', track, id: clipId, patch });
+    dispatch({ type: 'update', track, id: clipId, patch, preferTransitionHandles: payload.kind === 'transition' });
     setSelection({ track, id: clipId });
   };
 
@@ -705,7 +722,10 @@ export default function App() {
   };
 
   const dropFiles = async (files, info) => {
-    const items = addItems(await window.api.probeFiles(files));
+    const still = projectStamp();
+    const probed = await window.api.probeFiles(files);
+    if (!still()) return;
+    const items = addItems(probed);
     // One sequence question per drop, for the first picture/video in it (overlay drops are exempt).
     const firstPic = info.lane === 'overlay' ? null : items.find((m) => m.type === 'video' || m.type === 'image');
     guardAdd(firstPic, () => {
@@ -732,11 +752,48 @@ export default function App() {
   };
 
   // The open project at the start of a slow add (download, synthesis, probe, recording), like clipJob:
-  // its result lands only in that project. Opened another meanwhile: the result is dropped (any
-  // downloaded or recorded file stays on disk).
+  // its result belongs to the same editor session.
   const projectStamp = () => {
-    const pid = projectRef.current.id, version = loadVersionRef.current;
-    return () => projectRef.current.id === pid && loadVersionRef.current === version;
+    const pid = projectRef.current.id, version = loadVersionRef.current, view = screenRef.current;
+    return () => projectRef.current.id === pid && loadVersionRef.current === version && screenRef.current === view;
+  };
+  const startAnnotation = (event) => {
+    if (annotationRequest.current) return;
+    const snapshot = projectRef.current;
+    const fps = snapshot.fps || 30;
+    const duration = projectDuration(snapshot);
+    if (!duration) return;
+    const rawTime = Math.max(0, readTime());
+    const time = Math.max(0, Math.min(Math.floor(rawTime * fps + 1e-7), Math.ceil(duration * fps) - 1)) / fps;
+    annotationRequest.current = { time, trigger: event.currentTarget };
+    setPlaying(false);
+    clockRef.current.playing = false;
+    setTime(time);
+    setSeekVer(value => value + 1);
+    setFrameAnnotation({ time });
+  };
+  const captureSharedAnnotation = async () => {
+    const request = annotationRequest.current;
+    if (!request) return null;
+    const snapshot = projectRef.current, { time } = request;
+    if (request.cached && samePreparationDocument(request.cached.snapshot, snapshot)) return request.cached.frame;
+    const still = projectStamp();
+    const picture = renderable(snapshot);
+    const visibleDraft = videoLayout(picture.videoClips).some(({ clip, start, end }) => clip.graphicDraft && time >= start && time < end) ||
+      picture.overlayClips?.some(clip => clip.graphicDraft && time >= clip.start && time < clip.start + clipLen(clip));
+    if (visibleDraft) throw Error(t('annotation.graphics_pending'));
+    if (!window.api.captureAnnotationFrame) throw Error(t('annotation.restart_required'));
+    const context = captureAnnotationContext(snapshot, picture, time);
+    const frame = { ...await window.api.captureAnnotationFrame(projectDoc(snapshot), time), context };
+    if (!still() || annotationRequest.current !== request) return null;
+    if (!samePreparationDocument(snapshot, projectRef.current)) throw Error(t('annotation.timeline_changed'));
+    request.cached = { snapshot, frame };
+    return frame;
+  };
+  const dismissAnnotation = () => {
+    const trigger = annotationRequest.current?.trigger;
+    closeAnnotation();
+    requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
   };
   // A sound from the audio library: one media item per file (reused), clip on the Audio track at the playhead.
   const libraryAdd = async (item) => {
@@ -836,7 +893,7 @@ export default function App() {
       const firstClip = !(p.videoClips || []).some((c) => !c.gap);
       if (!(firstClip && !p.ratioLocked)) {
         const mm = mismatchFor(p, media);
-        if (mm) { setSeqAsk({ media, mismatch: mm, proceed }); return; }
+        if (mm) { setSeqAsk({ media, mismatch: mm, proceed, still: projectStamp() }); return; }
       }
     }
     proceed();
@@ -844,7 +901,7 @@ export default function App() {
   const resolveSeq = (change) => {
     const ask = seqAsk;
     setSeqAsk(null);
-    if (!ask) return;
+    if (!ask?.still()) return;
     if (change) {
       const patch = sequencePatchFor(ask.media);
       if (patch) dispatch({ type: 'setProject', patch });
@@ -881,9 +938,12 @@ export default function App() {
     if (reverseSourceUsed(p, id)) { showAlert(t('app.media_reverse_source', { name: m.name })); return; }
     const lockedUse = lockedMediaUse(p, id);
     if (lockedUse) { showAlert(t('app.media_on_locked_layer', { name: m.name, layer: layerName(p, lockedUse.track, lockedUse.layer) })); return; }
+    const prepared = prepareProjectAction(p, { type: 'removeMedia', id });
+    if (prepared.project === p) { showAlert(t('app.media_removal_timing_refused')); return; }
     const used = [p.videoClips, p.overlayClips || [], p.audioClips, p.customClips || []].reduce((n, list) => n + list.filter((c) => c.mediaId === id).length, 0);
     if (used && !askConfirm(tn('app.media_used_by_clips', used, { name: m.name }), t('home.remove'))) return;
-    dispatch({ type: 'removeMedia', id });
+    finishTimelineTrim.current?.();
+    dispatch(prepared.action);
   };
   // Locate…: an offline item is pointed at its file again (its id and clips stay); other offline items from the
   // same old folder follow when their files sit at the same relative place under the new folder. One Undo step.
@@ -1033,21 +1093,32 @@ export default function App() {
     if (!current) return;
     const many = selectedPictures(project, selection);
     if (many.length > 1 && isLookPatch(patch)) dispatch(lookAction(many, current.clip, patch));
-    else dispatch({ type: 'update', track: current.track || 'video', id: current.clip.id, patch });
+    else dispatch({ type: 'update', track: current.track || 'video', id: current.clip.id, patch, preferTransitionHandles: !!patch.transition });
   };
 
+  const finishTimelineTrim = useRef(null);
+  // A split or delete changes the clip a held trim is editing. Finish that
+  // trim first so another pointer move cannot restore its old clip geometry.
   const split = useCallback(() => {
     if (selection?.track === 'custom-track') return;
+    finishTimelineTrim.current?.();
     const at = readTime();if(selection?.track==='custom'){dispatch({type:'customTimeline',base:projectRef.current,catalogRevision:customTypesRevision(),operations:[{type:'split-clip',id:selection.id,newId:'xc-'+crypto.randomUUID(),at_sec:at}]});return;}
     if (selection?.items) {
       // Several clips: every selected clip under the playhead is cut, one undo step for all of
       // them (a linked partner is cut by its pair, so the second half of a pair is skipped).
       const p = projectRef.current, seen = new Set();
+      const main = new Map(videoLayout(p.videoClips).map(row => [row.clip.id, row]));
       dispatch({ type: 'beginGesture', group: true });
       for (const it of selection.items) {
         if (seen.has(`${it.track}:${it.id}`)) continue;
-        const partner = findLinkPartner(p, findClipIn(p, it.track, it.id));
-        if (partner) seen.add(`${partner.track}:${partner.clip.id}`);
+        const clip = findClipIn(p, it.track, it.id);
+        const partner = findLinkPartner(p, clip);
+        if (partner) {
+          const span = it.track === 'video' ? main.get(it.id) : { start: clip.start, end: clip.start + freeLen(it.track, clip) };
+          // An offset partner may be the only member under the playhead.
+          if (at <= span.start || at >= span.end) continue;
+          seen.add(`${partner.track}:${partner.clip.id}`);
+        }
         dispatch({ type: 'split', track: it.track, id: it.id, t: at, newId: uid() });
       }
       dispatch({ type: 'endGesture', group: true });
@@ -1061,36 +1132,33 @@ export default function App() {
     if (tgt) dispatch({ type: 'split', track: tgt.track, id: tgt.id, t: at, newId: uid() });
   }, [selection, project, time]);
 
-  // Delete everything left (or right) of the playhead in the selected clip when the playhead is inside it,
-  // otherwise in the main-track clip under the playhead.
+  // A selected clip owns Q/W. With an empty selection the Main clip can be targeted.
   const trimSide = useCallback((side) => {
     if (selection?.track === 'custom-track' || selection?.track === 'custom') return;
-    const targets = [];
-    if (selection) targets.push(selection);
-    const v = videoClipAt(project, readTime());
-    if (v && !(selection && selection.id === v.clip.id)) targets.push({ track: 'video', id: v.clip.id });
-    for (const tgt of targets) {
-      const newId = uid();
-      const actions = trimActions(project, { track: tgt.track, id: tgt.id, t: readTime(), side, newId });
-      if (!actions.length) continue;
-      // Split + delete land as ONE undo step.
-      dispatch({ type: 'beginGesture', group: true });
-      actions.forEach((a) => dispatch(a));
-      dispatch({ type: 'endGesture', group: true });
-      setSelection(side === 'right' ? { track: tgt.track, id: tgt.id } : { track: tgt.track, id: newId });
-      return;
-    }
+    finishTimelineTrim.current?.();
+    const at = readTime();
+    const tgt = playheadTrimTarget(project, selection, at);
+    if (!tgt) return;
+    const newId = uid();
+    const [action] = trimActions(project, { track: tgt.track, id: tgt.id, t: at, side, newId });
+    if (!action) return;
+    dispatch(action);
+    setSelection({ track: tgt.track, id: side === 'right' ? tgt.id : newId });
   }, [selection, project, time]);
 
   // Add a marker at the playhead, or remove the one that is already there.
   const toggleMarker = useCallback(() => {
-    const near = markerNear(project.markers, readTime());
+    const at = readTime();
+    const near = markerNear(project.markers, at);
+    dispatch({ type: 'beginGesture', group: true });
     if (near) dispatch({ type: 'removeMarker', id: near.id });
-    else dispatch({ type: 'addMarker', id: uid(), time: readTime() });
+    else dispatch({ type: 'addMarker', id: uid(), time: at });
+    dispatch({ type: 'endGesture', group: true });
   }, [project.markers, time]);
 
   const remove = useCallback(() => {
     if (!selection) return;
+    finishTimelineTrim.current?.();
     const removeOne = (sel) => {
       if(['custom','custom-track'].includes(sel.track)){dispatch({type:'customTimeline',base:projectRef.current,catalogRevision:customTypesRevision(),operations:[{type:sel.track==='custom'?'delete-clip':'delete-track',id:sel.id,...(sel.track==='custom-track'?{removeClips:true}:{})}]});return;}
       if (sel.track === 'transition') dispatch({ type: 'update', track: 'video', id: sel.id, patch: { transition: null } });
@@ -1132,10 +1200,14 @@ export default function App() {
   const selectedClipboardItems = () => {
     if (!selection) return [];
     const items = new Map();
+    let main;
     const add = (track, clip) => {
       if (!clip || clip.gap) return false;
+      if (track === 'video') main ??= videoLayout(project.videoClips);
+      const row = track === 'video' ? main.find(({ clip: item }) => item.id === clip.id) : null;
       items.set(clip.id, {
-        track, clip, projectId: project.id, start: clipStartTl(project, track, clip),
+        track, clip, projectId: project.id, start: row?.start ?? clipStartTl(project, track, clip),
+        ...(row?.index > 0 ? { previousMainId: main[row.index - 1].clip.id } : {}),
         media: project.media.find(m => m.id === clip.mediaId),
         originalMedia: clip.reversed && project.media.find(m => m.id === clip.reversed.mediaId),
       });
@@ -1160,6 +1232,7 @@ export default function App() {
       .map(({ track, clip }) => ({ type: 'delete', track, id: clip.id }));
     const prepared = prepareProjectAction(project, { type: 'batch', actions });
     if (prepared.project === project) return;
+    finishTimelineTrim.current?.();
     setClipboard(items);
     dispatch(prepared.action);
     setSelection(null);
@@ -1173,6 +1246,7 @@ export default function App() {
     const items = clipboard.map(item => ({ ...item, newId: uid() }));
     const prepared = prepareProjectAction(p, { type: 'pasteSelection', items, at: readTime() });
     if (prepared.project === p) { showAlert(t('app.paste_position_refused')); return; }
+    finishTimelineTrim.current?.();
     dispatch(prepared.action);
     setSelection(makeSelection(items.map(({ track, newId }) => ({ track, id: newId }))));
   };
@@ -1692,7 +1766,7 @@ export default function App() {
           onClick: () => { const t = c.transform || {}; dispatch({ type: 'update', ...sel, patch: { transform: { ...t, rot: ((t.rot || 0) + 90) % 360 } } }); } });
     }
     items.push('sep');
-    if (pic) items.push({ label: t('app.detach_audio'), icon: AudioLines, shortcut: 'Ctrl Shift S', onClick: () => detachAudio(sel), disabled: !canDetach, hint: detachHint });
+    if (pic) items.push({ label: t('app.detach_audio'), icon: AudioLines, shortcut: shortcutHint('extractAudio'), onClick: () => detachAudio(sel), disabled: !canDetach, hint: detachHint });
     if (pic) items.push({ label: t('keymap.extract_audio'), icon: FileAudio, onClick: () => dispatch({ type: 'extractAudio', track: sel.track, id: sel.id, newId: uid() }), disabled: !canExtract, hint: extractHint });
     if (c.linkId) {
       items.push({ label: t('timeline.unlink_audio_and_video'), icon: Unlink, onClick: () => unlinkClip(sel) });
@@ -1750,7 +1824,12 @@ export default function App() {
 
   const duplicate = useCallback(() => {
     if (!selection) return;
-    if(selection.track==='custom'){dispatch({type:'customTimeline',base:projectRef.current,catalogRevision:customTypesRevision(),operations:[{type:'duplicate-clip',id:selection.id,newId:'xc-'+crypto.randomUUID()}]});return;}
+    if (selection.track === 'custom') {
+      finishTimelineTrim.current?.();
+      dispatch({ type:'customTimeline', base:projectRef.current, catalogRevision:customTypesRevision(),
+        operations:[{ type:'duplicate-clip', id:selection.id, newId:'xc-'+crypto.randomUUID() }] });
+      return;
+    }
     const okItem = (it) => ['video', 'overlay', 'text', 'audio', 'effect'].includes(it.track) && !(it.track === 'effect' && it.id.includes('|'));
     if (selection.items) {
       // Bulk duplicate: every selected clip, one undo step (locked layers refuse their own).
@@ -1764,10 +1843,14 @@ export default function App() {
         return true;
       });
       if (!items.length) return;
+      finishTimelineTrim.current?.();
       dispatch({ type: 'beginGesture', group: true });
       items.forEach((it) => dispatch({ type: 'duplicate', ...it, newId: uid() }));
       dispatch({ type: 'endGesture', group: true });
-    } else if (okItem(selection)) dispatch({ type: 'duplicate', ...selection, newId: uid() });
+    } else if (okItem(selection)) {
+      finishTimelineTrim.current?.();
+      dispatch({ type: 'duplicate', ...selection, newId: uid() });
+    }
   }, [selection]);
 
   // Saves to the project's file (asks where the first time, or always with saveAs). Returns true once saved.
@@ -1885,11 +1968,12 @@ export default function App() {
   };
 
   // ---- Home screen actions ----
-  const showNewProject = (p, origin = { created: true }) => {
+  const showNewProject = (p, origin = { created: true }, craftHandoff) => {
     autosave.current.file = null;
     autosave.current.pendingRestore = false;
     autosave.current.origin = origin;
-    dispatch({ type: 'load', project: p });
+    dispatch({ type: 'load', project: p, craftMountKey: craftHandoff?.mountKey });
+    if (craftHandoff) dispatch({ type: 'beginAgentEdit', token: craftHandoff.token });
     setSaveState('new');
     setUnsavedNote(null);
     setSelection(null);
@@ -1904,15 +1988,17 @@ export default function App() {
     return runProjectTransition('create', () => showNewProject(p), {...options,guard});
   };
 
-  const createProjectCopy = async (getSource, getName, { allowAgent = false } = {}) => {
+  const createProjectCopy = async (getSource, getName, { allowAgent = false, authorizeCommit, craftHandoff } = {}) => {
     let copy, slot, sourceId;
     try {
       return await runProjectTransition('create', () => {
-        showNewProject(copy, { created: false, slot });
+        const opened = craftHandoff ? { ...copy, craftAI: craftHandoff.adopt(copy.id) } : copy;
+        showNewProject(opened, { created: false, slot }, craftHandoff);
         refreshSlots();
         return { created: copy.id, source_id: sourceId };
       }, {
         allowAgent,
+        authorizeCommit,
         afterPreserve: async () => {
           const source = await getSource();
           sourceId = source.id;
@@ -1936,14 +2022,18 @@ export default function App() {
     }, source => String(name || '').trim().slice(0, 120) || (source.name || 'Untitled').slice(0, 113) + ' (copy)', { allowAgent: true });
   };
 
+  const createFromProjectTemplate = async ({ template_id, name }, options) => {
+    const result = await createProjectCopy(async () => {
+      const source = await window.api.openProjectTemplate(template_id);
+      if (!source) throw Error(t('templates.template_unavailable'));
+      return normalizeProject(source);
+    }, source => name?.trim().slice(0, 120) || source.template.title, options);
+    return { ...result, template_id, name: projectRef.current.name };
+  };
+
   const useProjectTemplate = async id => {
-    try {
-      await createProjectCopy(async () => {
-        const source = await window.api.openProjectTemplate(id);
-        if (!source) throw Error(t('templates.template_unavailable'));
-        return normalizeProject(source);
-      }, source => source.template.title);
-    } catch (error) { showAlert(extensionUiError(error)); }
+    try { await createFromProjectTemplate({ template_id: id }); }
+    catch (error) { showAlert(extensionUiError(error)); }
   };
 
   const removeProjectTemplate = async id => {
@@ -1992,7 +2082,7 @@ export default function App() {
     } catch (error) { showAlert(extensionUiError(error)); }
   };
 
-  const saveProjectTemplate = async (template, options) => {
+  const saveProjectTemplate = async (template, { photoPlaceholders, onProgress }) => {
     await graphicEdits.flush();
     const original = projectRef.current;
     const source = withTemplateGraphicSources(original, templateAuthor?.sources);
@@ -2007,8 +2097,10 @@ export default function App() {
         return rest;
       });
     }
-    if (options?.photoPlaceholders) {
+    if (photoPlaceholders) {
       const groups = Map.groupBy(slots.filter(slot => slot.kind === 'graphic-image'), slot => slot.clip);
+      let completed = 0;
+      if (groups.size) onProgress?.({ completed, total: groups.size });
       for (const [clip, fields] of groups) {
         const asset = snapshot.media.find(item => item.id === clip.mediaId);
         const rendered = await renderTemplateGraphic(window.api, snapshot, asset,
@@ -2017,10 +2109,12 @@ export default function App() {
         snapshot.media.push(rendered);
         const list = fields[0].track === 'video' ? snapshot.videoClips : snapshot.overlayClips;
         list.find(item => item.id === clip.id).mediaId = rendered.id;
+        onProgress?.({ completed: ++completed, total: groups.size });
       }
     }
     try {
-      const saved = await window.api.saveProjectTemplate(JSON.stringify(snapshot), options);
+      onProgress?.({ writing: true });
+      const saved = await window.api.saveProjectTemplate(JSON.stringify(snapshot), { photoPlaceholders });
       setMyTemplates(current => [saved, ...current]);
       return saved.substitutions;
     } catch (error) {
@@ -2264,24 +2358,15 @@ export default function App() {
       throw Error(t('templates.photo_required'));
     }
     const photo = add ? { ...item, id: uid() } : item;
-    const additions = add ? [photo] : [];
-    let patch;
+    const action = await prepareTemplateFieldEdit(window.api, p, [{ slot, photo }], {
+      additions: add ? [photo] : [], requestId: 'template-photo-' + uid(),
+    });
+    if (!photoField.still()) return false;
+    liveSlot(slot);
     if (slot.kind === 'graphic-image') {
-      const rendered = await renderTemplateGraphic(window.api, { ...p, media: [...p.media, ...additions] }, previous,
-        [{ inputPath: slot.inputPath, inputId: photo.id }], 'template-photo-' + uid());
-      if (!photoField.still()) return false;
-      liveSlot(slot);
       if (!projectRef.current.media.some(item => item.id === previous.id && item.path === previous.path) ||
           !add && !projectRef.current.media.some(item => item.id === photo.id && item.path === photo.path)) throw Error(t('templates.fields_changed'));
-      additions.push(rendered);
-      patch = { mediaId: rendered.id,
-        filledGraphicPhotos: { ...slot.clip.filledGraphicPhotos, [photoInputKey(slot.inputPath)]: true } };
-    } else {
-      patch = replaceTemplatePhoto(slot.clip, previous, photo);
-      if (!patch) throw Error(t('templates.photo_aspect_error'));
     }
-    const edit = { type: 'update', track: slot.track, id: slot.clip.id, patch };
-    const action = additions.length ? { type: 'batch', actions: [{ type: 'addMedia', items: additions }, edit] } : edit;
     const current = projectRef.current;
     const prepared = prepareProjectAction(current, action);
     if (prepared.project === current) throw Error(t('templates.fields_changed'));
@@ -2334,17 +2419,24 @@ export default function App() {
   const startExport = async () => {
     if (exportRunning.current) return;
     try { await graphicEdits.flush(); } catch (error) { return showAlert(error.message); }
+    await graphicRestore.current;
     const source=projectRef.current,project=renderable(source);
     if (!project.videoClips.length) return showAlert(t('app.add_a_video_or_photo_before_exporting'));
     setPlaying(false);
     let caps = { libx265: true };
     try { caps = await window.api.exportCaps(); } catch { /* the bundled build has libx265 */ }
-    setExporting({ ready: true, eff: resolveExport(project, caps), project, source, caps, target: null, name: (project.name || 'export').replace(/[\\/:*?"<>|]+/g, '_') });
+    const tail = projectDuration(project) - exportDuration(project) > 1e-6;
+    setExporting({ ready: true, eff: resolveExport(project, caps), project, source, caps, tail, target: null, name: (project.name || 'export').replace(/[\\/:*?"<>|]+/g, '_') });
   };
   const confirmExport = () => {
-    const { project, source, eff, target, name, bundle, bundleParent } = exporting;
-    return runExportFlow(project, eff, target, name, false, { source, bundle, bundleParent });
+    const { project, source, eff, target, name, includeTail, bundle, bundleParent } = exporting;
+    return runExportFlow(project, eff, target, name, false, { source, includeTail, bundle, bundleParent });
   };
+  const changeExportTail = (includeTail) => setExporting(e => {
+    if (!e?.ready) return e;
+    const project = renderable(e.source);
+    return { ...e, includeTail, project: includeTail ? includeTimelineTail(project) : project };
+  });
   const changeExportOutput = bundle => {
     if (exporting?.target?.frameDir) window.api.exportAbort(exporting.target.frameDir);
     setExporting(e => e?.ready ? { ...e, bundle, target: null } : e);
@@ -2448,7 +2540,7 @@ export default function App() {
       stopIfCanceled();const preparedPlan=presentation.plan?.(prepared);project=preparedPlan?preparedPlan.project:renderable(prepared);if(preparedPlan)eff=preparedPlan.effective;assertPluginEffects(project);
       if (presentation.includeTail) project = includeTimelineTail(project);
       project = exportRenderPlan(project, eff);
-      const graphicInputs = bundle ? activeGraphicMedia(prepared) : [];
+      const graphicInputs = activeGraphicMedia(bundle ? prepared : project);
       const restored = new Map();
       if (graphicInputs.length) {
         const keys = new Set(graphicInputs.map(m => m.graphic.key).filter(Boolean));
@@ -2512,8 +2604,12 @@ export default function App() {
         try {
           // The embedded cover is the EXPORTED frame at the chosen time — overlays, graphics and
           // text included, what a viewer sees — never a frame of the main-track source.
-          const at = Math.min(Math.max(0, project.posterAt), Math.max(0, exportDuration(project) - 1 / (project.fps || 30)));
-          const cov = await window.api.exportCover(res.file,res.file,at);
+          const fps = eff.outFps;
+          const at = coverFrameTime(project.posterAt, exportDuration(project), fps);
+          // FFmpeg returns the first frame at or after the seek time. Start
+          // halfway before the selected frame to allow for timestamp rounding.
+          const seekAt = Math.max(0, at - 0.5 / fps);
+          const cov = await window.api.exportCover(res.file,res.file,seekAt);
           if (cov.ok) { if (cov.size) size = cov.size; }
           else coverNote = t('app.cover_picture_not_embedded');
         } catch { coverNote = t('app.cover_picture_not_embedded'); }
@@ -2683,6 +2779,20 @@ export default function App() {
     pluginEditApplied: action => pluginEditsApplied(historyRef.current,action),
     pluginCommandReady: () => !exportRunning.current && !historyRef.current.gestureStart,
     runExtensionCommand:(...args)=>extensionHost.runAgentCommand(...args),
+    createProjectFromTemplate: (args, { token, adopt, isActive }) => {
+      const epoch = loadVersionRef.current;
+      const authorizeCommit = () => {
+        if (!isActive() || historyRef.current.agentEdit?.token !== token || loadVersionRef.current !== epoch) {
+          throw Error('The template request stopped or the project changed.');
+        }
+      };
+      authorizeCommit();
+      if (historyRef.current.agentEdit.steps.length) throw Error('Create the template project at the start of a new request.');
+      return createFromProjectTemplate(args, {
+        allowAgent: true, authorizeCommit,
+        craftHandoff: { token, adopt, mountKey: craftMountKey ?? `${projectRef.current.id}:${epoch}` },
+      });
+    },
     addProbed: (res, agentToken) => {
       if (!res?.path) return null;
       const m = projectRef.current.media.find((x) => x.path === res.path);
@@ -2702,6 +2812,7 @@ export default function App() {
   // the same functions Home and the top bar use, and return errors instead of showing them. ----
   const agentProjects = {
     duplicate: duplicateProject,
+    createFromTemplate: args => createFromProjectTemplate(args, { allowAgent: true }),
     status: () => ({ file: autosave.current.file || null, save_state: saveState }),
     list: async (query) => {
       const slots = await window.api.slotList?.().catch(() => []) || [];
@@ -2774,12 +2885,12 @@ export default function App() {
   const extensionShortcuts=useExtensionShortcuts({hasProject:screen==='editor',onError:error=>showAlert(extensionUiError(error))});
   // Keyboard shortcuts.
   const keys = useRef({});
-  keys.current = { togglePlay, split, remove, duplicate, seek, readTime, trimSide, toggleMarker, setTool, copy, cut, paste, extractAudio: detachAudio, save, extensionShortcut:extensionShortcuts.run };
+  keys.current = { togglePlay, split, remove, duplicate, seek, readTime, trimSide, toggleMarker, setTool, copy, cut, paste, detachAudio, save, extensionShortcut:extensionShortcuts.run };
   useEffect(() => {
     // Keys come from the user's keymap (Settings > Keyboard shortcuts).
     const onKey = (e) => {
       // Any modal (a dialog or an alert dialog) holds the keyboard.
-      if (e.defaultPrevented || e.isComposing || document.querySelector('[aria-modal="true"]')) return;
+      if (e.defaultPrevented || e.isComposing || annotationRequest.current || document.querySelector('[aria-modal="true"]')) return;
       const k = keys.current, action = actionFor(e);
       if (!action) return;
       const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.target.isContentEditable;
@@ -2791,7 +2902,7 @@ export default function App() {
       // Space on a focused button presses that button rather than playing.
       if (action === 'togglePlay' && e.code === 'Space' && e.target.closest('button')) return;
       const run = {
-        togglePlay: () => k.togglePlay(), split: () => k.split(), duplicate: () => k.duplicate(), extractAudio: () => k.extractAudio(),
+        togglePlay: () => k.togglePlay(), split: () => k.split(), duplicate: () => k.duplicate(), extractAudio: () => k.detachAudio(),
         copy: () => k.copy(), cut: () => k.cut(), paste: () => k.paste(), delete: () => k.remove(),
         undo: () => dispatch({ type: 'undo' }), redo: () => dispatch({ type: 'redo' }),
         stepBack: () => k.seek(k.readTime() - 1 / (projectRef.current.fps || 30)), stepForward: () => k.seek(k.readTime() + 1 / (projectRef.current.fps || 30)),
@@ -2919,7 +3030,14 @@ export default function App() {
           trackPick={trackPick} onTrackPoint={(point) => setTrackPick((p) => (p ? { ...p, point } : p))}
           cropEdit={cropEdit} onCropDraft={setCropDraft}
           textOverflow={textOverflow && time >= selectedTextSlot.start && time < selectedTextSlot.start + selectedTextSlot.duration}
-          colorPick={colorPick} onColorPicked={finishColorPick} />
+          colorPick={colorPick} onColorPicked={finishColorPick}
+          frameAnnotation={frameAnnotation} onStartAnnotation={startAnnotation} onCloseAnnotation={dismissAnnotation}
+          onCaptureAnnotation={captureSharedAnnotation} onAttachAnnotation={async (file, context) => {
+            const request = annotationRequest.current;
+            if (!request || !annotationDraft.current) throw Error(t('annotation.attach_failed'));
+            await annotationDraft.current(file, context, () => annotationRequest.current === request);
+            if (annotationRequest.current === request) closeAnnotation();
+          }} />
         {pluginPanelsOpen&&(!agentMode||agentDrawer==='plugins')?<PluginWorkbench onManage={()=>setSettingsOpen('plugins')} getEditorContext={readPluginContext} project={project} projectEpoch={projectLoadVersion} onClose={()=>{setPluginPanelsOpen(false);if(agentMode)setAgentDrawer(null);}}/>:<Inspector extensionInspectorSet={extensionHost.setInspector} projectEpoch={projectLoadVersion} onSelectEffect={setSelection} collapsed={agentMode ? agentDrawer !== 'properties' : panes.rightCollapsed} onCollapse={() => {
           if (agentMode) setAgentDrawer(null); else setRightCollapsed(true);
           requestAnimationFrame(() => document.querySelector('.properties-toggle')?.focus());
@@ -2942,7 +3060,7 @@ export default function App() {
         onSelect={select} onSeek={seek} dispatch={dispatch} onAttachContext={attachTimelineContext} contextVersion={projectLoadVersion}
         onDetach={() => detachAudio()} detachOk={detachOk} linkMode={linkMode}
         onLinkToggle={() => (linkMode === 'unlink' ? unlinkClip() : linkPair())}
-        onSplit={split} onDelete={remove} onDuplicate={duplicate}
+        onSplit={split} onDelete={remove} onDuplicate={duplicate} finishTrimRef={finishTimelineTrim}
         tool={tool} setTool={setTool} onTrimSide={trimSide} onMarker={toggleMarker} recorder={recorder} onToggleRecord={toggleRecording}
         onDropItem={dropItem} onDropFiles={dropFiles} canUndo={!!state.past.length} canRedo={!!state.future.length} onClipMenu={openClipMenu} onAddText={addText}
         overlay={slots.length > 0 && <SlotStrip key={projectLoadVersion} modern={project.template?.version === 1} slots={slots} media={project.media} selection={selection} onPick={pickSlot} onReplace={replaceSlot} onText={replaceSlotText} onReframe={slot => startCropEdit({ track: slot.track, id: slot.clip.id })} title={project.template?.title} />} />
@@ -2982,9 +3100,9 @@ export default function App() {
             if (JSON.stringify(proxies) !== JSON.stringify(m.proxies)) dispatch({ type: 'mediaVisuals', path: m.path, patch: { proxies } });
           }
         })} />}
-      <CraftAI key={`${project.id}:${projectLoadVersion}`} getProject={() => projectRef.current} getHistoryLength={() => historyRef.current.past.length}
+      <CraftAI key={craftMountKey ?? `${project.id}:${projectLoadVersion}`} getProject={() => projectRef.current} getHistoryLength={() => historyRef.current.past.length}
         runKey={`${project.id}:${projectLoadVersion}`} onRunStateChange={setAgentRun} onAgentFocus={onAgentFocus}
-        onAttachmentDrag={() => setDragOver(false)}
+        onAttachmentDrag={() => setDragOver(false)} annotationDraftRef={annotationDraft}
         dispatch={dispatch} settle={settle} onOpenSettings={() => setSettingsOpen(true)} settingsVersion={settingsVersion}
         timelineContextRequest={timelineContextRequest?.projectId === project.id && timelineContextRequest.loadVersion === projectLoadVersion ? timelineContextRequest : null}
         presentation={agentMode ? 'docked' : 'floating'} onExpand={() => setWorkspaceMode('agent')}
@@ -3053,7 +3171,7 @@ export default function App() {
           <button className="btn btn-sm btn-ghost" onClick={() => setColorPick(null)}>{t('app.cancel')}</button>
         </div>
       )}
-      {exporting && <ExportDialog onExtensionActionResult={({entry,message})=>showAlert((entry.extensionName||entry.extensionId)+' · '+entry.title+'\n\n'+message)} state={exporting} onCancel={cancelExport} onStart={confirmExport}
+      {exporting && <ExportDialog onExtensionActionResult={({entry,message})=>showAlert((entry.extensionName||entry.extensionId)+' · '+entry.title+'\n\n'+message)} state={exporting} onCancel={cancelExport} onStart={confirmExport} onTail={changeExportTail}
         onClose={afterClose => { if(exportRunning.current)return; if(exporting.target?.frameDir)window.api.exportAbort(exporting.target.frameDir);if(typeof afterClose==='function')extensionExportClose.current=afterClose;setExporting(null); }}
         onShow={() => exporting.folder ? window.api.openFile(exporting.folder) : window.api.showInFolder(exporting.file)}
         onOpen={() => window.api.openFile(exporting.file)} onOpenLicenses={() => window.api.openFile(exporting.licenses_file)}

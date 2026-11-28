@@ -13,6 +13,10 @@ const Glint = () => <path d="m24 3 1.5 4.5L30 9l-4.5 1.5L24 15l-1.5-4.5L18 9l4.5
 const ART = {
   pluginFind: [<><Surface x={3} y={4} width={19} height={24} /><path d="M7 10h10 M7 16h7 M7 22h5" /></>, <><circle cx="23" cy="21" r="6" fill="var(--tool-ground)" /><path d="m27 25 3 4 M20 21h6" /></>],
   pluginRun: [<><path d="M5 12h6V7h10v5h6v16H5Z" fill="currentColor" fillOpacity=".1" /><path d="M14 3v4 M18 3v4" /></>, <path d="m13 15 7 4-7 4Z" fill="currentColor" fillOpacity=".25" />],
+  templateList: [<><Surface x={8} y={4} width={20} height={18} /><Surface x={4} y={9} width={20} height={18} /></>, <path d="M9 14h10 M9 18h7 M9 22h10" />],
+  templateCreate: [<><Surface x={4} y={5} width={19} height={23} /><path d="M8 10h10 M8 15h8 M8 20h5" /></>, <><circle cx="23" cy="22" r="6" fill="var(--tool-ground)" /><path d="M20 22h6 M23 19v6" /></>],
+  templateFields: [<Surface x={4} y={5} width={24} height={22} />, <path d="M8 12h4 M8 20h4 M16 10h8v4h-8Z M16 18h8v4h-8Z" />],
+  templateFill: [<><Surface x={4} y={5} width={24} height={22} /><path d="M8 12h11" /></>, <><rect x="8" y="17" width="16" height="6" rx="1.5" fill="currentColor" fillOpacity=".18" /><path d="m16 19 2 2 4-4" /></>],
   project: [<><Surface x={6} y={3} width={20} height={26} /><path d="M10 8h12 M10 24h7" /></>, <><rect x="10" y="12" width="12" height="8" rx="1.5" fill="currentColor" fillOpacity=".14" /><path d="m15 14 4 2-4 2" /></>],
   options: [<path d="M5 8h22 M5 16h22 M5 24h22" />, <><rect x="10" y="5" width="4" height="6" rx="2" fill="var(--tool-ground)" /><rect x="20" y="13" width="4" height="6" rx="2" fill="var(--tool-ground)" /><rect x="8" y="21" width="4" height="6" rx="2" fill="var(--tool-ground)" /></>],
   scenes: [<><Surface y={9} height={15} /><path d="M11 10v13 M21 10v13" /></>, <><path d="M16 4v24" strokeDasharray="2 3" /><path d="m12.5 4 3.5 3 3.5-3" /></>],
@@ -58,6 +62,7 @@ const ART = {
   guide: [<><path d="M16 8c-3-3-7-4-12-3v21c5-1 9 0 12 3 3-3 7-4 12-3V5c-5-1-9 0-12 3Z" fill="currentColor" fillOpacity=".08" /><path d="M16 8v21" /></>, <><path d="M8 11h4 M8 16h4 M20 12h4 M20 17h4" /></>],
   undo: [<><Surface x={11} y={11} width={17} height={15} rx={2} /></>, <><path d="M12 5 5 12l7 7 M5 12h14a6 6 0 0 1 0 12" /></>],
   export: [<><Surface x={3} y={7} width={19} height={20} /><path d="m9 13 6 4-6 4Z" fill="currentColor" fillOpacity=".1" /></>, <><path d="M17 5h11v11 M28 5 16 17" /><path d="M26 22v4a3 3 0 0 1-3 3" /></>],
+  exportFolder: [<path d="M4 25V9h9l3 4h12v12Z" fill="currentColor" fillOpacity=".1" />, <path d="M21 17V4 M16 9l5-5 5 5" />],
   tools: [<><Surface x={3} y={4} width={11} height={10} rx={2} /><Surface x={18} y={4} width={11} height={10} rx={2} /><Surface x={3} y={18} width={11} height={10} rx={2} /></>, <><path d="M23.5 18v10 M18.5 23h10" /></>],
   recall: [<><Surface x={10} y={4} width={18} height={24} /><path d="M15 10h8 M15 15h8 M17 20h6" /></>, <><path d="M3 11v7h7 M3 18a8 8 0 0 1 10-9" /><path d="m7 14-4 4" /></>],
   connect: [<><Surface x={3} y={4} width={11} height={10} rx={2} /><Surface x={18} y={18} width={11} height={10} rx={2} /></>, <><path d="M14 9h6a4 4 0 0 1 4 4v5 M18 23h-6a4 4 0 0 1-4-4v-5" /></>],
@@ -101,6 +106,7 @@ const ART = {
 };
 export const TOOL_ICONS = {
   list_plugin_commands:'pluginFind',run_plugin_command:'pluginRun',
+  list_project_templates:'templateList',create_project_from_template:'templateCreate',list_template_fields:'templateFields',fill_template_fields:'templateFill',
   delegate_video_analysis:'delegateAnalysis',subagent_analysis:'analysisAgent',
   get_video_analysis:'sourceAnalysis',read_video_transcript:'sourceDialogue',index_video:'sourceIndex',find_video_moments:'sourceFind',review_video_moment:'sourceReview',propose_video_clips:'sourcePicks',add_video_clip:'sourceAdd',
   get_project:'project',list_options:'options',analyze_reference:'reference',analyze_scenes:'scenes',get_storyboard:'storyboard',annotate_scene:'annotation',
@@ -109,7 +115,7 @@ export const TOOL_ICONS = {
   set_aspect_ratio:'ratio',zoom:'zoom',set_transform:'transform',add_keyframes:'keys',move_along_path:'path',graphics_guide:'graphicGuide',add_graphic:'graphic',edit_graphic:'graphicEdit',set_animation:'animation',add_media:'media',search_sounds:'soundSearch',
   add_sound:'music',list_voices:'voices',add_voiceover:'voiceover',add_narration:'narration',search_stock:'stockSearch',add_stock:'stock',add_effect:'effectLayer',move_clip:'move',
   trim_clip:'trim',clip_tools:'clip',set_color:'color',set_compositing:'composite',set_project:'settings',motion_guide:'guide',add_scene:'sceneAdd',
-  generate_image:'image',generate_images:'images',inspect_frames:'inspect',undo:'undo',export_video:'export',export_project_folder:'export',load_tools:'tools',recall_context:'recall',
+  generate_image:'image',generate_images:'images',inspect_frames:'inspect',undo:'undo',export_video:'export',export_project_folder:'exportFolder',load_tools:'tools',recall_context:'recall',
   switch:'move',mcp:'connect',web_search:'web',layer_tools:'layers',list_local_media:'search',import_media:'importFile',edit_caption_words:'words',
   caption_tools:'captionCue',export_subtitles:'subtitleFile',set_audio_effects:'audioFx',set_volume_envelope:'envelope',duck_audio:'duck',
   track_subject:'track',pin_to_subject:'pin',review_section:'review',complete_edit:'complete',

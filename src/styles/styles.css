@@ -301,6 +301,19 @@ input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--primary)
 .player { display: flex; flex-direction: column; transition: box-shadow var(--t-med); }
 .player.drop-target { box-shadow: inset 0 0 0 1px var(--primary); }
 .stage-wrap { flex: 1; display: flex; align-items: center; justify-content: center; margin: 12px; min-height: 0; container-type: size; }
+.player.annotating > .transport { display: none; }
+.frame-annotation { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 8px 12px; }
+.annotation-toolbar, .annotation-actions, .annotation-feedback, .annotation-colors { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.annotation-toolbar { position: relative; padding-inline-end: 34px; }
+.annotation-time { color: var(--text-2); font-variant-numeric: tabular-nums; padding-right: 6px; }
+.annotation-toolbar .icon-btn[aria-pressed="true"] { background: var(--surface-4); color: var(--primary); }
+.annotation-close { position: absolute; inset-inline-end: 0; top: 0; }
+.annotation-color { width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 2px solid var(--surface-2); background: var(--ink); }
+.annotation-color[aria-pressed="true"] { outline: 1px solid var(--text); }
+.annotation-color:disabled { opacity: .45; }
+.annotation-canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 20; touch-action: none; cursor: crosshair; }
+.annotation-feedback { color: var(--danger); }
+.annotation-actions > span { color: var(--text-2); }
 .stage { position: relative; overflow: hidden; flex: none; border-radius: var(--r-xs); box-shadow: 0 0 0 1px var(--border); }
 .stage-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
@@ -427,6 +440,15 @@ kbd {
 .tl-ctl.solo.on { color: #fbbf24; background: rgba(245, 158, 11, 0.14); }
 .tl-row.main .tl-head { color: var(--text-2); }
 .tl-ruler { position: relative; flex: 1; }
+.tl-export-end-label {
+  position: absolute; bottom: 2px; z-index: 6; padding: 1px 5px;
+  color: var(--text, #fff); background: var(--surface, #25212b); border-radius: 3px;
+  font-size: 10px; white-space: nowrap; pointer-events: none;
+}
+.tl-export-tail {
+  position: absolute; top: 26px; bottom: 0; z-index: 3; pointer-events: none;
+  border-left: 1px dashed rgba(251, 191, 36, .8); background: rgba(251, 191, 36, .07);
+}
 .tl-context-range { position: absolute; top: 26px; bottom: 0; z-index: 4; pointer-events: none; background: rgba(130, 92, 251, .07); border-inline: 1px solid rgba(156, 125, 255, .6); }
 .tl-context-ruler { position: absolute; inset-block: 0; pointer-events: none; background: rgba(130, 92, 251, .25); border: 1px solid var(--primary); }
 .ruler.context-selecting { cursor: crosshair; }

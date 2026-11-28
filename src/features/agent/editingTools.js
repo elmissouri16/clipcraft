@@ -1,7 +1,7 @@
 import { frozenGraphicRecipe } from '../../../shared/graphicPhotoInputs.mjs';
 // Everyday editor controls shared by the API and native agent transports.
 // All writes use the runner's guarded dispatch; no direct store mutation here.
-import { LAYERED, clipLayer, clipLen, freeLen, findLinkPartner, isLayerLocked, layerCount, layerFree, layerStateOf, uid, videoLayout, MIN_CLIP } from '../../state/store.js';
+import { LAYERED, clipEffectTime, clipLayer, clipLen, freeLen, findLinkPartner, isLayerLocked, layerCount, layerFree, layerStateOf, uid, videoLayout, MIN_CLIP } from '../../state/store.js';
 import { stateAt } from '../timeline/anim.js';
 import { sliceFades } from '../audio/fades.js';
 import { reverseUpdates, unreverseUpdates } from '../timeline/reverse.js';
@@ -166,7 +166,7 @@ export function createEditingTools(env) {
         const motion = stateAt(c, left, length);
         actions.push({ type: 'update', track: found.track, id: target, patch: {
           mediaId: still.id, in: 0, out: duration, speed: 1, transform: motion.transform, opacity: motion.opacity,
-          frozenEffectTime: left, anim: undefined, keyframes: undefined, track: undefined, pin: undefined, enhance: undefined, reversed: undefined,
+          frozenEffectTime: clipEffectTime(c, left), anim: undefined, keyframes: undefined, track: undefined, pin: undefined, enhance: undefined, reversed: undefined,
           muted: true, fadeIn: 0, fadeOut: 0, fadeInOffset: 0, fadeOutOffset: 0,
         } });
         let audioId;

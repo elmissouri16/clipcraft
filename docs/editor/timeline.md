@@ -4,7 +4,7 @@ The main picture follows a sequence. Overlays, audio, titles and effects have th
 
 ## Arrange and trim
 
-Drag a clip body to move it and an edge to trim it. Select a clip and press **S** at an interior playhead position to split it. On the selected clip, **Q** removes the part left of the playhead and **W** the part right of it. The **B** key selects the razor and **V** returns to the selection tool.
+Drag a clip body to move it and an edge to trim it. On Main, either trim handle ripples later shots with Magnet on and preserves their positions with Magnet off. Select a clip and press **S** at an interior playhead position to split it. **Q** and **W** remove the section to the left or right of the playhead on the selected clip. Clear the selection to target the Main clip under the playhead. The **B** key selects the razor and **V** returns to the selection tool.
 
 For a precise cut, pause playback and use the arrow keys to step one frame at a time. A marker placed with **M** records a timeline position you can return to while adjusting neighboring cuts.
 
@@ -24,7 +24,11 @@ Move a clip to another layer when two items need to occupy the same moment. The 
 
 Link the picture and its audio partner before editing them as a pair. Copying a linked selection preserves its relationship. Use separate audio when the sound should lead across a cut or continue under a different shot. [Audio and narration](audio.md)
 
+Choose **Ripple with Main** from a layer’s menu to move its clips with surviving Main shots during ripple edits. Each clip follows the Main shot under its start. Locked layers retain their positions, and linked audio follows its picture. If a move would overlap another clip on the enabled layer, the edit is refused.
+
 ## Freeze, reverse and retime
+
+New transitions use available source handles to preserve the cut and sequence length. When a cut has no usable handles, the transition overlaps the clips and shortens the sequence.
 
 Use **Speed / Duration** on a picture or audio clip for a constant speed change. Freeze a frame to hold the visible moment, including its crop and sampled motion. Reverse uses a processed media version. Keep the original available to restore forward playback, especially after trimming a reversed clip.
 

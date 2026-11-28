@@ -31,7 +31,7 @@ function register() {
     const j = job(event);
     if (j.token) throw Error('The job was already taken.');
     j.token = crypto.randomBytes(16).toString('hex');
-    return { token: j.token, code: j.code, inputs: j.inputs, fonts: j.fonts, images: j.images || [], width: j.width, height: j.height, fps: j.fps, frames: j.frames, live: !!j.live };
+    return { token: j.token, code: j.code, inputs: j.inputs, fonts: j.fonts, images: j.images || [], width: j.width, height: j.height, fps: j.fps, frames: j.frames, live: !!j.live, still: !!j.still };
   });
   ipcMain.handle('graphics:frame', (event, token, index, pixels) => owned(event, token).onFrame(index, pixels));
   ipcMain.handle('graphics:done', (event, token, error, stats) => owned(event, token).onDone(error, stats));
@@ -71,6 +71,16 @@ function createLiveGraphic(job) {
     onResult: (index, result) => {
       if (!pending || index !== pending.index) throw Error('Unexpected live preview frame.');
       if (result?.error) { const p = pending; pending = null; clearTimeout(p.timer); p.reject(Error(String(result.error).slice(0, 2000))); return; }
+      if (job.still) {
+        const bytes = result?.bytes;
+        if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > job.width * job.height * 4 + 1024 ** 2) {
+          close(Error('Invalid motion graphic still.'));
+          return;
+        }
+        const p = pending; pending = null; clearTimeout(p.timer);
+        p.resolve(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+        return;
+      }
       if (typeof result?.image !== 'string' || !result.image.startsWith('data:image/png;base64,') || result.image.length > 12 * 1024 * 1024) { close(Error('Invalid live preview image.')); return; }
       const p = pending; pending = null; clearTimeout(p.timer);
       p.resolve({ image: result.image, render_ms: result.render_ms, session: id, width: result.width, height: result.height });
@@ -88,6 +98,19 @@ function createLiveGraphic(job) {
       wc.send('graphics:liveRequest', { ...request, index });
     });
   } };
+}
+
+async function renderGraphicStill(job, frame, signal) {
+  signal?.throwIfAborted();
+  const renderer = createLiveGraphic({ ...job, still: true });
+  const abort = () => renderer.close(signal.reason);
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    return await renderer.frame({ frame, frames: job.frames, inputs: job.inputs, side: Math.max(job.width, job.height) });
+  } finally {
+    signal?.removeEventListener('abort', abort);
+    renderer.close();
+  }
 }
 
 function secure() {
@@ -150,4 +173,4 @@ async function renderGraphic({ ffmpegPath, code, inputs = {}, fonts = [], images
   }
 }
 
-module.exports = { renderGraphic, createLiveGraphic, PARTITION, ownPrefix };
+module.exports = { renderGraphic, renderGraphicStill, createLiveGraphic, PARTITION, ownPrefix };

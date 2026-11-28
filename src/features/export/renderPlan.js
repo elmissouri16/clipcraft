@@ -1,4 +1,11 @@
 import { exportDuration, newGap, projectDuration } from '../../state/store.js';
+import exportFormats from 'clipcraft/internal/export-formats';
+
+export function coverFrameTime(time, duration, fps) {
+  const start = Math.max(0, Math.min(time, duration));
+  const { startFrame } = exportFormats.exportRangeFrames({ start, end: duration }, duration, fps);
+  return startFrame / fps;
+}
 
 // Preserve logical project coordinates. Raster passes use the final dimensions
 // and only render frames that can survive the export's FPS cap. Upsampling stays
@@ -9,7 +16,6 @@ export function exportRenderPlan(project, effective) {
     fps: Math.min(project.fps || 30, effective.outFps),
   } };
 }
-
 export function includeTimelineTail(project) {
   const end = exportDuration(project);
   const extra = projectDuration(project) - end;

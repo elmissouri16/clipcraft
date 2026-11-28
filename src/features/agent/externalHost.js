@@ -6,11 +6,14 @@ import { nativeTools, nativeSystemPrompt, nativeRequestContext } from './runNati
 import { createToolHost } from './toolHost.js';
 import { makeAgentCtx } from './agentCtx.js';
 import { projectRevision } from './context.js';
+import { TEMPLATE_PROJECT_DECLARATIONS, listSavedTemplates } from './templateTools.js';
+import { validateToolCall } from '../../../shared/toolArguments.mjs';
 
 const S = { type: 'STRING' };
 export const PROJECT_TOOLS = [
   { name: 'get_status', description: 'ClipCraft status: Home or the editor, the open project (id, name, file, revision, save state), whether CraftAI is busy and whether an edit awaits complete_edit. Call it first.', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'list_projects', description: 'The projects on ClipCraft Home, newest first: auto-saved projects and project files. Each has an id for open_project.', parameters: { type: 'OBJECT', properties: { query: { ...S, description: 'Only projects whose name contains this text.' } } } },
+  ...TEMPLATE_PROJECT_DECLARATIONS,
   { name: 'create_project', description: 'Start a new empty project and open it in the editor. The current project is saved first.', parameters: { type: 'OBJECT', properties: {
     format: { ...S, enum: ['16:9', '9:16', '1:1', '4:5', '21:9'], description: '16:9 landscape, 9:16 vertical, 1:1 square, 4:5 portrait, 21:9 ultrawide.' },
     fps: { type: 'INTEGER', enum: [24, 30, 60] }, name: { ...S, description: 'Project name.' } }, required: ['format'] } },
@@ -20,7 +23,7 @@ export const PROJECT_TOOLS = [
   { name: 'close_project', description: 'Save the open project and return to Home.', parameters: { type: 'OBJECT', properties: {} } },
 ];
 const PROJECT_NAMES = new Set(PROJECT_TOOLS.map((tool) => tool.name));
-const NO_PROJECT = 'No project is open. Call list_projects and open_project, or create_project.';
+const NO_PROJECT = 'No project is open. Call open_project, create_project, or create_project_from_template.';
 // contract.cjs LIMITS.toolCallsPerRequest, counted per edit (test-external-host checks they match).
 export const TOOL_CALLS_PER_EDIT = 300;
 const CRAFT_BUSY = 'CraftAI is editing this project in ClipCraft. Retry when it finishes.';
@@ -30,7 +33,7 @@ const CRAFT_BUSY = 'CraftAI is editing this project in ClipCraft. Retry when it 
 export function externalCapabilities(provider) { return { imageGeneration: provider === 'codex-sdk' }; }
 export function externalTools(provider) {
   const { catalog, tools } = nativeTools(externalCapabilities(provider).imageGeneration ? 'codex-sdk' : 'external', [], { pluginCommands: false });
-  return { catalog, tools: [...PROJECT_TOOLS, ...tools] };
+  return { catalog, tools: [...PROJECT_TOOLS, ...tools.filter(tool => !PROJECT_NAMES.has(tool.name))] };
 }
 export const externalInstructions = () => `${nativeSystemPrompt()}
 ClipCraft runs as a desktop app and you edit the project open in it while the user watches. Call get_status first. Use list_projects, open_project or create_project when no project is open. To use an existing edit as a base, open it and call duplicate_project before making changes. Each change you make is part of an edit that complete_edit validates; the user can undo each validated edit as one step. If a result says the project changed, the user edited it: read get_project and continue from the current timeline.`;
@@ -90,6 +93,11 @@ export function createExternalHost(app) {
   async function projectCall(name, args) {
     if (name === 'get_status') return status();
     if (name === 'list_projects') return { projects: await app.projects.list(args.query) };
+    if (TEMPLATE_PROJECT_DECLARATIONS.some(tool => tool.name === name)) {
+      const error = validateToolCall({ name, args }, TEMPLATE_PROJECT_DECLARATIONS);
+      if (error) return { error };
+      if (name === 'list_project_templates') return listSavedTemplates(window.api, args);
+    }
     if (app.craftBusy()) return { error: CRAFT_BUSY };
     // Leaving the project ends the open edit; its changes stay (and can be undone).
     const pendingNote = edit?.host.pendingValidation() ? { note: 'The previous project had changes not validated with complete_edit; they were kept.' } : {};
@@ -104,6 +112,7 @@ export function createExternalHost(app) {
     }
     let result;
     if (name === 'create_project') result = await app.projects.create(args);
+    else if (name === 'create_project_from_template') result = await app.projects.createFromTemplate(args);
     else if (name === 'duplicate_project') result = await app.projects.duplicate(args);
     else if (name === 'open_project') result = await app.projects.open(args);
     else result = await app.projects.close();

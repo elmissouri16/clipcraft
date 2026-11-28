@@ -28,6 +28,7 @@ import { PATH_DECLARATIONS, createPathTools } from './pathTools.js';
 import { GRAPHICS_DECLARATIONS, createGraphicsTools } from './graphicsTools.js';
 import { DISCOVERY_DECLARATIONS, DISCOVERY_READS, createDiscoveryTools } from './discoveryTools.js';
 import { PLUGIN_DECLARATIONS, createPluginTools } from './pluginTools.js';
+import { TEMPLATE_DECLARATIONS, createTemplateTools } from './templateTools.js';
 
 const r2 = (n) => Math.round(n * 100) / 100;
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -53,7 +54,7 @@ const N = { type: 'NUMBER' };
 const B = { type: 'BOOLEAN' };
 const SPEECH = { language: { ...S, description: 'en, ar, fr, es...; default auto' }, source: { ...S, enum: ['all', 'video', 'overlay', 'audio'], description: 'Audible mix by default. Select a track family or clip_ids to isolate speech from music.' },
   clip_ids: { type: 'ARRAY', items: S }, engine: { ...S, enum: ['local', 'cloud'] }, provider: { ...S, description: 'Cloud transcription: groq, openai, deepgram, elevenlabs' }, model: S };
-const NON_MUTATING = new Set(['list_plugin_commands', ...DISCOVERY_READS, 'delegate_video_analysis', 'analyze_reference', 'graphics_guide', 'analyze_scenes', 'get_storyboard', 'annotate_scene', 'inspect_frames', 'get_project', 'list_options',
+const NON_MUTATING = new Set(['list_project_templates', 'list_template_fields', 'create_project_from_template', 'list_plugin_commands', ...DISCOVERY_READS, 'delegate_video_analysis', 'analyze_reference', 'graphics_guide', 'analyze_scenes', 'get_storyboard', 'annotate_scene', 'inspect_frames', 'get_project', 'list_options',
   'motion_guide', 'transcribe', 'search_sounds', 'list_voices', 'search_stock', 'export_video', 'export_project_folder', 'review_section', 'list_local_media', 'export_subtitles', 'load_tools', 'recall_context',
   'edit_guide', 'log_footage', 'find_highlights', 'propose_edit_plan', 'critique_edit', 'get_beats']);
 // Our own audio planner's message (electron/media/ffmpeg.cjs analysisAudioPlan) when nothing is audible.
@@ -73,6 +74,7 @@ const TEXT_LOOK = {
 
 export const TOOL_DECLARATIONS = [
   ...PLUGIN_DECLARATIONS,
+  ...TEMPLATE_DECLARATIONS,
   ...DISCOVERY_DECLARATIONS,
   ...EDITING_DECLARATIONS,
   ...FILE_DECLARATIONS,
@@ -458,8 +460,8 @@ export function createToolRunner(ctx) {
     operation?.validation?.set(p, result);
     return result;
   };
-  const dispatch = action => {
-    action = { ...action, coverExport: true };
+  const dispatch = (action, { coverExport = true } = {}) => {
+    if (coverExport) action = { ...action, coverExport: true };
     if (ctx.isCanceled?.()) throw new Error('Editing stopped.');
     if (ctx.editActive && !ctx.editActive()) throw new Error('The project changed outside this request. Refresh before editing again.');
     if (operation && !operation.wrote && projectRevision(ctx.getProject()) !== operation.revision) throw new Error('The project changed while this operation was running. Its stale result was not applied.');
@@ -879,6 +881,7 @@ export function createToolRunner(ctx) {
   const editorialTools = createEditorialTools({ project, dispatch, after, api, requestId: ctx.requestId, speech, sceneData, settle: ctx.settle, isCanceled: ctx.isCanceled });
   const pathTools = createPathTools({ project, dispatch, after, needPicture });
   const graphicsTools = createGraphicsTools({ project, dispatch, after, api, requestId: ctx.requestId, isCanceled: ctx.isCanceled, settle: ctx.settle });
+  const templateTools = createTemplateTools({ project, dispatch, after, api, requestId: ctx.requestId, createProject: ctx.createProjectFromTemplate });
   const referenceTools = createReferenceTools({ project, api, requestId: ctx.requestId, isCanceled: ctx.isCanceled });
   const discoveryTools = createDiscoveryTools({ project, api, requestId: ctx.requestId, evidenceId: ctx.evidenceId, isCanceled: ctx.isCanceled, editActive: ctx.editActive,
     onProgress: ctx.onToolProgress, place, dispatch, settle: ctx.settle, after, analysisScope: ctx.analysisScope });
@@ -908,6 +911,7 @@ export function createToolRunner(ctx) {
   };
 
   const tools = {
+    ...templateTools,
     ...pluginTools,
     ...discoveryTools,
     ...editorialTools,

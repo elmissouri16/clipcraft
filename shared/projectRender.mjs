@@ -6,7 +6,30 @@ export const newGap = (id, len) => ({ id, gap: true, in: 0, out: len, speed: 1 }
 
 export const clipLen = (c) => (c.out - c.in) / (c.speed || 1);
 
+// Keep clip-local motion and effects on the editable clip's clock. During a
+// source handle, use the state at the nearest edge of the editable clip.
+export function authoredClipTime(clip, localTime, length = clipLen(clip)) {
+  const handles = clip.renderHandles;
+  if (!handles) return localTime;
+  return Math.max(0, Math.min(length - handles.before - handles.after, localTime - handles.before));
+}
+
+export function clipEffectTime(clip, localTime) {
+  if (Number.isFinite(clip.frozenEffectTime)) return clip.frozenEffectTime;
+  return authoredClipTime(clip, localTime) + (clip.effectTimeOffset || 0);
+}
+
 export const layerOf = (c) => c.layer ?? 0;
+
+// These overlay effects can render on the project background without a picture.
+export const OVERLAY_EFFECT_IDS = Object.freeze({
+  snow: 'fx_snow', limelight: 'fx_limelight', fire: 'fx_fire', burning: 'fx_burning',
+  snowlight: 'fx_snowlight', blizzard: 'fx_blizzard', rain: 'fx_rain', downpour: 'fx_downpour',
+  dust: 'fx_dust', golddust: 'fx_golddust', sparkles: 'fx_sparkles', embers: 'fx_embers',
+  ash: 'fx_ash', fog: 'fx_fog', confetti: 'fx_confetti', fireflies: 'fx_fireflies',
+});
+const overlayEffectIds = new Set(Object.values(OVERLAY_EFFECT_IDS));
+export const isOverlayEffect = id => overlayEffectIds.has(id);
 
 export const LAYER_STATE_DEFAULTS = { locked: false, hidden: false, muted: false, solo: false };
 export const layerKey = (track, layer) => `${track}:${layer}`;
@@ -29,26 +52,92 @@ export function layerSounds(p, track, layer) {
   return !anySolo(p) || st.solo;
 }
 
-// Transition length into clip i, limited to half of either neighbouring clip.
-export function transitionDur(clips, i) {
-  const t = clips[i]?.transition;
-  if (!t || i === 0 || t.type === 'none') return 0;
+function requestedOverlap(t, length, previousLength) {
+  if (!t || t.type === 'none' || t.placement === 'cut') return 0;
   // Range edits preserve the retained overlap, even when a surviving piece is
   // shorter than twice that overlap. Ordinary UI transitions retain their cap.
-  if (Number.isFinite(t.timelineOverlap)) return Math.max(0, Math.min(t.timelineOverlap, clipLen(clips[i]), clipLen(clips[i - 1])));
-  return Math.max(0, Math.min(t.duration, clipLen(clips[i]) / 2, clipLen(clips[i - 1]) / 2));
+  if (Number.isFinite(t.timelineOverlap)) return Math.max(0, Math.min(t.timelineOverlap, length, previousLength));
+  return Math.max(0, Math.min(t.duration, length / 2, previousLength / 2));
 }
 
-// Clips overlap by the length of the transition into them (FFmpeg xfade).
-export function videoLayout(videoClips) {
+function layoutVideoClips(videoClips, lengthOf, separateTransitions) {
   let end = 0;
-  return videoClips.map((c, i) => {
-    const td = transitionDur(videoClips, i);
-    const start = Math.max(0, end - td);
-    const item = { clip: c, index: i, start, end: start + clipLen(c), trans: td };
+  let previousEnd = 0;
+  let previousLength = 0;
+  return videoClips.map((clip, index) => {
+    const length = lengthOf(clip);
+    const overlap = index ? requestedOverlap(clip.transition, length, previousLength) : 0;
+    const requestedStart = Math.max(0, end - overlap);
+    const start = separateTransitions ? Math.max(requestedStart, previousEnd) : requestedStart;
+    const trans = start === requestedStart ? overlap : Math.max(0, end - start);
+    const item = { clip, index, start, end: start + length, trans };
+    previousEnd = end;
+    previousLength = length;
     end = item.end;
     return item;
   });
+}
+
+// Splitting or trimming can preserve an overlap that occupies more than half
+// of a clip. The next transition starts after that overlap has ended.
+export function videoLayout(videoClips, lengthOf = clipLen) {
+  return layoutVideoClips(videoClips, lengthOf, true);
+}
+
+// The clock that older project files used to place linked audio.
+export function legacyVideoLayout(videoClips) {
+  return layoutVideoClips(videoClips, clipLen, false);
+}
+
+export function transitionDur(clips, index) {
+  return clips[index]?.transition ? videoLayout(clips.slice(0, index + 1)).at(-1).trans : 0;
+}
+
+// Project handles onto the render snapshot. The editable clip ranges and cut
+// positions stay fixed; only the source windows used in the blend get longer.
+export function projectTransitionHandles(project) {
+  const clips = project.videoClips;
+  if (!clips.some(clip => clip.transition?.placement === 'cut')) return project;
+  const layout = videoLayout(clips);
+  const media = new Map(project.media.map(item => [item.id, item]));
+  const head = Array(clips.length).fill(0), tail = Array(clips.length).fill(0);
+  let lastBlendEnd = 0;
+  for (let i = 1; i < clips.length; i++) {
+    const { clip, start, trans } = layout[i];
+    const previous = layout[i - 1];
+    if (clip.transition?.placement !== 'cut') {
+      if (trans > 0) lastBlendEnd = previous.end;
+      continue;
+    }
+    if (clip.gap || previous.clip.gap || clip.transition.type === 'none') continue;
+    const duration = Math.max(0, Math.min(clip.transition.duration || 0, clipLen(clip) / 2, clipLen(previous.clip) / 2));
+    const a = previous.clip, aMedia = media.get(a.mediaId);
+    const preSource = clip.enhance?.on && !clip.muted ? 0 : Math.max(0, clip.in / (clip.speed || 1));
+    const postSource = a.enhance?.on && !a.muted ? 0
+      : aMedia?.type === 'image' ? duration : Math.max(0, ((aMedia?.duration ?? a.out) - a.out) / (a.speed || 1));
+    const pre = Math.min(preSource, Math.max(0, start - Math.max(previous.start, lastBlendEnd)));
+    const post = Math.min(postSource, Math.max(0, (layout[i + 1]?.start ?? layout[i].end) - start));
+    tail[i - 1] = Math.min(post, duration - Math.min(pre, duration / 2));
+    head[i] = Math.min(pre, duration - tail[i - 1]);
+    if (head[i] || tail[i - 1]) lastBlendEnd = start + tail[i - 1];
+  }
+  return { ...project, videoClips: clips.map((clip, i) => {
+    const before = head[i], after = tail[i];
+    const transition = clip.transition && {
+      ...clip.transition, placement: undefined,
+      timelineOverlap: layout[i].trans + before + (tail[i - 1] || 0),
+    };
+    if (!transition && !before && !after) return clip;
+    const speed = clip.speed || 1;
+    return { ...clip, transition,
+      ...(before || after ? {
+        in: Math.max(0, clip.in - before * speed), out: clip.out + after * speed,
+        renderHandles: { before, after },
+        ...(before && clip.fadeIn ? { fadeInOffset: (clip.fadeInOffset || 0) - before } : {}),
+        ...(after && clip.fadeOut ? { fadeOutOffset: (clip.fadeOutOffset || 0) - after } : {}),
+      } : {}),
+    };
+  }) };
 }
 
 // Total duration of what gets exported (the video track drives the output length).
@@ -62,12 +151,30 @@ export function exportDuration(p) {
   return Math.max(v.length ? v[v.length - 1].end : 0,customTimelineDuration(p));
 }
 
+// The editable timeline can outlast the default export. Shared with frame inspection.
+export function projectDuration(p) {
+  let end = exportDuration(p);
+  for (const clip of p.textClips || []) end = Math.max(end, clip.start + clip.duration);
+  for (const clips of [p.audioClips, p.overlayClips]) {
+    for (const clip of clips || []) end = Math.max(end, clip.start + clipLen(clip));
+  }
+  if (!layerStateOf(p, 'effect', 0).hidden) {
+    for (const clip of p.effectClips || []) {
+      if (!clip.disabled && clip.strength !== 0 && isOverlayEffect(clip.fx)) {
+        end = Math.max(end, clip.start + clip.duration);
+      }
+    }
+  }
+  return end;
+}
+
 // What plays and exports: deactivated main clips become gaps (black, silent), other deactivated clips are left out.
 // Layer state applies here too — this is the one project both the preview and the export
 // pipeline read, so a hidden layer vanishes from both and a muted / non-solo layer is
 // silent in both: hidden picture layers are dropped (the main track leaves gaps), a
 // silenced picture layer keeps its picture with clip.muted set, silenced audio clips go.
 export function renderable(p) {
+  p = projectTransitionHandles(p);
   const main=videoLayout(p.videoClips);p=projectCustomTimeline(p,main.at(-1)?.end??0);
   const hasOff = [p.videoClips, p.overlayClips || [], p.audioClips, p.textClips, p.effectClips || []].some((l) => l.some((c) => c.disabled));
   const ls = p.layerState || {};

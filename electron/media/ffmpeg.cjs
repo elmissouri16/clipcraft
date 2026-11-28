@@ -1,5 +1,6 @@
 const { audioFadeFilters, audioAutomationFilters } = require('../audio/fades.cjs');
 const {videoFormat,formatFromPath,exportRangeFrames}=require('../../shared/exportFormats.cjs');
+const { videoLayout } = require('../../shared/projectRender.mjs');
 const { MEDIA_CARD_WIDTH, MEDIA_CARD_HEIGHT, needsMediaCardThumbnail } = require('../../shared/mediaCardThumbnail.mjs');
 // Builds FFmpeg arguments for exporting a project to MP4.
 // Media and argument helpers also run from plain Node for standalone tests.
@@ -165,9 +166,7 @@ function timedMain(clips) {
 // Where the main track ends (transitions overlap neighbours), and the whole timeline with the
 // placed (overlay, audio) clips: the bound every audio render is cut to.
 function mainEnd(clips) {
-  let end = 0;
-  clips.forEach((c, i) => { end = (i ? end - transitionDur(clips, i) : 0) + clipLen(c); });
-  return end;
+  return videoLayout(clips, clipLen).at(-1)?.end ?? 0;
 }
 const placedEnd = (clips) => Math.max(0, ...clips.map((c) => Math.max(0, c.start || 0) + clipLen(c)));
 
@@ -187,25 +186,16 @@ const UNTAGGED = ['', 'unknown', 'unspecified', 'reserved'];
 const matrixIn = (m) => (m && m.type === 'video' && !m.hdr && /^yuv/.test(m.pixFmt || 'yuv') && UNTAGGED.includes(m.colorSpace || '')
   ? `,setparams=colorspace=${(m.height || 0) < 720 && (m.width || 0) < 1280 ? 'smpte170m' : 'bt709'}` : '');
 
-function transitionDur(clips, i) {
-  const t = clips[i] && clips[i].transition;
-  if (!t || i === 0 || t.type === 'none') return 0;
-  if (Number.isFinite(t.timelineOverlap)) return Math.max(0, Math.min(t.timelineOverlap, clipLen(clips[i]), clipLen(clips[i - 1])));
-  return Math.max(0, Math.min(t.duration, clipLen(clips[i]) / 2, clipLen(clips[i - 1]) / 2));
-}
-
 // Main-track placement on the output grids. Each clip's first and end frame (at fps) and
 // sample (at 48 kHz) are rounded from its cumulative timeline position, so every clip's
 // stream holds exactly its share of the grid: joining them adds no rounding error, however
 // many cuts the track has (a per-clip rounding drifted the picture a frame per cut).
 const AUDIO_RATE = 48000;
 function mainGrid(clips, fps) {
-  let end = 0;
-  return clips.map((c, i) => {
-    const start = i ? end - transitionDur(clips, i) : 0;
-    end = start + clipLen(c);
-    return { start, end, f0: Math.round(start * fps), f1: Math.round(end * fps), s0: Math.round(start * AUDIO_RATE), s1: Math.round(end * AUDIO_RATE) };
-  });
+  return videoLayout(clips, clipLen).map(({ start, end, trans }) => ({
+    start, end, trans, f0: Math.round(start * fps), f1: Math.round(end * fps),
+    s0: Math.round(start * AUDIO_RATE), s1: Math.round(end * AUDIO_RATE),
+  }));
 }
 // Exactly n frames on the fps grid: the last picture is held when the source runs short.
 const exactFrames = (n, fps) => `tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${n},setpts=N/(${fps}*TB)`;
@@ -414,12 +404,9 @@ function analysisAudioPlan(project, selection = 'all') {
 // is silent only because nothing selected plays there.
 function audibleIntervals(project, selection = 'all') {
   const plan = analysisAudioPlan(project, selection), spans = [];
-  let t = 0;
-  plan.main.forEach((c, i) => {
-    const start = i ? t - transitionDur(plan.main, i) : 0, end = start + clipLen(c);
-    if (!c.muted) spans.push({ start, end });
-    t = end;
-  });
+  for (const { clip, start, end } of videoLayout(plan.main, clipLen)) {
+    if (!clip.muted) spans.push({ start, end });
+  }
   for (const { clip } of plan.extras) spans.push({ start: Math.max(0, clip.start || 0), end: Math.max(0, clip.start || 0) + clipLen(clip) });
   return spans.sort((a, b) => a.start - b.start).reduce((out, s) => { const last = out.at(-1); if (last && s.start <= last.end + 1e-6) last.end = Math.max(last.end, s.end); else out.push({ ...s }); return out; }, []);
 }
@@ -647,9 +634,6 @@ function colorLutFilter(clip, m, W, H) {
 // opts.raw: only the main track's picture, as raw RGBA frames on stdout (frames for the effects pass).
 // opts.encoder: H.264 encoder (see pickEncoder); libx264 when not given.
 function buildExportArgs(project, outFile, opts = {}) {
-  for(let i=1;i<(project.videoClips||[]).length;i++){const clip=project.videoClips[i];
-    if(typeof clip.transition?.type==='string'&&clip.transition.type.startsWith('plugin-transition:')&&transitionDur(project.videoClips,i)>0&&!project.fxSegments?.[clip.id])throw Error('Plugin transitions must be rendered by the effects pass before encoding.');
-  }
   const eff = effectiveExport(project), W = eff.outW, H = eff.outH;
   const fps = Math.min(positive(project.fps, 30), eff.outFps);
   const bg = project.background || '#000000';
@@ -668,6 +652,10 @@ function buildExportArgs(project, outFile, opts = {}) {
   const sharedPictures = sharedPictureInputs(clips.filter((c) => !c.gap && !c.videoOverride && mediaById[c.mediaId].type !== 'image')
     .map((c) => ({ key: c, file: mediaById[c.mediaId].path, from: c.in, to: c.out })), addInput);
   clips.forEach((clip, i) => {
+    const type = clip.transition?.type;
+    if (grid[i].trans > 0 && typeof type === 'string' && type.startsWith('plugin-transition:') && !project.fxSegments?.[clip.id]) {
+      throw Error('Plugin transitions must be rendered by the effects pass before encoding.');
+    }
     const m = mediaById[clip.mediaId];
     const len = clipLen(clip);
     const fit = exactFrames(grid[i].f1 - grid[i].f0, fps), samples = grid[i].s1 - grid[i].s0;

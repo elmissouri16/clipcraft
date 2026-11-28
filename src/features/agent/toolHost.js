@@ -16,8 +16,9 @@ import { t } from '../../i18n/index.js';
 // ctx: the agent context (agentCtx.js). contents: the request's model log (recall_context reads it).
 // tools/catalog: from nativeTools(). isCanceled: the owner's cancel state.
 export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, tools, catalog, completionPolicy }) {
-  const initial = ctx.getProject(), initialRevision = projectRevision(initial);
-  const initialValidation = validateAgentProject(initial), failures = new Map(), operations = [];
+  let initial = ctx.getProject(), initialRevision = projectRevision(initial);
+  let initialValidation = validateAgentProject(initial);
+  const failures = new Map(), operations = [];
   let editorialReviewed = null, staleError = null, interruption = null, stopError = null, stopped = false, finalized = null, visual = [], changed = false, index = 0;
   const canceled = () => stopped || isCanceled();
   let imageEvent, activeEvent, activeProject;
@@ -110,10 +111,20 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
       await ctx.settle(); validOwner();
       if (!result || typeof result !== 'object') result = { error:'Tool returned no valid result.' };
     } catch (error) { result = { error:error.message }; }
-    const after = projectRevision(ctx.getProject());
-    if (before !== after && (!ctx.editActive || ctx.editActive())) {
+    const afterProject = ctx.getProject(), after = projectRevision(afterProject);
+    if (call.name === 'create_project_from_template' && !result.error && beforeProject.id !== afterProject.id && result.created === afterProject.id) {
+      initial = afterProject;
+      initialRevision = after;
+      initialValidation = validateAgentProject(initial);
+      changed = false;
+      finalized = null;
+      editorialReviewed = null;
+      visual = [];
+      failures.clear();
+      result.revision = after;
+    } else if (before !== after && (!ctx.editActive || ctx.editActive())) {
       changed = true; finalized = null;
-      visual = updateVisualRequirements(initial, beforeProject, ctx.getProject(), visual);
+      visual = updateVisualRequirements(initial, beforeProject, afterProject, visual);
     }
     if (['inspect_frames','get_storyboard','review_section','export_video'].includes(call.name) && result.revision === after && !result.error) markVisualCoverage(visual, result.frames);
     if (!['complete_edit','generate_images'].includes(call.name)) remember(call.name, call.args || {}, result, `${requestId}:${id}`, beforeProject);
@@ -131,7 +142,7 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
   let queue = Promise.resolve();
   const enqueue = (call) => { const task = queue.then(() => execute(call)); queue = task.catch(() => {}); return task; };
   return {
-    enqueue, settled, initialRevision, operations,
+    enqueue, settled, get initialRevision() { return initialRevision; }, operations,
     // Throws when the request was stopped or the user changed the project (sets staleError).
     check: validOwner,
     idle: () => queue,

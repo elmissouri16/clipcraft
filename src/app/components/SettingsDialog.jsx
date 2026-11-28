@@ -31,18 +31,25 @@ const PERF_MODE_OPTIONS = [
   ['balanced', t('settings.balanced'), t('settings.your_playback_quality_two_background_jobs')],
   ['high-performance', t('settings.high_performance'), t('settings.full_quality_playback_three_background_jobs')],
 ];
-// Motion graphics are kept as full-quality transparent video; the cache keeps the newest 4 GB and
-// never removes what an open project uses (a removed graphic is drawn again when its project opens).
 function GraphicsCache({ mb }) {
   const [use, setUse] = useState(null);
-  useEffect(() => { window.api.graphicsUsage?.().then(setUse).catch(() => {}); }, []);
+  useEffect(() => {
+    let mounted = true;
+    const refresh = () => window.api.graphicsUsage?.().then(data => { if (mounted) setUse(data); }).catch(() => {});
+    refresh();
+    const timer = setInterval(refresh, 3000);
+    return () => { mounted = false; clearInterval(timer); };
+  }, []);
   if (!use) return null;
   return (
     <SettingsGroup label={t('settings.motion_graphics')} hint={t('settings.rendered_graphics_are_kept_so_they_play')}>
       <div className="proxy-store">
-        <span className="muted" aria-label={t('settings.motion_graphics_cache_size')}>{use.entries ? tn('settings.graphics_on_disk', use.entries, { size: mb(use.bytes) }) : t('settings.no_graphics_on_disk')}</span>
+        <div className="muted">
+          <div aria-label={t('settings.motion_graphics_cache_size')}>{use.entries ? tn('settings.graphics_on_disk', use.entries, { size: mb(use.bytes) }) : t('settings.no_graphics_on_disk')}</div>
+          {use.entries > 0 && <div>{t('settings.graphics_cache_breakdown', { inUse: mb(use.protectedBytes), clearable: mb(use.clearableBytes) })}</div>}
+        </div>
         {use.entries > 0 && (
-          <button className="btn btn-ghost btn-sm" type="button" onClick={async () => setUse(await window.api.graphicsClear())}
+          <button className="btn btn-ghost btn-sm" type="button" disabled={!use.clearableBytes} onClick={async () => setUse(await window.api.graphicsClear())}
             title={t('settings.delete_rendered_graphics_that_no_open_proj')}>
             <Trash2 size={13} /> {t('settings.clear')}
           </button>

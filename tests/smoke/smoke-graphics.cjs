@@ -63,8 +63,10 @@ module.exports = async (win, app, dir) => {
     check('the preview shows the video through the transparent parts', green(result.preview.corner));
     check('the preview shows the drawn button', red(result.preview.button));
 
-    // Export: the same, decoded from the file.
+    // Export must rebuild its own input if the render disappears after the editor's file check.
+    fs.rmSync(path.dirname(media.media.path), { recursive: true, force: true });
     await q('window.__fve.exportNow()'); await until('!!document.querySelector(".modal-icon.ok")', 120000);
+    check('export restores an evicted graphic before encoding', fs.existsSync(media.media.path) && fs.existsSync(media.media.proxy));
     const exported = path.join(dir, 'ui-export.mp4');
     result.export = { corner: pixel(exported, 1.6, Math.round(W * 0.15), Math.round(H * 0.2)), button: pixel(exported, 1.6, Math.round(W * 0.5), Math.round(H * 0.597)), pressed: pixel(exported, 3, Math.round(W * 0.5), Math.round(H * 0.597)) };
     check('the export composites the graphic over the video with transparency', near(result.export.corner, [31, 170, 89], 12) && red(result.export.button));
@@ -120,6 +122,7 @@ module.exports = async (win, app, dir) => {
     while (Date.now() < deadline) { restored = await q('(()=>{const m=window.__fve.rawProject().media.find(m=>m.graphic);return {path:m.path,proxy:m.proxy}})()'); if (fs.existsSync(restored.path) && fs.existsSync(restored.proxy)) break; await wait(300); }
     result.restored = { lost, restored, exists: fs.existsSync(restored.path) && fs.existsSync(restored.proxy) };
     check('a graphic whose cached files are gone is drawn again on open', result.restored.exists);
+    const libraryGraphic = await q('window.__fve.rawProject().media.find(m=>m.graphic)');
 
     // 4. The original request: an animated chart of US state populations on an empty project.
     await q(`window.__fve.load(${JSON.stringify({ ...fixture, id: 'graphics-empty', media: [], videoClips: [] })})`); await wait(400);
@@ -145,8 +148,11 @@ module.exports = async (win, app, dir) => {
     // 6. The cache in Settings > Performance: its size, and Clear keeping what the open project uses.
     const graphicsRoot = path.join(dir, 'graphics');
     const cacheDirs = () => fs.readdirSync(graphicsRoot).filter((n) => !n.includes('.part-'));
+    const libraryOnly = { ...libraryGraphic, name: 'Library-only graphic' };
+    await q(`window.__fve.dispatch({type:'addMedia',items:[${JSON.stringify(libraryOnly)}]})`);
+    await until(`window.__fve.rawProject().media.some(m=>m.id===${JSON.stringify(libraryOnly.id)})`);
     const cacheBefore = cacheDirs();
-    const used = await q('window.__fve.rawProject().media.filter(m=>m.graphic).map(m=>m.graphic.key)');
+    const used = await q(`window.__fve.rawProject().media.filter(m=>m.graphic&&m.id!==${JSON.stringify(libraryOnly.id)}).map(m=>m.graphic.key)`);
     await wait(300); // the in-use report is sent from an effect
     await q('document.querySelector(".topbar button[aria-label=Settings]").click()');
     await until('[...document.querySelectorAll(".set2-rail button")].some(b=>b.textContent.trim()==="Performance")');
@@ -155,6 +161,7 @@ module.exports = async (win, app, dir) => {
     const shown = await q('document.querySelector(\'[aria-label="Motion graphics cache size"]\').textContent');
     result.cache = { before: cacheBefore.length, used, shown };
     check('Settings show the motion graphics cache size', new RegExp(`^${cacheBefore.length} graphics · `).test(shown));
+    check('Settings show protected and clearable graphics storage', await q('document.querySelector(".set2-pane").textContent.includes("in use ·") && document.querySelector(".set2-pane").textContent.includes("can be cleared")'));
     await q('[...document.querySelectorAll(".set2-pane button")].find(b=>b.textContent.trim()==="Clear").click()');
     await until(`!document.querySelector('[aria-label="Motion graphics cache size"]').textContent.startsWith(${JSON.stringify(shown.split(' ·')[0])})`);
     const cacheAfter = cacheDirs();
@@ -162,6 +169,17 @@ module.exports = async (win, app, dir) => {
     check('Clear removes graphics no open project uses and keeps the open project\'s', used.length > 0 && used.every((k) => cacheAfter.includes(k)) && cacheAfter.length === new Set(used).size && cacheBefore.length > cacheAfter.length);
     fs.writeFileSync(path.join(dir, 'settings-graphics-cache.png'), (await win.capturePage()).toPNG());
     await q('document.querySelector(\'button[aria-label="Close settings"]\').click()');
+    await q('window.__fve.load(window.__fve.rawProject())');
+    await wait(500);
+    const readLibraryGraphic = () => q(`window.__fve.rawProject().media.find(m=>m.id===${JSON.stringify(libraryOnly.id)})`);
+    check('reopening leaves the unplaced editable graphic in the library without rebuilding its render', (await readLibraryGraphic())?.graphic.code === libraryOnly.graphic.code && cacheDirs().length === cacheAfter.length && !fs.existsSync(libraryOnly.path));
+    await until('[...document.querySelectorAll(".asset")].some(a=>a.textContent.includes("Library-only graphic"))');
+    await q('[...document.querySelectorAll(".asset")].find(a=>a.textContent.includes("Library-only graphic")).click()');
+    await until('document.querySelector(".peek video")?.readyState >= 2', 60000);
+    const restoredLibraryGraphic = await readLibraryGraphic();
+    check('previewing the evicted library graphic rebuilds the render without changing its ID', restoredLibraryGraphic?.graphic.code === libraryOnly.graphic.code && fs.existsSync(restoredLibraryGraphic.path));
+    await q('document.querySelector(".peek").dispatchEvent(new KeyboardEvent("keydown",{code:"Escape",key:"Escape",bubbles:true}))');
+    await until('!document.querySelector(".peek")');
 
     // 7. Arbitrary component settings, edited through real controls without calling the agent.
     // Measure the rendered pixels as well as saved inputs: a control that merely saves a value

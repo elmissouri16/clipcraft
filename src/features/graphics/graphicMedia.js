@@ -37,6 +37,12 @@ export async function restoreGraphicMedia(api, project, item, requestId, signal)
   }
 }
 
+export function restoredGraphicAction(project, item, media) {
+  const { id: projectId, width, height, fps } = project;
+  return { type: 'mediaVisuals', path: item.path, patch: media,
+    graphicTarget: { projectId, width, height, fps, id: item.id, recipe: item.graphic } };
+}
+
 // The media item for a render result.
 export function graphicMediaItem(result, { id = uid(), name = 'Graphic', code, inputs = {}, fonts = [] }) {
   return { ...result.media, id, type: 'video', name: String(name).slice(0, 120), path: result.file, duration: result.duration_sec, fps: result.fps,
@@ -50,8 +56,10 @@ export function graphicMediaItem(result, { id = uid(), name = 'Graphic', code, i
 // through the agent job (sample frames registered for the model); otherwise the editor's render.
 // Resolves { media, result } or { error }.
 // requestId (editor renders): renders with the same id replace each other ('editor', 'auto-<media>').
-export async function renderGraphicMedia({ api, project, code, inputs = {}, fonts = [], duration_sec, start_sec = 0, name, agent = null, requestId = 'editor', signal }) {
-  if (!(agent ? api?.agentRenderGraphic : api?.renderGraphic)) return { error: 'Motion graphics require an updated ClipCraft.' };
+export async function renderGraphicMedia({ api, project, code, inputs = {}, fonts = [], duration_sec, start_sec = 0, name, agent = null, requestId = 'editor', signal, stillAt }) {
+  const still = stillAt !== undefined;
+  const render = still ? api?.renderGraphicStill : agent ? api?.agentRenderGraphic : api?.renderGraphic;
+  if (!render) return { error: 'Motion graphics require an updated ClipCraft.' };
   if (typeof code !== 'string' || !code.trim()) return { error: 'code must be the graphic component (see graphics_guide toolkit).' };
   if (!(Number.isFinite(duration_sec) && duration_sec >= 0.2 && duration_sec <= 60)) return { error: 'duration_sec must be from 0.2 to 60.' };
   if (inputs === null || typeof inputs !== 'object' || Array.isArray(inputs)) return { error: 'inputs must be an object.' };
@@ -64,9 +72,11 @@ export async function renderGraphicMedia({ api, project, code, inputs = {}, font
   // Library pictures the inputs name travel as references; the main process prepares them once.
   const req = { code, inputs, fonts: resolved.fonts, images: graphicImageRefs(project, inputs), width: project.width, height: project.height, fps: project.fps || 30, duration_sec, start_sec };
   signal?.throwIfAborted();
-  const result = agent ? await api.agentRenderGraphic({ ...req, requestId: agent.requestId, revision: agent.revision }) : await api.renderGraphic({ ...req, requestId });
+  const result = await render({ ...req, requestId: agent?.requestId ?? requestId,
+    ...(agent ? { revision: agent.revision } : {}), ...(still ? { at: stillAt, agent: !!agent } : {}) });
   if (result?.canceled) return { error: 'Graphic render stopped.', canceled: true };
   if (!result?.ok) return { error: result?.error || 'The graphic did not render.' };
+  if (still) return { media: { id: uid(), path: result.file, graphic: { code, inputs, fonts, key: result.key } }, result };
   return { media: graphicMediaItem(result, { name, code, inputs, fonts }), result };
 }
 
@@ -82,14 +92,3 @@ export function swapGraphicActions(project, track, clip, media) {
 
 // A graphic needs drawing again when the canvas size or frame rate changed since it was rendered.
 export const graphicOutdated = (m, project) => isGraphicMedia(m) && (m.width !== project.width || m.height !== project.height || Math.abs((m.fps || 0) - (project.fps || 30)) > 1e-6);
-
-// The same graphic drawn again (new canvas size or frame rate, or lost files): every clip that showed
-// the old render shows the new one, keeping its timing; the old render leaves the library.
-export function redrawGraphicAction(project, old, media) {
-  const actions = [{ type: 'addMedia', items: [{ ...media, name: old.name }] }];
-  for (const [track, list] of [['video', project.videoClips], ['overlay', project.overlayClips || []]]) {
-    for (const c of list) if (c.mediaId === old.id) actions.push({ type: 'update', track, id: c.id, patch: { mediaId: media.id } });
-  }
-  actions.push({ type: 'removeMedia', id: old.id });
-  return { type: 'batch', actions };
-}

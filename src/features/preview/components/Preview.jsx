@@ -8,7 +8,7 @@ import { hasMotion } from "../../timeline/anim.js";
 import { fitFactors, mediaToStage, stageToMedia, stateAtPinned } from "../../timeline/track.js";
 import { aspectRatioOf, dragCrop, moveCrop } from '../cropMath.js';
 import { pictureGeometry, stageToSource } from '../pictureGeometry.js';
-import { Check, ChevronLeft, ChevronRight, ChevronUp, Gauge, LoaderCircle, Maximize, Minimize, PanelRightClose, PanelRightOpen, Pause, Play, SkipBack, SkipForward, ZoomIn } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, ChevronUp, Gauge, LoaderCircle, Maximize, Minimize, PanelRightClose, PanelRightOpen, Pause, Pen, Play, SkipBack, SkipForward, ZoomIn } from 'lucide-react';
 import { clipCss } from "../../effects/effects.js";
 import { drawTextLayer } from "../../text/render.js";
 import { createTextFrameState } from '../../text/frameState.js';
@@ -19,6 +19,7 @@ import { applyChromaKey, blendOf, chromaOf, chromaParams, cropOf, customMaskCanv
 import TransformBox from './TransformBox.jsx';
 import PlaybackMediaPool from './PlaybackMediaPool.jsx';
 import MediaPeek from './MediaPeek.jsx';
+import FrameAnnotation from './FrameAnnotation.jsx';
 import PreviewVolume from "../../audio/components/PreviewVolume.jsx";
 import { fxTransition } from "../../effects/catalog.js";
 import { easeValue } from "../../effects/easing.js";
@@ -179,9 +180,11 @@ function armSwap(el) {
   el.addEventListener('loadedmetadata', onMeta, { once: true });
 }
 
-function syncMedia(el, url, localTime, playing, volume, rate = 1) {
+const graphicSources = new WeakMap();
+function syncMedia(el, url, localTime, playing, volume, rate = 1, graphic) {
   if(window.frameInspection?.onFrame)el.dataset.frameExpectedTime=String(Math.max(0,localTime));
-  if (el.dataset.src !== url) {
+  if (el.dataset.src !== url || graphic && graphic !== graphicSources.get(el)) {
+    graphicSources.set(el, graphic);
     el.dataset.src = url;
     el.dataset.swap = '1';
     swapWants.set(el, { time: localTime, playing });
@@ -237,6 +240,7 @@ export default function Preview({
   cropEdit, onCropDraft, textOverflow,
   colorPick, onColorPicked,
   propertiesCollapsed = false, onToggleProperties,
+  frameAnnotation, onStartAnnotation, onCloseAnnotation, onCaptureAnnotation, onAttachAnnotation,
 }) {
   const [dropOver, setDropOver] = useState(false);
   const slots = [useRef(null), useRef(null)];
@@ -296,6 +300,7 @@ export default function Preview({
     if (!el) return;
     const onWheel = (e) => {
       e.preventDefault();
+      if (playerRef.current?.classList.contains('annotating')) return;
       const factor = Math.exp(-e.deltaY * 0.0016);
       setView((v) => zoomByFactor(v, factor, stageRef.current?.clientWidth, stageRef.current?.clientHeight));
     };
@@ -307,7 +312,7 @@ export default function Preview({
   const onStageMouseDown = (e) => {
     // Crop mode owns the stage (CROP-3 addendum, 2026-11-01): while it is open, no
     // view pan — a drag there must only ever move the crop frame, never the picture.
-    if (e.button !== 0 || view.fit || cropEdit || e.target.closest('.tbox-layer, button, input, select, textarea, a')) return;
+    if (e.button !== 0 || view.fit || cropEdit || frameAnnotation || e.target.closest('.tbox-layer, button, input, select, textarea, a')) return;
     const sx = e.clientX;
     const sy = e.clientY;
     const v0 = view;
@@ -327,7 +332,8 @@ export default function Preview({
   const preparing = project.media.some((m) => levelCopyState(m, quality) === 'fallback');
   useEffect(() => {
     const onKey = (e) => {
-      if (e.defaultPrevented || actionFor(e) !== 'fullscreen' || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (e.defaultPrevented || actionFor(e) !== 'fullscreen' || playerRef.current?.classList.contains('annotating') ||
+        document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.target.isContentEditable) return;
       e.preventDefault();
       toggleFull();
@@ -413,7 +419,7 @@ export default function Preview({
         const localTime = t - item.start;
         const weight = audioMix === null ? 1 : item === here[1] ? audioMix : 1 - audioMix;
         const gain = c.muted ? 0 : audioGain(c, localTime, item.end - item.start) * weight;
-        syncMedia(v, toFileUrl(previewPath(m)), c.in + localTime * speed, isPlaying, ep ? 0 : gain, speed);
+        syncMedia(v, toFileUrl(previewPath(m)), c.in + localTime * speed, isPlaying, ep ? 0 : gain, speed, m.graphic);
         if (ep && enhEls.current[c.id]) {
           enhSounding.add(c.id);
           syncMedia(enhEls.current[c.id], toFileUrl(ep), localTime * speed, isPlaying, gain, speed);
@@ -524,7 +530,7 @@ export default function Preview({
       } else {
         const speed = c.speed || 1;
         const ep = enhPath(c);
-        syncMedia(el.v, toFileUrl(previewPath(m)), c.in + lt * speed, isPlaying, ep || c.muted ? 0 : audioGain(c, lt, clipLen(c)), speed);
+        syncMedia(el.v, toFileUrl(previewPath(m)), c.in + lt * speed, isPlaying, ep || c.muted ? 0 : audioGain(c, lt, clipLen(c)), speed, m.graphic);
         if (ep && enhEls.current[c.id]) {
           enhSounding.add(c.id);
           syncMedia(enhEls.current[c.id], toFileUrl(ep), lt * speed, isPlaying, c.muted ? 0 : audioGain(c, lt, clipLen(c)), speed);
@@ -689,13 +695,13 @@ export default function Preview({
   useEffect(() => { drawText(clockRef?.current.time ?? time); }, [time, project, scale, fontTick]);
 
   return (
-    <section ref={playerRef} className={`player ${dropOver ? 'drop-target' : ''} ${full ? 'is-full' : ''} ${peek ? 'peeking' : ''}`} aria-label={t('preview.player')}
-      onDragOver={(e) => { if (!isInternal(e)) return; e.preventDefault(); e.stopPropagation(); setDropOver(true); }}
+    <section ref={playerRef} className={`player ${dropOver ? 'drop-target' : ''} ${full ? 'is-full' : ''} ${peek && !frameAnnotation ? 'peeking' : ''} ${frameAnnotation ? 'annotating' : ''}`} aria-label={t('preview.player')}
+      onDragOver={(e) => { if (!isInternal(e)) return; e.preventDefault(); e.stopPropagation(); if (!frameAnnotation) setDropOver(true); }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDropOver(false); }}
-      onDrop={(e) => { if (!isInternal(e)) return; e.preventDefault(); e.stopPropagation(); setDropOver(false); onDropItem(readPayload(e)); }}>
+      onDrop={(e) => { if (!isInternal(e)) return; e.preventDefault(); e.stopPropagation(); setDropOver(false); if (!frameAnnotation) onDropItem(readPayload(e)); }}>
       <div className="panel-head">
         <span className="panel-title">{t('preview.player')}</span>
-        {peek ? <span className="pill peek-pill" title={peek.name}>{peek.assetPath ? t('preview.asset') : t('app.media')} · {peek.name}</span>
+        {peek && !frameAnnotation ? <span className="pill peek-pill" title={peek.name}>{peek.assetPath ? t('preview.asset') : t('app.media')} · {peek.name}</span>
           : <span className="pill">{project.ratio} · {project.width}×{project.height} · {project.fps} fps</span>}
         {onToggleProperties && <button type="button" className="icon-btn sm properties-toggle"
           aria-label={propertiesCollapsed ? t('preview.show_properties_panel') : t('inspector.hide_properties_panel')}
@@ -704,7 +710,7 @@ export default function Preview({
           {propertiesCollapsed ? <PanelRightOpen size={16} aria-hidden="true" /> : <PanelRightClose size={16} aria-hidden="true" />}
         </button>}
       </div>
-      {peek && <MediaPeek m={peek} fps={project.fps} onClose={onClosePeek} onAdd={onAddPeek} />}
+      {peek && !frameAnnotation && <MediaPeek m={peek} fps={project.fps} onClose={onClosePeek} onAdd={onAddPeek} />}
       <PreviewRenderErrors root={playerRef} issues={project.customRenderIssues}/>
       <div className={`stage-wrap ${view.z > 1 ? 'zoomed' : ''}`} ref={wrapRef} onMouseDown={onStageMouseDown}>
         <div className="stage" ref={stageRef} style={{
@@ -728,11 +734,11 @@ export default function Preview({
             time={time} playing={playing} clockRef={clockRef} overlayEls={overlayEls} audioEls={audioEls} enhEls={enhEls} enhancedPath={enhPath} redraw={redraw} />
           <canvas ref={textCanvas} className="text-layer" />
           {textOverflow && !playing && <div className="template-overflow" role="status">{t('templates.text_overflow')}</div>}
-          {!cropEdit && !colorPick && (
+          {!cropEdit && !colorPick && !frameAnnotation && (
             <TransformBox project={editProject || project} time={time} clockRef={clockRef} playing={playing} selection={selection} onSelect={onSelect} dispatch={dispatch}
               sw={project.width * scale} sh={project.height * scale} />
           )}
-          {!cropEdit && !colorPick && (() => {
+          {!cropEdit && !colorPick && !frameAnnotation && (() => {
             const target = regionTarget(project, selection);
             return target ? <RegionOverlay region={target.region} write={target.write} dispatch={dispatch} /> : null;
           })()}
@@ -807,6 +813,10 @@ export default function Preview({
           <button className="icon-btn" aria-label={t('preview.go_to_end')} title={t('preview.go_to_end')} onClick={() => onSeek(duration)}><SkipForward size={16} /></button>
         </div>
         <span className="tc-spacer">
+          {onStartAnnotation && <button type="button" className="icon-btn" disabled={!duration || !!cropEdit || !!colorPick || !!trackPick}
+            aria-label={t('annotation.start')} title={t('annotation.start')} onClick={event => { setMenu(null); onStartAnnotation(event); }}>
+            <Pen size={16} />
+          </button>}
           <PreviewVolume onOpen={() => setMenu(null)} />
           {onQualityChange && (
             <span className="transport-menu-wrap">
@@ -870,6 +880,8 @@ export default function Preview({
           </button>
         </span>
       </div>
+      {frameAnnotation && <FrameAnnotation time={frameAnnotation.time} stage={stageRef.current} width={project.width} height={project.height}
+        onClose={onCloseAnnotation} onCapture={onCaptureAnnotation} onAttach={onAttachAnnotation} />}
     </section>
   );
 }

@@ -29,7 +29,8 @@ export const SHORTCUT_ACTIONS = [
   { id: 'copy', label: t('keymap.copy'), group: GROUP.editing, keys: ['Ctrl+C'] },
   { id: 'cut', label: t('keymap.cut'), group: GROUP.editing, keys: ['Ctrl+X'] },
   { id: 'paste', label: t('keymap.paste'), group: GROUP.editing, keys: ['Ctrl+V'] },
-  { id: 'extractAudio', label: t('keymap.extract_audio'), group: GROUP.editing, keys: ['Ctrl+Shift+S'] },
+  // Keep the saved action ID so existing custom bindings still detach audio.
+  { id: 'extractAudio', label: t('app.detach_audio'), group: GROUP.editing, keys: ['Ctrl+Shift+S'] },
   { id: 'undo', label: t('keymap.undo'), group: GROUP.editing, keys: ['Ctrl+Z'] },
   { id: 'redo', label: t('keymap.redo'), group: GROUP.editing, keys: ['Ctrl+Y', 'Ctrl+Shift+Z'] },
   { id: 'razorTool', label: t('keymap.razor_tool'), group: GROUP.tools, keys: ['B'] },

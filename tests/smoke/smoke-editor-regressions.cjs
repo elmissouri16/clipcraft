@@ -154,6 +154,54 @@ module.exports = async (win, app, dir) => {
     check('An unreadable changed file is preserved and the recovered edit has its own autosave slot',
       p.id!==fixture.id && p.customClips.length===2 && fs.readFileSync(file,'utf8')===invalid
       && await q(`window.api.slotRead(${JSON.stringify(p.id)}).then(s=>s?.file===null && s.project.customClips.length===2)`));
+
+    await q(`window.__fve.load(${JSON.stringify({ ...fixture, id: 'held-trim', snapping: false,
+      magnet: { video: false }, videoClips: [clip, { ...clip, id: 'next' }], markers: [] })})`);
+    await until('window.__fve.rawProject().id==="held-trim"');
+    const startTrim = () => q(`(() => {
+      const el = document.querySelector('[data-lane="video"] .clip:not(.gap) .handle.right');
+      const rect = el.getBoundingClientRect();
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, buttons: 1 }));
+      return {x,y};
+    })()`);
+    let handle = await startTrim();
+    const moveTrim = (type, dx) => q(`window.dispatchEvent(new PointerEvent(${JSON.stringify(type)}, {
+      clientX: ${handle.x + dx}, clientY: ${handle.y}, buttons: ${type === 'pointerup' ? 0 : 1}
+    }))`);
+    const shortcut = (key, ctrlKey = false) => q(`window.dispatchEvent(new KeyboardEvent('keydown', {key:${JSON.stringify(key)}, ctrlKey:${ctrlKey}, bubbles: true}))`);
+    await moveTrim('pointermove', -16);
+    await until('window.__fve.history().gestureStart && window.__fve.rawProject().videoClips[0].out < 11');
+    const firstOut = (await read()).videoClips[0].out;
+    await shortcut('m');
+    await until('window.__fve.rawProject().markers.length===1');
+    await moveTrim('pointermove', -32);
+    await until(`window.__fve.rawProject().videoClips[0].out < ${firstOut}`);
+    check('A marker added during a held trim survives the next movement', (await read()).markers.length === 1);
+    await shortcut('Delete');
+    await until('!window.__fve.rawProject().videoClips.some(c=>c.id==="v")');
+    await moveTrim('pointermove', -48);
+    await moveTrim('pointerup', -48);
+    check('A clip deleted during a held trim stays deleted', (await read()).videoClips.every(c => c.id !== 'v'));
+    await undo();
+    check('Undo restores the trimmed clip and keeps its marker', (await read()).videoClips[0].out < firstOut && (await read()).markers.length === 1);
+
+    await q(`window.__fve.load(${JSON.stringify({ ...fixture, id: 'held-trim-duplicate', snapping: false,
+      videoClips: [clip, { ...clip, id: 'next' }] })})`);
+    await until('window.__fve.rawProject().id==="held-trim-duplicate"');
+    handle = await startTrim();
+    await moveTrim('pointermove', -16);
+    await until('window.__fve.history().gestureStart && window.__fve.rawProject().videoClips[0].out < 11');
+    const trimmedOut = (await read()).videoClips[0].out;
+    await shortcut('d', true);
+    await until('window.__fve.rawProject().videoClips.length===3');
+    await moveTrim('pointermove', -32);
+    await moveTrim('pointerup', -32);
+    p = await read();
+    check('Duplicating during a held trim commits the trim and keeps the copy', p.videoClips.length === 3
+      && p.videoClips[0].out === trimmedOut && p.videoClips[1].out === trimmedOut);
+    await undo();
+    check('Undo removes only the duplicate', (await read()).videoClips.length === 2 && (await read()).videoClips[0].out === trimmedOut);
   } catch (error) {
     result.error = error.stack;
     try { result.editor = await q('({alert:window.testAlert,screen:document.body.innerText.slice(0,800),id:window.__fve?.rawProject().id})'); } catch {}

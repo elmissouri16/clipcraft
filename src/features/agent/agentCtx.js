@@ -2,7 +2,7 @@
 // external MCP agents build it here, so both write through the same guards: every dispatch carries
 // the request's agentToken (a user edit without one interrupts the request), and nothing is written
 // once the owner is gone (isCurrent) or stopped (isStopped).
-export function makeAgentCtx({ app, provider, getProject, dispatch, settle, requestId, isCurrent, isStopped, chatImageIds = [], allowPluginCommands = false }) {
+export function makeAgentCtx({ app, provider, getProject, dispatch, settle, requestId, isCurrent, isStopped, chatImageIds = [], allowPluginCommands = false, createProjectFromTemplate }) {
   const live = () => isCurrent() && !isStopped();
   return {
     ...app,
@@ -18,6 +18,10 @@ export function makeAgentCtx({ app, provider, getProject, dispatch, settle, requ
     editInterruption: () => app.getAgentInterruption?.(),
     addProbed: (...args) => live() ? app.addProbed?.(...args, requestId) : null,
     startExport: (...args) => live() ? app.startExport?.(...args) : undefined,
+    createProjectFromTemplate: args => {
+      if (!live() || app.getAgentEdit?.()?.token !== requestId) throw Error('Editing stopped.');
+      return createProjectFromTemplate?.(args, live);
+    },
     runExtensionCommand: (input,callbacks) => {if(!live()||!allowPluginCommands)throw Error('Editing stopped.');return app.runExtensionCommand(input,{...callbacks,agentToken:requestId,isCanceled:()=>!live()});},
     api: window.api, settle,
     // Undo only what this request did: the user's earlier edits stay. call: the whole last tool call

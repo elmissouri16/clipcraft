@@ -69,3 +69,15 @@ const spaced = historyReducer(originalState,{type:'pasteSelection',at:0,items:[m
   {track:'text',start:11,newId:'caption',clip:{id:'text',start:11,duration:1,text:'Later shot'}}]}).present;
 assert.equal(videoLayout(spaced.videoClips).find(row=>row.clip.id==='copy-b').start,8);
 assert.equal(spaced.textClips[0].start,9);
+
+const outgoing = mainCopy('a', 0);
+const cutFade = { type: 'fade', duration: 0.5, placement: 'cut' };
+const incoming = mainCopy('b', 4);
+incoming.clip.transition = cutFade;
+incoming.previousMainId = outgoing.clip.id;
+const pasteWithCut = (...items) => historyReducer(originalState, { type: 'pasteSelection', at: 0, items }).present;
+const pastedCut = pasteWithCut(incoming, outgoing);
+assert.equal(pastedCut.videoClips[1].transition, cutFade);
+assert.equal(videoLayout(pastedCut.videoClips)[1].start, 4);
+assert.equal(pasteWithCut(incoming).videoClips[0].transition, null);
+assert.equal(pasteWithCut(mainCopy('other', 0), incoming).videoClips[1].transition, null);

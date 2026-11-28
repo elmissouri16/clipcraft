@@ -5,6 +5,7 @@ const { randomUUID, createHash } = require('node:crypto');
 const { fileFingerprint } = require("../media/mediaAnalysis.cjs");
 const { spawn } = require('../system/childProcesses.cjs');
 const { ffmpegPath, toSdr, escapeFilterPath } = require("../media/ffmpeg.cjs");
+const { clipLen, projectDuration, videoLayout } = require('../../shared/projectRender.mjs');
 const stopped = () => Object.assign(new Error('Frame inspection stopped.'), { name: 'AbortError' });
 const checkStop = signal => { if (signal?.aborted) throw stopped(); };
 const frameSize = (width, height) => {
@@ -14,19 +15,12 @@ const frameSize = (width, height) => {
 };
 async function planFrames(project, source, clipId, times, mediaId) {
   if(!project||!Array.isArray(project.media)||!Array.isArray(project.videoClips))throw new Error('Invalid editor project.');
-  const p=project,clipLen=c=>(c.out-c.in)/(c.speed||1);
-  let end=0;
-  const layout=p.videoClips.map((clip,index)=>{
-    const transition=clip.transition;
-    const overlap=index&&transition&&transition.type!=='none'?Math.max(0,Number.isFinite(transition.timelineOverlap)?Math.min(transition.timelineOverlap,clipLen(clip),clipLen(p.videoClips[index-1])):Math.min(transition.duration,clipLen(clip)/2,clipLen(p.videoClips[index-1])/2)):0;
-    const start=Math.max(0,end-overlap);end=start+clipLen(clip);return {clip,start,end};
-  });
+  const p = project;
   if (!['timeline','clip','media'].includes(source)) throw new Error('source must be timeline, clip or media.');
   if (!Array.isArray(times) || !times.length || times.length > 6 || times.some(t => typeof t !== 'number' || !Number.isFinite(t) || t < 0)) throw new Error('Provide 1–6 nonnegative times_sec.');
   const size=frameSize(p.width,p.height);
   if (source === 'timeline') {
-    const duration=Math.max(0,end,...(p.overlayClips||[]).map(c=>c.start+clipLen(c)),...(p.audioClips||[]).map(c=>c.start+clipLen(c)),
-      ...(p.textClips||[]).map(c=>c.start+c.duration));
+    const duration = projectDuration(p);
     if (times.some(t => t >= duration)) throw new Error('Frame times must be inside the timeline duration.');
     return times.map(time => ({source,time_sec:time,project:p,...size}));
   }
@@ -36,7 +30,7 @@ async function planFrames(project, source, clipId, times, mediaId) {
     if(times.some(t=>media.type==='image'?t!==0:t>=media.duration))throw new Error('Source times must be inside the media duration; static images use zero.');
     return times.map(time=>({source,source_time_sec:time,media_id:media.id,media,...frameSize(media.width,media.height)}));
   }
-  const main=layout.find(l=>l.clip.id===clipId && !l.clip.gap);
+  const main=videoLayout(p.videoClips).find(l=>l.clip.id===clipId && !l.clip.gap);
   const overlay=(p.overlayClips||[]).find(c=>c.id===clipId);
   const clip=main?.clip||overlay, start=main?.start??overlay?.start;
   const media=clip && p.media.find(m=>m.id===clip.mediaId && ['image','video'].includes(m.type));

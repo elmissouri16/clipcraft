@@ -20,9 +20,10 @@ export default function MediaPeek({ m, fps = 30, onClose, onAdd, autoplay = true
   const dur = still ? 0 : m.duration || 0;
 
   useEffect(() => {
+    if (m.graphic && el.current?.error) el.current.load();
     setAt(0);
     setPlaying(autoplay && !still);
-  }, [m.id]);
+  }, [m.id, m.graphic]);
   useEffect(() => {
     const v = el.current;
     if (!v || still) return;

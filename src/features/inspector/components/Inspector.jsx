@@ -191,13 +191,17 @@ function TransitionPanel({ project, selection, dispatch }) {
   const transitions=allTransitions();
   if(!transitions.some(t=>t.id===tr.type))transitions.push({id:tr.type,name:tr.pluginTransition?.name||tr.type,duration:tr.duration,fx:!!tr.pluginTransition});
   const def = transitions.find((t) => t.id === tr.type);
-  const set = (transition) => dispatch({ type: 'update', track: 'video', id: clip.id, patch: { transition } });
+  const set = (transition) => dispatch({ type: 'update', track: 'video', id: clip.id, patch: { transition }, preferTransitionHandles: true });
   // A transition can use at most half of each clip it joins.
   const max = Math.max(0.05, Math.min(clipLen(clip), clipLen(clips[i - 1]||clip)) / 2);
   const others = clips.filter((c, k) => k > 0 && !c.gap && !clips[k - 1].gap);
   const applyAll = () => {
+    const { placement, ...transition } = tr;
     dispatch({ type: 'beginGesture', group: true });
-    for (const c of others) dispatch({ type: 'update', track: 'video', id: c.id, patch: { transition: { ...tr } } });
+    for (const c of others) {
+      if (c.id === clip.id) continue;
+      dispatch({ type: 'update', track: 'video', id: c.id, patch: { transition }, preferTransitionHandles: true });
+    }
     dispatch({ type: 'endGesture', group: true });
   };
   return (
@@ -418,7 +422,7 @@ export default function Inspector({ extensionInspectorSet,projectEpoch, collapse
   const set = (patch) => {
     const many = selectedPictures(project, selection);
     if (many.length > 1 && isLookPatch(patch) && (track === 'video' || track === 'overlay')) dispatch(lookAction(many, clip, patch));
-    else dispatch({ type: 'update', track, id: clip.id, patch });
+    else dispatch({ type: 'update', track, id: clip.id, patch, preferTransitionHandles: !!patch.transition });
   };
   // Grade "Reset all": every selected picture clip loses its own grade (one undo step).
   const resetLook = () => {

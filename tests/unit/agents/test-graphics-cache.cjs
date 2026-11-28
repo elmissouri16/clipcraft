@@ -45,6 +45,21 @@ function entry(k, mb, ageHours) {
   service.setInUse(7, []);
   assert.equal(service.clear().entries, 0, 'once no project uses it, Clear removes it too');
 
+  // Releasing a project must reclaim old over-budget renders without a new render or a manual Clear.
+  entry(key(1), 12, 50);
+  entry(key(2), 1, 40);
+  service.setInUse(7, [key(1)]);
+  const beforeRelease = service.usage();
+  assert.ok(beforeRelease.protectedBytes > service.maxBytes);
+  assert.equal(beforeRelease.clearableBytes, beforeRelease.bytes - beforeRelease.protectedBytes);
+  service.setInUse(7, []);
+  const pruneDeadline = Date.now() + 3000;
+  while (service.usage().bytes > service.maxBytes && Date.now() < pruneDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(service.usage().entries, 1, 'releasing the project triggers normal LRU pruning');
+  assert.ok(fs.existsSync(path.join(root, key(2))), 'automatic cleanup keeps recent cache entries that fit');
+
   // Partial folders of a render whose app quit or crashed (its process is gone), or of an older version
   // (untagged), are removed when the service starts and by Clear.
   const ended = require('node:child_process').spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim();

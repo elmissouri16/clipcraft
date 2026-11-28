@@ -8,9 +8,11 @@ module.exports = async (win, app, dir) => {
   const type = text => q(`(()=>{const e=document.querySelector('.pilot-input textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${JSON.stringify(text)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   const result = { checks: [], formats: [], errors: [] }, check = (name, value) => { assert.ok(value, name); result.checks.push(name); };
   const shot = async name => fs.writeFileSync(path.join(dir, name + '.png'), (await win.capturePage()).toPNG());
-  const settings = require('../../electron/system/settings.cjs'), local = require('../../electron/agents/localAgents.cjs'), { dialog } = require('electron');
+  const settings = require('../../electron/system/settings.cjs'), local = require('../../electron/agents/localAgents.cjs'), { clipboard, dialog, nativeImage } = require('electron');
   const { ffmpegPath } = require('../../electron/media/ffmpeg.cjs');
-  const original = { run: local.runEditorNative, status: local.status, dialog: dialog.showOpenDialog };
+  const original = { run: local.runEditorNative, status: local.status, dialog: dialog.showOpenDialog, writeImage: clipboard.writeImage };
+  let createdWindows = 0;
+  const countWindow = () => { createdWindows++; };
   const source = path.join(dir, 'reference.png');
   execFileSync(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=0x4376bb:s=320x180', '-frames:v', '1', source]);
   const formats = ['png', 'jpg', 'webp', 'gif', 'bmp', 'tiff', 'avif', 'ico'];
@@ -112,8 +114,145 @@ module.exports = async (win, app, dir) => {
     pickerResolve({ canceled: false, filePaths: [source] }); await wait(300);
     check('late attachment results cannot reach another project', await q('!document.querySelector(".pilot-image-attachments")'));
     check('originals and prepared images stay in durable attachment storage', fs.existsSync(path.join(dir, 'chat-images', imageId, 'image.jpg')) && fs.existsSync(source));
-    check('no renderer errors', !result.errors.length);
+
+    // Intercept only the OS write so the test can verify the actual image without changing the user's clipboard.
+    let copied;
+    clipboard.writeImage = image => { copied = image; };
+    app.on('browser-window-created', countWindow);
+    const fixture = { id: 'annotation-test', name: 'Annotation project', width: 320, height: 180, fps: 24, ratio: '16:9',
+      media: [{ id: 'still', name: 'Picture', path: source, type: 'image', width: 320, height: 180 }],
+      videoClips: [{ id: 'picture', mediaId: 'still', in: 0, out: 4, speed: 1 }],
+      textClips: [{ id: 'caption', start: 0, duration: 4, text: 'Capture me', size: 30, color: '#ffffff' },
+        { id: 'hidden-caption', layer: 1, start: 0, duration: 4, text: 'Hidden text', size: 30 }],
+      layerState: { 'text:1': { hidden: true } } };
+    const startAnnotation = 'button[aria-label="Annotate frame"]';
+    const capture = async () => {
+      await click(startAnnotation);
+      await until('!document.querySelector(".annotation-toolbar button[aria-label=Pen]")?.disabled && !!document.querySelector(".stage > .annotation-canvas")');
+    };
+    const draw = async (x0, y0, x1, y1) => {
+      const rect = await q('document.querySelector(".annotation-canvas").getBoundingClientRect().toJSON()');
+      const point = (x, y) => ({ x: Math.round(rect.left + rect.width * x), y: Math.round(rect.top + rect.height * y) });
+      const from = point(x0, y0), to = point(x1, y1);
+      win.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...from });
+      win.webContents.sendInputEvent({ type: 'mouseMove', button: 'left', ...to });
+      win.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...to });
+      await until('document.querySelector(".annotation-actions .btn-primary")?.disabled === false');
+    };
+    const pixelAt = (x, y) => [...copied.toBitmap().subarray((y * copied.getSize().width + x) * 4, (y * copied.getSize().width + x) * 4 + 4)];
+    const nearPixel = (x, y, test) => [-2, -1, 0, 1, 2].some(offset => test(pixelAt(x, y + offset)));
+    const copy = async () => {
+      copied = null;
+      await q('[...document.querySelectorAll(".annotation-actions button")].find(b=>b.textContent.trim()==="Copy Image").click()');
+      await untilFn(() => !!copied, 'clipboard image');
+      await until('document.querySelector(".annotation-actions [role=status]").textContent==="Image copied"');
+    };
+    await q(`window.__fve.load(${JSON.stringify(fixture)})`);
+    await until('!document.querySelector(".pilot-input textarea")?.disabled && !!document.querySelector(".pilot-input textarea")');
+    await type('Please adjust this region');
+    await q('window.__fve.seek(2.25)');
+    const historyBefore = await q('window.__fve.history().past.length');
+    const windowsBefore = createdWindows;
+    await capture();
+    await draw(.15, .2, .45, .2);
+    await until(`!document.querySelector('button[aria-label="Undo mark"]').disabled`);
+    check('marks are immediately drawable over the visible player without creating a capture window',
+      createdWindows === windowsBefore && await q('document.querySelector(".stage-wrap").getBoundingClientRect().height > 0'));
+    await click('button[aria-label="Undo mark"]');
+    check('drawing Undo removes the last mark without creating a timeline edit', await q(`document.querySelector('button[aria-label="Undo mark"]').disabled && window.__fve.history().past.length===${historyBefore}`));
+    await draw(.15, .2, .45, .2);
+    await click('button[aria-label="Arrow"]'); await click('button[aria-label="Green"]'); await draw(.15, .4, .45, .4);
+    await click('button[aria-label="Box"]'); await click('button[aria-label="Yellow"]'); await draw(.6, .6, .85, .82);
+    win.setContentSize(1160, 720);
+    await copy();
+    const composed = copied.toBitmap();
+    let whiteTitle = false;
+    for (let i = 0; i < composed.length; i += 4) {
+      if (composed[i] > 230 && composed[i + 1] > 230 && composed[i + 2] > 230) { whiteTitle = true; break; }
+    }
+    check('Copy captures the composed picture and title only when sharing starts', whiteTitle && createdWindows === windowsBefore + 1);
+    check('resizing preserves pen, arrow and box placement in the flattened clipboard image',
+      copied.getSize().width === 320 && copied.getSize().height === 180 &&
+      nearPixel(96, 36, ([b, g, r]) => r > 200 && r > b + 80 && g < 110) &&
+      nearPixel(96, 72, ([b, g, r]) => g > 185 && g > r + 70 && g > b + 50) &&
+      nearPixel(224, 108, ([b, g, r]) => r > 200 && g > 170 && b < 140));
+    await click('.annotation-actions .btn-primary');
+    await until('!!document.querySelector(".pilot-image-attachments img") && !document.querySelector(".annotation-canvas")');
+    check('attaching reuses the captured frame for the same preview', createdWindows === windowsBefore + 1);
+    const attached = await q('window.__fve.rawProject().craftAI.sessions[0].images[0]');
+    const attachedImage = nativeImage.createFromPath(path.join(dir, 'chat-images', attached.id, 'original.png'));
+    check('the image attaches to the existing unsent draft with its frozen timecode',
+      /02\.25/.test(attached.name) && runs.length === 3 && attachedImage.toBitmap().equals(copied.toBitmap()) &&
+      await q('document.querySelector(".pilot-input textarea").value==="Please adjust this region"'));
+    const exported = await q('window.__fve.exportNow()');
+    assert.ok(exported.ok, exported.error);
+    const [r, , b] = execFileSync(ffmpegPath, ['-v', 'error', '-ss', '2.25', '-i', exported.file, '-vf', 'format=rgb24,crop=1:1:96:36', '-frames:v', '1', '-f', 'rawvideo', 'pipe:1']);
+    check('the exported frame keeps the original pixels underneath the annotation', b > r + 55);
+    await q('[...document.querySelectorAll(".modal-backdrop button")].find(b=>b.textContent.trim()==="OK")?.click()');
+    await q('window.__fve.load(window.__fve.rawProject())');
+    await until('document.querySelector(".pilot-image-attachments .pilot-image")?.title.includes("Capture me")');
+    await q('window.__fve.dispatch({type:"setProject",patch:{name:"Edited after capture"}})');
+    await until('document.querySelector(".pilot-input .send")?.disabled === false');
+    await click('.pilot-input .send');
+    await untilFn(() => runs.length === 4, 'annotated native request');
+    const { prompt, images } = runs[3].options;
+    const context = JSON.parse(prompt.split('\n').find(line => line.startsWith('{"image_id":')));
+    check('the native request pairs the image with the captured frame and its active clip IDs', images.length === 1 &&
+      context.image_id === attached.id && context.time_sec === 2.25 && context.frame_index === 54 &&
+      context.width === 320 && context.height === 180 && context.fps === 24 &&
+      context.layers.map(layer => layer.clip_id).join(',') === 'picture,caption' &&
+      context.changed_since_capture === true && prompt.startsWith('Please adjust this region'));
+    await click('button[aria-label=Stop]');
+    await until('!document.querySelector("button[aria-label=Stop]")');
+
+    await q(`window.__fve.load(${JSON.stringify({ ...fixture, craftAI: project.craftAI })})`);
+    await capture();
+    await draw(.2, .2, .5, .2);
+    await click('.annotation-actions .btn-primary');
+    await until('document.querySelector(".annotation-feedback")?.textContent.toLowerCase().includes("six images")');
+    check('a full draft retains its six images and leaves the markup open', await q('window.__fve.rawProject().craftAI.sessions[0].images.length===6'));
+
+    const external = { id: 'outside', title: 'External session', external: 'Outside', draft: '', images: [], messages: [], contents: [] };
+    const portrait = { ...fixture, id: 'annotation-portrait', width: 180, height: 320, ratio: '9:16',
+      craftAI: { activeSessionId: external.id, sessions: [external] } };
+    await q(`window.__fve.load(${JSON.stringify(portrait)})`);
+    await click('.workspace-switch button:first-child');
+    await capture();
+    await draw(.25, .2, .65, .2);
+    await until(`document.querySelector('button[aria-label="Clear marks"]').disabled === false`);
+    await click('button[aria-label="Clear marks"]');
+    await until('document.querySelector(".annotation-actions .btn-primary").disabled');
+    await draw(.25, .2, .65, .2);
+    await copy();
+    check('portrait annotation keeps the composition aspect ratio', copied.getSize().width === 180 && copied.getSize().height === 320);
+    await click('.annotation-actions .btn-primary');
+    await until('!!document.querySelector(".pilot-image-attachments img") && !document.querySelector(".annotation-canvas")');
+    check('attaching from an external transcript opens an editable built-in draft', await q(`(() => {
+      const chat = window.__fve.rawProject().craftAI, target = chat.sessions.find(s => s.id === chat.activeSessionId);
+      return chat.sessions.find(s => s.id === 'outside').images.length === 0 && !target.external && target.images.length === 1;
+    })()`));
+    win.showInactive();
+    await click('.transport .play-btn');
+    await until('window.__fve.currentTime() >= .15');
+    await capture();
+    check('activating annotation during playback captures an advanced playhead', await q('document.querySelector(".annotation-time").textContent!=="00:00.00"'));
+    await click('button[aria-label="Close annotation"]');
+    check('closing annotation leaves playback paused', await q('document.querySelector(".transport .play-btn").getAttribute("aria-label").startsWith("Play")'));
+    await q(`window.__fve.load(${JSON.stringify({ ...fixture, media: [{ ...fixture.media[0], path: path.join(dir, 'missing-annotation.png') }] })})`);
+    await capture();
+    await draw(.2, .2, .5, .2);
+    await click('.annotation-actions .btn-primary');
+    await until('!!document.querySelector(".annotation-feedback button")');
+    check('a failed frame capture offers Retry', await q('document.querySelector(".annotation-feedback button").textContent==="Retry capture"'));
+    await click('button[aria-label="Close annotation"]');
+    await q(`window.__fve.load(${JSON.stringify(fixture)});`);
+    await capture();
+    await draw(.2, .2, .5, .2);
+    await q(`document.querySelector('.annotation-actions .btn-primary').click(); window.__fve.load(${JSON.stringify(fixture)});`);
+    await wait(500);
+    check('late captures cannot reopen markup over a replacement project', await q('!document.querySelector(".frame-annotation")'));
+    check('no unexpected renderer errors', result.errors.every(error => error.includes('ERR_FILE_NOT_FOUND')));
   } catch (error) { result.error = error.stack; await shot('failure'); }
-  finally { local.runEditorNative = original.run; local.status = original.status; dialog.showOpenDialog = original.dialog; }
+  finally { local.runEditorNative = original.run; local.status = original.status; dialog.showOpenDialog = original.dialog; clipboard.writeImage = original.writeImage; app.off('browser-window-created', countWindow); }
   fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 2)); app.exit(result.error ? 1 : 0);
 };

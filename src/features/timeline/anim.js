@@ -7,6 +7,7 @@
 
 import { DEFAULT_TRANSFORM } from "../preview/visual.js";
 import { easeValue } from "../effects/easing.js";
+import { authoredClipTime } from "../../../shared/projectRender.mjs";
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 const outCubic = (p) => 1 - (1 - p) ** 3;
@@ -70,23 +71,50 @@ export {ANIMATIONS} from '../../../shared/motionCatalog.mjs';
 export const DEFAULT_ANIM_DURATION = 0.5;
 export const animById = (kind, id) => ANIMATIONS[kind].find((a) => a.id === id) || null;
 
-// The clip's animations, kept valid for its length: In and Out never overlap, a Combo replaces both.
+// An offset is present when an edit has preserved a preset's original duration
+// and phase. Fit newly authored In/Out presets into the remaining space.
 export function animOf(clip, len) {
   const a = clip.anim || {};
   if (a.combo && animById('combo', a.combo.type)) return { combo: a.combo };
   const out = {};
   const inA = a.in && animById('in', a.in.type) ? a.in : null;
   const outA = a.out && animById('out', a.out.type) ? a.out : null;
-  let di = inA ? Math.max(0.05, inA.duration ?? DEFAULT_ANIM_DURATION) : 0;
-  let dout = outA ? Math.max(0.05, outA.duration ?? DEFAULT_ANIM_DURATION) : 0;
-  if (di + dout > len && di + dout > 0) {
-    const k = len / (di + dout);
-    di *= k;
-    dout *= k;
+  const edges = [['in', inA], ['out', outA]].filter(([, preset]) => preset);
+  let available = len, requested = 0;
+  for (const [kind, preset] of edges) {
+    const { type, duration, offset } = preset;
+    if (Number.isFinite(offset) && Number.isFinite(duration) && duration > 0) {
+      out[kind] = { type, duration, offset };
+      available -= Math.max(0, duration - offset);
+    } else {
+      const effective = Number.isFinite(duration) ? Math.max(0.05, duration) : DEFAULT_ANIM_DURATION;
+      out[kind] = { type, duration: effective };
+      requested += effective;
+    }
   }
-  if (inA) out.in = { type: inA.type, duration: di };
-  if (outA) out.out = { type: outA.type, duration: dout };
+  const factor = requested > 0 ? clamp01(available / requested) : 1;
+  for (const [kind] of edges) {
+    if (out[kind].offset === undefined) out[kind].duration *= factor;
+  }
   return out;
+}
+
+export function sliceAnim(anim, from, to, length) {
+  if (!anim || (!from && to === length)) return anim;
+  const { in: enter, out: leave, combo, ...rest } = anim;
+  if (combo) rest.combo = { ...combo, offset: (Number.isFinite(combo.offset) ? combo.offset : 0) + from,
+    length: Number.isFinite(combo.length) && combo.length > 0 ? combo.length : length };
+  const effective = animOf({ anim }, length);
+  for (const [kind, raw, removed] of [['in', enter, from], ['out', leave, length - to]]) {
+    const preset = effective[kind];
+    if (!preset) {
+      if (raw && Math.abs(removed) < 1e-9) rest[kind] = raw;
+      continue;
+    }
+    const offset = (preset.offset || 0) + removed;
+    if (offset < preset.duration - 1e-9) rest[kind] = { ...raw, duration: preset.duration, offset };
+  }
+  return rest;
 }
 
 // Animation part of the motion at local time lt.
@@ -101,11 +129,18 @@ export function animState(clip, lt, len) {
     if (m.r !== undefined) st.r += m.r;
   };
   if (a.combo) {
-    mix(COMBOS[animById('combo', a.combo.type).move](lt, len));
+    const offset = Number.isFinite(a.combo.offset) ? a.combo.offset : 0;
+    const length = Number.isFinite(a.combo.length) && a.combo.length > 0 ? a.combo.length : len;
+    const time = Math.max(0, Math.min(length, lt + offset));
+    mix(COMBOS[animById('combo', a.combo.type).move](time, length));
     return st;
   }
-  if (a.in && lt < a.in.duration) mix(MOVES[animById('in', a.in.type).move](clamp01(lt / a.in.duration)));
-  if (a.out && lt > len - a.out.duration) mix(MOVES[animById('out', a.out.type).move](clamp01((len - lt) / a.out.duration)));
+  for (const [kind, distance] of [['in', lt], ['out', len - lt]]) {
+    const preset = a[kind];
+    if (!preset) continue;
+    const time = distance + (preset.offset || 0);
+    if (time < preset.duration) mix(MOVES[animById(kind, preset.type).move](clamp01(time / preset.duration)));
+  }
   return st;
 }
 
@@ -235,7 +270,9 @@ export function baseAt(clip, lt) {
 // The full motion of a clip at local time lt: { transform (like clip.transform), opacity }.
 export function stateAt(clip, lt, len) {
   const b = baseAt(clip, lt);
-  const a = animState(clip, lt, len);
+  const handles = clip.renderHandles;
+  const originalLength = handles ? len - handles.before - handles.after : len;
+  const a = animState(clip, authoredClipTime(clip, lt, len), originalLength);
   const t = { ...DEFAULT_TRANSFORM, ...(clip.transform || {}) };
   return {
     transform: { ...t, scale: b.scale * a.s, x: b.x + a.x, y: b.y + a.y, rot: b.rot + a.r },

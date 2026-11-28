@@ -2,6 +2,7 @@
 // available. Core tools cover discovery, project reads and basic settings.
 export const TOOL_GROUPS = {
   plugins: ['run_plugin_command'],
+  templates: ['list_project_templates', 'create_project_from_template', 'list_template_fields', 'fill_template_fields'],
   discovery: ['get_video_analysis', 'index_video', 'read_video_transcript', 'find_video_moments', 'review_video_moment', 'propose_video_clips', 'add_video_clip'],
   reference: ['analyze_reference'],
   graphics: ['graphics_guide', 'add_graphic', 'edit_graphic'],
@@ -20,7 +21,7 @@ export const TOOL_GROUPS = {
 export const CORE_TOOLS = ['list_plugin_commands', 'get_project', 'list_options', 'set_project', 'set_aspect_ratio', 'undo'];
 const S = { type: 'STRING' };
 export const CONTEXT_TOOLS = [
-  { name: 'load_tools', description: 'Load groups from the enum for this request. discovery indexes/reviews source footage and proposes clips; reference measures edits; graphics draws; editorial plans/critiques; timeline edits timing; audio handles speech/music; motion tracks/animates; media searches/inspects; plugins runs discovered commands; external exposes configured MCP. Load several; groups stay available.',
+  { name: 'load_tools', description: 'Load groups for this request. templates reuses saved edits; discovery indexes footage and proposes clips; reference measures edits; graphics draws; editorial plans/critiques; timeline edits timing; audio handles speech/music; motion tracks/animates; media searches/inspects; plugins runs commands; external exposes configured MCP. Loaded groups stay available.',
     parameters: { type: 'OBJECT', properties: { groups: { type: 'ARRAY', items: { ...S, enum: [...Object.keys(TOOL_GROUPS), 'external'] } } }, required: ['groups'] } },
   { name: 'recall_context', description: 'Read archived output by context_ref or turn:N. offset/max_chars page JSON; query locates text. Reuse evidence instead of rerunning tools. Re-search expired stock ids.',
     parameters: { type: 'OBJECT', properties: { ref: S, offset: { type: 'INTEGER' }, max_chars: { type: 'INTEGER' }, query: S }, required: ['ref'] } },
