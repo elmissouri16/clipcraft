@@ -2799,6 +2799,7 @@ export default function App() {
       return m || addItems([res], agentToken)[0] || null;
     },
     startExport: (...args) => startExportRef.current(...args),
+    saveProject: (...args) => agentProjects.save(...args),
     fontIds: () => allFonts().map((f) => f.id),
   };
   const projectRef = useRef(project);
@@ -2808,7 +2809,7 @@ export default function App() {
   // After the assistant dispatches edits, wait for React to render them so the next tool reads the new project.
   const settle = useCallback(() => new Promise((r) => setTimeout(r, 60)), []);
 
-  // ---- External agents over MCP (docs/design/external-agent-mcp.md): the project tools run through
+  // ---- Agent project tools (docs/design/external-agent-mcp.md): the project tools run through
   // the same functions Home and the top bar use, and return errors instead of showing them. ----
   const agentProjects = {
     duplicate: duplicateProject,
@@ -2846,27 +2847,59 @@ export default function App() {
       await settle();
       return result;
     },
-    save: async (target,guard=async()=>{},authorizeCommit) => {
-      const a=autosave.current,epoch=loadVersionRef.current;if(!target&&!a.file)return {error:'This project has no file yet. Give an absolute path ending in .clipcraft.json.'};
-      try{
-      const check=await window.api.preflightSaveProjectAgent(target||a.file,a.file);if(check.error)return check;await guard();
-      const p=await extensionHost.before('save',{source:projectRef.current,destination:{path:check.file,saveAs:check.file!==a.file},allowAgent:true,agentToken:historyRef.current.agentEdit?.token,authorizeCommit});await guard(p);
-      clearTimeout(a.fileTimer); a.fileTimer = null;
-      const { doc, chat } = await serializeProjectParts(p);
-      await a.writing?.catch(() => {});
-      await guard();
-      authorizeCommit?.();
-      const res = await window.api.saveProjectAgent(doc.pretty, target||a.file, a.file, chat ? chat.compact : null);
-      if (res?.error) return { error: res.error };
-      if(loadVersionRef.current!==epoch||autosave.current!==a)return {saved:true,file:res.file};
-      a.file = res.file;
-      a.fileChat = p.craftAI;
-      setSaveState('saved');
-      pushRecent(recentOf(p, res.file));
-      await keepRecovery(false);
-      await writeSlotNow(p, res.file);
-      return { saved: true, file: res.file };
-      }catch(error){return error.name==='AbortError'?{canceled:true}:{error:extensionUiError(error)};}
+    save: async (target, guard, authorizeCommit) => {
+      const a = autosave.current, epoch = loadVersionRef.current, previousFile = a.file;
+      const destination = target ?? previousFile;
+      if (destination == null) return { error: 'This project has no file yet. Give an absolute path ending in .clipcraft.json.' };
+      if (manualSavePending.current) return { error: 'Another save is in progress.' };
+      manualSavePending.current = true;
+      const sameTarget = () => loadVersionRef.current === epoch && autosave.current === a && a.file === previousFile && screenRef.current === 'editor';
+      const checkDocument = snapshot => {
+        authorizeCommit?.();
+        if (!sameTarget() || !samePreparationDocument(snapshot, projectRef.current)) throw Error('The project changed during the save. Retry from the current project.');
+      };
+      try {
+        const source = projectRef.current;
+        const check = await window.api.preflightSaveProjectAgent(destination, previousFile);
+        if (check.error) return check;
+        await guard?.();
+        checkDocument(source);
+        const prepared = await extensionHost.before('save', {
+          source: projectRef.current, destination: { path: check.file, saveAs: check.file !== previousFile },
+          allowAgent: true, agentToken: historyRef.current.agentEdit?.token, authorizeCommit,
+        });
+        await guard?.(prepared);
+        checkDocument(prepared);
+        const snapshot = projectRef.current;
+        const { doc, chat } = await serializeProjectParts(snapshot);
+        const writing = (a.writing || Promise.resolve()).catch(() => {}).then(async () => {
+          await guard?.();
+          checkDocument(snapshot);
+          return window.api.saveProjectAgent(doc.pretty, check.file, previousFile, chat ? chat.compact : null);
+        });
+        a.writing = writing;
+        const res = await writing;
+        if (res.error) return res;
+        if (!sameTarget()) return { saved: true, file: res.file };
+        clearTimeout(a.fileTimer);
+        a.fileTimer = null;
+        a.file = res.file;
+        a.fileChat = snapshot.craftAI;
+        a.fileSavedProject = snapshot;
+        a.fileDocDirty = !sameDoc(snapshot, a.project);
+        if (a.fileDocDirty || a.fileChat !== a.project.craftAI) {
+          a.fileTimer = setTimeout(() => a.fileDocDirty ? writeFile() : writeChat(), 1500);
+        }
+        setSaveState(a.fileDocDirty ? 'saving' : 'saved');
+        pushRecent(recentOf(a.project, res.file));
+        await keepRecovery(false);
+        if (autosave.current === a && loadVersionRef.current === epoch) await writeSlotNow(a.project, res.file);
+        return { saved: true, file: res.file };
+      } catch (error) {
+        return error.name === 'AbortError' ? { canceled: true } : { error: extensionUiError(error) };
+      } finally {
+        manualSavePending.current = false;
+      }
     },
 
     close: async () => {

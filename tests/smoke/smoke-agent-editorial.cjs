@@ -48,6 +48,9 @@ module.exports = async (win, app, dir) => {
     execFileSync(ffmpegPath, ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', "aevalsrc='0.8*sin(2*PI*90*t)*exp(-30*mod(t,0.5))':d=16:s=44100", music]);
 
     const outcomes = {};
+    const nativeFile = path.join(dir, 'craftai-edit.clipcraft.json');
+    const protectedFile = path.join(dir, 'another-edit.clipcraft.json');
+    fs.writeFileSync(protectedFile, 'Other project');
     let turn = 0;
     local.status = async () => ({ ok: true, authenticated: true });
     local.runEditorNative = async (_config, options) => {
@@ -72,6 +75,10 @@ module.exports = async (win, app, dir) => {
       outcomes.silences = await call('remove_silences', { min_silence_sec: 0.8, keep_padding_sec: 0.1, source: 'video' });
       outcomes.critique = await call('critique_edit', { platform: 'tiktok' });
       for (let i = 0; i < 6; i++) { outcomes.complete = await call('complete_edit', {}); if (outcomes.complete.ready) break; }
+      outcomes.unsaved = await call('save_project', {});
+      outcomes.nativeSave = await call('save_project', { path: nativeFile });
+      outcomes.boundSave = await call('save_project', {});
+      outcomes.overwrite = await call('save_project', { path: protectedFile });
       return { text: 'Removed the false start, hesitations and long pauses, and checked the edit.' };
     };
     settings.setFirstRun({ tourSeen: true, packPromptSeen: true }); settings.save({ provider: 'codex-sdk' });
@@ -113,6 +120,15 @@ module.exports = async (win, app, dir) => {
     check('beat grid finds the 120 BPM bed', Math.abs(outcomes.beats.bpm - 120) <= 4 && outcomes.beats.downbeats.values.length >= 3);
     check('critique measured real loudness and returned a score', outcomes.critique.checked.loudness === true && Number.isFinite(outcomes.critique.metrics.integrated_lufs) && Number.isFinite(outcomes.critique.score));
     check('completion check passes', outcomes.complete.ready === true);
+    check('CraftAI asks for a path when the project has no file', /no file yet/.test(outcomes.unsaved?.error));
+    assert.ok(outcomes.nativeSave?.saved, outcomes.nativeSave?.error);
+    const savedNativeProject = JSON.parse(fs.readFileSync(nativeFile, 'utf8'));
+    check('CraftAI saves the requested editable timeline without exporting video',
+      outcomes.nativeSave.file === nativeFile && savedNativeProject.id === 'editorial' &&
+      JSON.stringify(savedNativeProject.videoClips) === await q('JSON.stringify(window.__fve.rawProject().videoClips)'));
+    check('CraftAI can save again to the newly bound file', outcomes.boundSave?.saved && outcomes.boundSave.file === nativeFile);
+    check('CraftAI protects an existing unrelated project file',
+      /already exists/.test(outcomes.overwrite?.error) && fs.readFileSync(protectedFile, 'utf8') === 'Other project');
     check('plan card stays but is no longer actionable', await q('!!document.querySelector(".edit-plan")&&!document.querySelector(".edit-plan .plan-actions")'));
     if (result.real_speech) {
       // Re-transcribe the delivered edit: fillers gone, every content word still spoken.

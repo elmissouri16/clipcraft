@@ -18,6 +18,13 @@ export function makeAgentCtx({ app, provider, getProject, dispatch, settle, requ
     editInterruption: () => app.getAgentInterruption?.(),
     addProbed: (...args) => live() ? app.addProbed?.(...args, requestId) : null,
     startExport: (...args) => live() ? app.startExport?.(...args) : undefined,
+    saveProject: app.saveProject && (path => {
+      const authorize = () => {
+        if (!live() || app.getAgentEdit?.()?.token !== requestId) throw Error('The save request stopped or the project changed.');
+      };
+      authorize();
+      return app.saveProject(path, undefined, authorize);
+    }),
     createProjectFromTemplate: args => {
       if (!live() || app.getAgentEdit?.()?.token !== requestId) throw Error('Editing stopped.');
       return createProjectFromTemplate?.(args, live);

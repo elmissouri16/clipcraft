@@ -25,7 +25,7 @@ const TITLES={
   delegate_video_analysis:t('subagents.delegating'),
   get_video_analysis:t('discovery.analysis'),read_video_transcript:t('discovery.transcript'),
   index_video:t('discovery.indexing'),find_video_moments:t('discovery.finding'),review_video_moment:t('discovery.reviewing'),propose_video_clips:t('discovery.proposing'),add_video_clip:t('discovery.adding'),
-  get_project:t('activity.reading_the_timeline'),list_options:t('activity.finding_available_styles'),load_tools:t('activity.preparing_editing_tools'),recall_context:t('activity.recalling_earlier_work'),
+  get_project:t('activity.reading_the_timeline'),save_project:t('main.save_project'),list_options:t('activity.finding_available_styles'),load_tools:t('activity.preparing_editing_tools'),recall_context:t('activity.recalling_earlier_work'),
   analyze_reference:t('activity.studying_the_reference_edit'),analyze_scenes:t('activity.finding_scene_boundaries'),get_storyboard:t('activity.reviewing_scene_samples'),annotate_scene:t('activity.saving_a_scene_note'),
   remove_silences:t('activity.removing_silent_sections'),cut_range:t('activity.cutting_a_section'),keep_ranges:t('activity.keeping_selected_sections'),delete_clip:t('activity.removing_a_clip'),
   split_at:t('activity.splitting_a_clip'),set_speed:t('activity.changing_playback_speed'),move_clip:t('activity.moving_a_clip'),trim_clip:t('activity.trimming_a_clip'),clip_tools:t('activity.editing_a_clip'),
@@ -149,6 +149,7 @@ function activity(name,args={},project={},result) {
     else if(name==='move_along_path')outcome=join([count(r.waypoints,'activity.waypoints'),motionNote(r.motion)]);
     else if(name==='export_video')outcome=join([basename(r.file||r.artifact?.path),r.metadata?.duration_sec?seconds(r.metadata.duration_sec):'',r.size?`${(r.size/1048576).toFixed(1)} MB`:'']);
     else if(name==='export_project_folder')outcome=basename(r.folder);
+    else if(name==='save_project')outcome=basename(r.file);
     else if(name==='edit_caption_words')outcome=count(r.words,'activity.word_timings_updated');
     else if(name==='set_audio_effects'&&r.live_preview===false)outcome=t('activity.saved_applies_to_rendered_audio');
     else if(name==='add_voiceover')outcome=join([t('activity.narration_added'),seconds(r.length_sec)]);

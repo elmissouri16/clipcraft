@@ -559,22 +559,27 @@ ipcMain.handle('project:save',async(_event,json,file,opts={})=>{
  try{const target=await pickProjectSaveTarget(file,opts);if(!target)return null;await writeProjectFiles(target,json,opts.chat);return target;}
  catch(error){return {error:i18n.t('main.could_not_save_project',{reason:error.message})};}
 });
-// An external agent's save_project with a path (docs/design/external-agent-mcp.md): no dialog, so only a
+// An agent's save_project with a path (docs/design/external-agent-mcp.md): no dialog, so only a
 // new *.clipcraft.json in an existing folder, or the project's own file; never another existing file.
 const checkAgentProjectTarget=(target,current)=>{
   if (typeof target !== 'string' || !path.isAbsolute(target)) return { error: 'Give an absolute path ending in .clipcraft.json.' };
   const file = path.resolve(target);
   if (!/\.clipcraft\.json$/i.test(file)) return { error: 'The path must end in .clipcraft.json.' };
   if (!fs.existsSync(path.dirname(file)) || !fs.statSync(path.dirname(file)).isDirectory()) return { error: `The folder ${path.dirname(file)} does not exist.` };
-  const own = typeof current === 'string' && current && path.resolve(current) === file;
-  if (fs.existsSync(file) && !own) return { error: `${file} already exists. Choose a new file name; existing files are never overwritten.` };
-  return {file};
+  const own = typeof current === 'string' && path.resolve(current) === file;
+  if (!own) {
+    for (const target of [file, sidecar.chatPath(file)]) {
+      if (fs.lstatSync(target, { throwIfNoEntry: false })) return { error: `${target} already exists. Choose a new file name; existing files are never overwritten.` };
+    }
+  }
+  return {file, own};
 };
 ipcMain.handle('project:saveAgentTarget',(_event,target,current)=>{try{return checkAgentProjectTarget(target,current);}catch(error){return {error:`Could not save the project: ${error.message}`};}});
 ipcMain.handle('project:saveAgent', async (_e, json, target, current, chat) => {
   try {
     const checked=checkAgentProjectTarget(target,current);if(checked.error)return checked;const file=checked.file;
-    await writeProjectFiles(file, json, chat);
+    if (checked.own) await writeProjectFiles(file, json, chat);
+    else await pluginManager.extensionMedia.retention.retain(json, () => persistence.writeNewProject(file, json, chat), { durable: true });
     projectFiles.add(file);
     return { file };
   } catch (e) {

@@ -9,7 +9,7 @@ export const TOOL_GROUPS = {
   editorial: ['edit_guide', 'log_footage', 'remove_fillers', 'remove_retakes', 'find_highlights', 'propose_edit_plan', 'critique_edit'],
   timeline: ['remove_silences', 'cut_range', 'keep_ranges', 'delete_clip', 'split_at', 'set_speed', 'move_clip', 'trim_clip', 'clip_tools'],
   layers: ['layer_tools'],
-  files: ['list_local_media', 'import_media'],
+  files: ['list_local_media', 'import_media', 'save_project'],
   captions: ['edit_caption_words', 'caption_tools', 'export_subtitles'],
   text: ['transcribe', 'add_captions', 'add_text', 'edit_text'],
   audio: ['get_beats', 'set_volume', 'set_audio_effects', 'set_volume_envelope', 'duck_audio', 'search_sounds', 'add_sound', 'list_voices', 'add_voiceover', 'add_narration'],

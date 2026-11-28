@@ -7,6 +7,7 @@ import { createToolHost } from './toolHost.js';
 import { makeAgentCtx } from './agentCtx.js';
 import { projectRevision } from './context.js';
 import { TEMPLATE_PROJECT_DECLARATIONS, listSavedTemplates } from './templateTools.js';
+import { SAVE_PROJECT_DECLARATION } from './fileTools.js';
 import { validateToolCall } from '../../../shared/toolArguments.mjs';
 
 const S = { type: 'STRING' };
@@ -19,7 +20,7 @@ export const PROJECT_TOOLS = [
     fps: { type: 'INTEGER', enum: [24, 30, 60] }, name: { ...S, description: 'Project name.' } }, required: ['format'] } },
   { name: 'duplicate_project', description: 'Save the open project and open an independent copy with its own Home entry and autosave. The copy starts with the same timeline, settings and media references, a fresh chat and no file path.', parameters: { type: 'OBJECT', properties: { name: { ...S, description: 'Name for the copy. Defaults to the source name followed by " (copy)".' } } } },
   { name: 'open_project', description: 'Open a project in the editor by its id from list_projects, or by the path of a .clipcraft.json file. The current project is saved first.', parameters: { type: 'OBJECT', properties: { id: S, path: { ...S, description: 'Absolute path of a project file.' } } } },
-  { name: 'save_project', description: 'Save the open project to its file. Give an absolute path ending in .clipcraft.json in an existing folder to bind this project to a new file. To start an independent project from this one, use duplicate_project.', parameters: { type: 'OBJECT', properties: { path: S } } },
+  SAVE_PROJECT_DECLARATION,
   { name: 'close_project', description: 'Save the open project and return to Home.', parameters: { type: 'OBJECT', properties: {} } },
 ];
 const PROJECT_NAMES = new Set(PROJECT_TOOLS.map((tool) => tool.name));

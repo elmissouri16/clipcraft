@@ -55,7 +55,7 @@ const B = { type: 'BOOLEAN' };
 const SPEECH = { language: { ...S, description: 'en, ar, fr, es...; default auto' }, source: { ...S, enum: ['all', 'video', 'overlay', 'audio'], description: 'Audible mix by default. Select a track family or clip_ids to isolate speech from music.' },
   clip_ids: { type: 'ARRAY', items: S }, engine: { ...S, enum: ['local', 'cloud'] }, provider: { ...S, description: 'Cloud transcription: groq, openai, deepgram, elevenlabs' }, model: S };
 const NON_MUTATING = new Set(['list_project_templates', 'list_template_fields', 'create_project_from_template', 'list_plugin_commands', ...DISCOVERY_READS, 'delegate_video_analysis', 'analyze_reference', 'graphics_guide', 'analyze_scenes', 'get_storyboard', 'annotate_scene', 'inspect_frames', 'get_project', 'list_options',
-  'motion_guide', 'transcribe', 'search_sounds', 'list_voices', 'search_stock', 'export_video', 'export_project_folder', 'review_section', 'list_local_media', 'export_subtitles', 'load_tools', 'recall_context',
+  'motion_guide', 'transcribe', 'search_sounds', 'list_voices', 'search_stock', 'export_video', 'export_project_folder', 'save_project', 'review_section', 'list_local_media', 'export_subtitles', 'load_tools', 'recall_context',
   'edit_guide', 'log_footage', 'find_highlights', 'propose_edit_plan', 'critique_edit', 'get_beats']);
 // Our own audio planner's message (electron/media/ffmpeg.cjs analysisAudioPlan) when nothing is audible.
 const NOTHING_AUDIBLE = /^No audible clips in the selected \w+ source\./;
@@ -872,7 +872,7 @@ export function createToolRunner(ctx) {
   const extended = createEditingTools({ project, dispatch, after, findClip, api, addProbed, settle: ctx.settle,
     requestId: ctx.requestId, setMainSpeed: args => tools.set_speed(args) });
   const fileTools = createFileTools({ project, after, findClip, api, addProbed, place, settle: ctx.settle,
-    requestId: ctx.requestId, revision: projectRevision });
+    requestId: ctx.requestId, revision: projectRevision, saveProject: ctx.saveProject });
   const captionTools = createCaptionTools({ project, dispatch, after, findClip, api, splitClip: extended.splitClip,
     requestId: ctx.requestId, revision: projectRevision });
   const audioTools = createAudioTools({ project, dispatch, after, findClip, api, requestId: ctx.requestId });

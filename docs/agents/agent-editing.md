@@ -26,6 +26,8 @@ Tools report `applied`, `unchanged`, or `blocked` from the resulting project and
 
 `get_project` distinguishes main-track export duration from total timeline extent. It exposes layers, locks/visibility/mute/solo, links, markers, source ranges, effects, and animation data. Use `clip_ids` or `details:true` for exact clip fields; keyframe `t` values are source seconds, while editing tools accept timeline seconds. Live playhead/selection are returned even for an unchanged document revision. Library insertion accepts exact `media_id`; ambiguous names are rejected.
 
+CraftAI and external agents can use `save_project` to save the editable project. Omit `path` to save to the open project's file. Pass an absolute `.clipcraft.json` path in an existing folder on the first save or to bind the open project to a new file. An existing unrelated project or chat file is protected. Use `export_project_folder` for a portable copy with media.
+
 ## Smooth motion
 
 The agent reviews rendered sections as still images, so it cannot see motion. It measures motion instead.

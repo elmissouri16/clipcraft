@@ -1,8 +1,14 @@
-// Local source ingestion. Heavy filesystem/probing stays in the main process.
+// Local media and project files. Filesystem work stays in the main process.
 import { clipLen, exportDuration, videoLayout } from '../../state/store.js';
 const S = { type: 'STRING' }, N = { type: 'NUMBER' }, I = { type: 'INTEGER' }, B = { type: 'BOOLEAN' };
 const FILE_ARGS = { paths: { type: 'ARRAY', items: S }, recursive: B, offset: I, limit: I, pick: { ...S, enum: ['files', 'folder'] } };
+export const SAVE_PROJECT_DECLARATION = {
+  name: 'save_project',
+  description: 'Save the open editable project to its file. Give an absolute .clipcraft.json path in an existing folder to save and bind the open project to a new file. An existing file can only be updated if it is the current project file.',
+  parameters: { type: 'OBJECT', properties: { path: S } },
+};
 export const FILE_DECLARATIONS = [
+  SAVE_PROJECT_DECLARATION,
   { name: 'list_local_media', description: 'List supported local media from paths supplied by the user. Folders use natural filename order, recursive optional. Paginated, limit 1–64. With no paths, let the user choose files or a folder (pick). Reports skipped/unreadable/truncated results.',
     parameters: { type: 'OBJECT', properties: FILE_ARGS } },
   { name: 'import_media', description: 'Import user-supplied local files/folders into the project. Same paging as list_local_media. as library (default), main, overlay or audio. Timeline insertion preserves file order; optional start_sec/main_index. Never invent paths. With no paths, opens a file/folder chooser.',
@@ -18,6 +24,13 @@ export function createFileTools(env) {
     return result;
   };
   return {
+    async save_project({ path }) {
+      if (!env.saveProject) return { error: 'Project saving is unavailable in this editor session.' };
+      const before = env.revision(project());
+      const result = await env.saveProject(path);
+      const revision = env.revision(project());
+      return { ...result, revision, ...(revision !== before ? { changed: true } : {}) };
+    },
     async list_local_media(args) {
       const result = await job('list', args);
       return { ...result, revision: env.revision(project()) };
