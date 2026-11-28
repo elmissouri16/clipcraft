@@ -62,7 +62,7 @@ export function createExternalHost(app) {
     const state = { token, projectId: project.id, loadVersion, calls: 0, stopped: false, client: client?.name || 'External agent', started: Date.now() };
     const isCurrent = () => app.screen() === 'editor' && app.project().id === state.projectId && app.loadVersion() === state.loadVersion;
     const ctx = { ...makeAgentCtx({ app: app.pilotApp, provider: app.provider(), getProject: app.project, dispatch: app.dispatch, settle: app.settle,
-      requestId: token, isCurrent, isStopped: () => state.stopped }), evidenceId: session.id || token, searchResults: session.searchResults };
+      requestId: token, isCurrent, isStopped: () => state.stopped }), externalEditor: true, evidenceId: session.id || token, searchResults: session.searchResults };
     state.isCurrent = isCurrent;
     state.host = createToolHost({ ctx, contents, onEvent: (event) => { activity({ ...event, editId: token, client: state.client }); if (state.callId && event.status === 'running' && event.label) window.api.externalProgress?.({ callId: state.callId, label: event.label }); },
       isCanceled: () => state.stopped || !isCurrent(), requestId: token, tools: declarations.tools, catalog: declarations.catalog });
@@ -88,7 +88,8 @@ export function createExternalHost(app) {
     return { app: 'ClipCraft', screen, connected_as: client?.name || null, craftai_busy: !!app.craftBusy(),
       project: project ? { id: project.id, name: project.name || 'Untitled', format: project.ratio, fps: project.fps, ...app.projects.status(), revision: projectRevision(project) } : null,
       edit_open: !!edit, validation_pending: !!edit && edit.host.pendingValidation(),
-      ...(project ? { context: nativeRequestContext(projectRevision(project)) } : {}) };
+      ...(project ? { editing_mode: app.pilotApp.getEditorialMode?.() || 'review',
+        context: nativeRequestContext(projectRevision(project), project, app.pilotApp.getEditorialMode?.()) } : {}) };
   };
 
   async function projectCall(name, args) {

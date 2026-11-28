@@ -63,6 +63,7 @@ const ART = {
   undo: [<><Surface x={11} y={11} width={17} height={15} rx={2} /></>, <><path d="M12 5 5 12l7 7 M5 12h14a6 6 0 0 1 0 12" /></>],
   export: [<><Surface x={3} y={7} width={19} height={20} /><path d="m9 13 6 4-6 4Z" fill="currentColor" fillOpacity=".1" /></>, <><path d="M17 5h11v11 M28 5 16 17" /><path d="M26 22v4a3 3 0 0 1-3 3" /></>],
   exportFolder: [<path d="M4 25V9h9l3 4h12v12Z" fill="currentColor" fillOpacity=".1" />, <path d="M21 17V4 M16 9l5-5 5 5" />],
+  saveProject: [<Surface x={5} y={4} width={22} height={24} />, <><path d="M10 4v8h12V4 M10 28v-8h12v8" /><path d="M18 7v2" /></>],
   tools: [<><Surface x={3} y={4} width={11} height={10} rx={2} /><Surface x={18} y={4} width={11} height={10} rx={2} /><Surface x={3} y={18} width={11} height={10} rx={2} /></>, <><path d="M23.5 18v10 M18.5 23h10" /></>],
   recall: [<><Surface x={10} y={4} width={18} height={24} /><path d="M15 10h8 M15 15h8 M17 20h6" /></>, <><path d="M3 11v7h7 M3 18a8 8 0 0 1 10-9" /><path d="m7 14-4 4" /></>],
   connect: [<><Surface x={3} y={4} width={11} height={10} rx={2} /><Surface x={18} y={18} width={11} height={10} rx={2} /></>, <><path d="M14 9h6a4 4 0 0 1 4 4v5 M18 23h-6a4 4 0 0 1-4-4v-5" /></>],
@@ -70,12 +71,14 @@ const ART = {
   layers: [<path d="m4 22 12 6 12-6 M4 16l12 6 12-6" />, <path d="m4 10 12-6 12 6-12 6Z" fill="currentColor" fillOpacity=".14" />],
   words: [<><Surface /><path d="M8 11h16 M8 22h16" /></>, <><rect x="8" y="15" width="6" height="4" rx="1" fill="currentColor" fillOpacity=".16" /><rect x="18" y="15" width="6" height="4" rx="1" fill="currentColor" fillOpacity=".16" /><path d="M16 13v8" /></>],
   subtitleFile: [<><path d="M7 3h12l7 7v19H7Z" fill="currentColor" fillOpacity=".08" /><path d="M19 3v7h7" /></>, <><path d="M11 15h4 M18 15h4 M11 20h11 M11 25h7" /></>],
+  audioRole: [<path d="M4 9h12l10 7-10 7H4z" />, <path d="M8 15v2m3-4v6m3-5v4m3-3v2" />],
   audioFx: [<Wave />, <><path d="M11 5v22 M23 5v22" /><rect x="8.5" y="10" width="5" height="4" rx="1.5" fill="var(--tool-ground)" /><rect x="20.5" y="19" width="5" height="4" rx="1.5" fill="var(--tool-ground)" /></>],
   envelope: [<><path d="M5 22v3 M9 18v7 M13 20v5 M17 22v3 M21 17v8 M25 19v6 M4 28h24" /></>, <><path d="M5 11h4c4 0 4 8 8 8s5-10 10-10" /><circle cx="5" cy="11" r="2" fill="var(--tool-ground)" /><circle cx="17" cy="19" r="2" fill="var(--tool-ground)" /><circle cx="27" cy="9" r="2" fill="var(--tool-ground)" /></>],
   duck: [<><path d="M4 7v4 M8 5v8 M12 7v4 M20 7v4 M24 5v8 M28 7v4 M4 24h24" /></>, <><path d="M4 17h5c3 0 2 9 7 9s4-9 7-9h5" /><path d="M16 5v11 M12.5 12.5 16 16l3.5-3.5" /></>],
   track: [<><path d="M4 10V4h6 M22 4h6v6 M28 22v6h-6 M10 28H4v-6" /><path d="M7 24c5-7 11 2 18-14" strokeDasharray="2 3" /></>, <><circle cx="17" cy="14" r="5" fill="currentColor" fillOpacity=".12" /><path d="M17 6v3 M17 19v3 M9 14h3 M22 14h3" /></>],
   pin: [<><Surface /><path d="m6 23 6-8 5 6" /></>, <><path d="M24 3a5 5 0 0 1 5 5c0 4-5 9-5 9s-5-5-5-9a5 5 0 0 1 5-5Z" fill="var(--tool-ground)" /><circle cx="24" cy="8" r="1.5" /></>],
   review: [<><Surface y={4} height={19} /><path d="M10 28h12 M16 23v5" /></>, <><path d="m13 9 7 4.5-7 4.5Z" fill="currentColor" fillOpacity=".15" /><path d="m22 23 2 2 5-5" /></>],
+  narrationReview: [<><Surface x={3} y={5} width={26} height={22} /><path d="M7 14v4 M11 11v10 M15 13v6" /></>, <path d="m19 17 2.5 2.5 5-5" />],
   complete: [<><Surface x={6} y={3} width={20} height={26} /><path d="M11 9h10 M11 14h7" /></>, <><circle cx="21" cy="23" r="7" fill="var(--tool-ground)" /><path d="m17.5 23 2.5 2.5 4.5-5" /></>],
   playbook: [<><path d="M16 8c-3-3-7-4-12-3v21c5-1 9 0 12 3 3-3 7-4 12-3V5c-5-1-9 0-12 3Z" fill="currentColor" fillOpacity=".08" /><path d="M16 8v21" /></>, <path d="m20 11 6 3.5-6 3.5Z" fill="currentColor" fillOpacity=".2" />],
   graphicGuide: [<><path d="M5 7h9a3 3 0 0 1 3 3v15a2 2 0 0 0-2-2H5Z M27 7h-6a3 3 0 0 0-3 3v15a2 2 0 0 1 2-2h7Z" fill="currentColor" fillOpacity=".08" /></>, <><path d="M8 19v-3 M11 19v-6 M22 19l2-4 2 2" /></>],
@@ -88,6 +91,12 @@ const ART = {
   retakes: [<><Surface x={3} y={9} width={11} height={14} rx={2} /><Surface x={18} y={9} width={11} height={14} rx={2} /></>, <><path d="m5 11 7 10" /><path d="m21 16 2.5 2.5 3.5-4.5" /></>],
   highlights: [<><Surface x={3} y={17} width={26} height={11} rx={2} /><path d="M10 17v11 M20 17v11" /></>, <path d="m15 3 2 4.5 5 .5-3.8 3.3 1.1 4.9L15 13.6l-4.3 2.6 1.1-4.9L8 8l5-.5Z" fill="currentColor" fillOpacity=".2" />],
   plan: [<><Surface x={6} y={3} width={20} height={26} /><path d="M13 3v3h6V3" /></>, <><path d="m10 12 1.5 1.5L14 11 M17 12h5 M10 18l1.5 1.5L14 17 M17 18h5 M10 24h4 M17 24h5" /></>],
+  savedPlan: [<><Surface x={6} y={4} width={20} height={24} /><path d="M10 9h12 M10 14h8 M10 19h5" /></>, <path d="M18 15h5v10l-2.5-2-2.5 2Z" fill="var(--tool-ground)" />],
+  chapterProgress: [<><Surface x={4} y={7} width={24} height={18} /><path d="M11 7v18 M19 7v6" /></>, <path d="m16 18 3 3 6-6" />],
+  roughCuts: [<><Surface x={3} y={5} width={16} height={15} /><Surface x={13} y={12} width={16} height={15} /></>, <path d="m9 9 5 3.5-5 3.5Z m10 7 5 3.5-5 3.5Z" />],
+  cutChoice: [<Surface x={3} y={7} width={22} height={17} />, <path d="m14 17 4 4 9-10" />],
+  cutApply: [<><Surface x={3} y={20} width={26} height={8} /><path d="M11 20v8 M21 20v8" /></>, <path d="M16 4v12m-4-4 4 4 4-4" />],
+  chapterJoin: [<><Surface x={3} y={8} width={12} height={15} /><Surface x={17} y={8} width={12} height={15} /></>, <path d="m8 15 4 2 8-2 4 2" />],
   critique: [<><Surface y={5} height={18} /><path d="M8 18l4-5 3 3 5-6" /></>, <><circle cx="22" cy="22" r="5" fill="var(--tool-ground)" /><path d="m25.6 25.6 3 3" /><path d="M20 22h4" /></>],
   filter: [<Picture />, <><circle cx="12" cy="13" r="6" fill="currentColor" fillOpacity=".1" /><circle cx="20" cy="13" r="6" fill="currentColor" fillOpacity=".1" /><circle cx="16" cy="19.5" r="6" fill="currentColor" fillOpacity=".1" /></>],
   captionCue: [<><Surface /><rect x="7" y="19" width="18" height="5" rx="1.5" fill="currentColor" fillOpacity=".18" /></>, <><path d="M16 6v10" strokeDasharray="2 2" /><path d="m12.5 9.5 3.5-3.5 3.5 3.5" /></>],
@@ -115,17 +124,18 @@ export const TOOL_ICONS = {
   set_aspect_ratio:'ratio',zoom:'zoom',set_transform:'transform',add_keyframes:'keys',move_along_path:'path',graphics_guide:'graphicGuide',add_graphic:'graphic',edit_graphic:'graphicEdit',set_animation:'animation',add_media:'media',search_sounds:'soundSearch',
   add_sound:'music',list_voices:'voices',add_voiceover:'voiceover',add_narration:'narration',search_stock:'stockSearch',add_stock:'stock',add_effect:'effectLayer',move_clip:'move',
   trim_clip:'trim',clip_tools:'clip',set_color:'color',set_compositing:'composite',set_project:'settings',motion_guide:'guide',add_scene:'sceneAdd',
-  generate_image:'image',generate_images:'images',inspect_frames:'inspect',undo:'undo',export_video:'export',export_project_folder:'exportFolder',load_tools:'tools',recall_context:'recall',
+  generate_image:'image',generate_images:'images',inspect_frames:'inspect',undo:'undo',export_video:'export',export_project_folder:'exportFolder',save_project:'saveProject',load_tools:'tools',recall_context:'recall',
   switch:'move',mcp:'connect',web_search:'web',layer_tools:'layers',list_local_media:'search',import_media:'importFile',edit_caption_words:'words',
-  caption_tools:'captionCue',export_subtitles:'subtitleFile',set_audio_effects:'audioFx',set_volume_envelope:'envelope',duck_audio:'duck',
-  track_subject:'track',pin_to_subject:'pin',review_section:'review',complete_edit:'complete',
+  caption_tools:'captionCue',export_subtitles:'subtitleFile',set_audio_role:'audioRole',set_audio_effects:'audioFx',set_volume_envelope:'envelope',duck_audio:'duck',
+  track_subject:'track',pin_to_subject:'pin',review_section:'review',record_narration_review:'narrationReview',complete_edit:'complete',
   edit_guide:'playbook',log_footage:'log',remove_fillers:'fillers',remove_retakes:'retakes',find_highlights:'highlights',
-  propose_edit_plan:'plan',critique_edit:'critique',get_beats:'beats',
+  propose_edit_plan:'plan',get_edit_plan:'savedPlan',update_chapter_checkpoint:'chapterProgress',propose_chapter_rough_cuts:'roughCuts',critique_edit:'critique',get_beats:'beats',
+  choose_chapter_rough_cut:'cutChoice',apply_chapter_rough_cut:'cutApply',review_chapter_join:'chapterJoin',
 };
 const AUDIO=new Set(['silence','transcript','volume','music','voices','voiceover','audioFx','envelope','duck','soundSearch','fillers','beats']);
 const TEXT=new Set(['captions','captionCue','text','editText','words','subtitleFile']);
 const MOTION=new Set(['speed','zoom','transform','keys','animation','track','pin']);
-const REVIEW=new Set(['inspect','review','complete','scenes','storyboard','log','critique','highlights']);
+const REVIEW=new Set(['inspect','review','narrationReview','complete','scenes','storyboard','log','critique','highlights']);
 export default function ToolCallIcon({ name }) {
   const toolName = typeof name === 'string' ? name : 'unknown';
   const art=Object.hasOwn(TOOL_ICONS,toolName)?TOOL_ICONS[toolName]:toolName.startsWith('mcp_')?'connect':'clip';

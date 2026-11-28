@@ -13,20 +13,27 @@ function Section({ label, list }) {
   return <div className="plan-section"><span className="plan-label">{label}</span><ul>{values.map((v, i) => <li key={i} dir="auto">{v}</li>)}</ul></div>;
 }
 
-// The plan CraftAI proposes before a substantial edit. Approve sends the
-// approval as a normal chat message; Change puts a prompt in the composer.
-export default function EditPlanCard({ plan, actionable, onApprove, onChange }) {
+export default function EditPlanCard({ plan, label = 'plan.edit_plan', notice, actionable, onApprove, onChange, onDismiss }) {
   if (!plan || typeof plan !== 'object') return null;
   const story = Array.isArray(plan.story) ? plan.story.filter(s => s && text(s.note)) : [];
   const meta = [PLATFORM[plan.platform] || '', Number.isFinite(plan.target_duration_sec) ? t('plan.seconds_target', { seconds: Math.round(plan.target_duration_sec) }) : ''].filter(Boolean);
-  return <section className="edit-plan" aria-label={t('plan.proposed_edit_plan')}>
-    <header><ClipboardList size={14} aria-hidden="true" /><b>{t('plan.edit_plan')}</b>{meta.length > 0 && <span>{meta.join(' · ')}</span>}</header>
+  return <section className="edit-plan" aria-label={t(label)}>
+    <header><ClipboardList size={14} aria-hidden="true" /><b>{t(label)}</b>{meta.length > 0 && <span>{meta.join(' · ')}</span>}</header>
     {text(plan.goal) && <p className="plan-goal" dir="auto">{plan.goal}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {text(plan.audience) && <div className="plan-section"><span className="plan-label">{t('plan.audience')}</span><p dir="auto">{plan.audience}</p></div>}
+    {text(plan.promise) && <div className="plan-section"><span className="plan-label">{t('plan.promise')}</span><p dir="auto">{plan.promise}</p></div>}
     {text(plan.hook) && <div className="plan-section"><span className="plan-label">{t('plan.hook')}</span><p dir="auto">{plan.hook}</p></div>}
     {story.length > 0 && <div className="plan-section"><span className="plan-label">{t('plan.story')}</span>
-      <ol className="plan-story">{story.map((s, i) => <li key={i}>
+      <ol className="plan-story">{story.map((s, i) => <li key={s.chapter_id ?? i}>
         {Number.isFinite(s.start_sec) && <time>{activityTime(s.start_sec)}{Number.isFinite(s.end_sec) ? `–${activityTime(s.end_sec)}` : ''}</time>}
-        <span dir="auto">{s.note}</span>
+        <div>
+          {s.title && <p dir="auto"><strong>{s.title}</strong></p>}
+          <p dir="auto">{s.note}</p>
+          {s.status && <small>{t('plan.chapter_' + s.status)}</small>}
+          {s.checkpoint_note && <p dir="auto">{s.checkpoint_note}</p>}
+          {s.missing?.length > 0 && <p dir="auto">{t('plan.outstanding_work', { items: s.missing.join(' · ') })}</p>}
+        </div>
       </li>)}</ol>
     </div>}
     <Section label={t('plan.cuts')} list={plan.cuts} />
@@ -35,8 +42,9 @@ export default function EditPlanCard({ plan, actionable, onApprove, onChange }) 
     {text(plan.captions) && <div className="plan-section"><span className="plan-label">{t('edit-plan-card.captions')}</span><p dir="auto">{plan.captions}</p></div>}
     <Section label={t('plan.questions')} list={plan.questions} />
     {actionable && <div className="plan-actions">
-      <button type="button" className="btn btn-sm btn-primary" onClick={onApprove}><Check size={13} /> {t('plan.approve_plan')}</button>
-      <button type="button" className="btn btn-sm" onClick={onChange}><PencilLine size={13} /> {t('plan.change')}</button>
+      {onApprove && <button type="button" className="btn btn-sm btn-primary" onClick={onApprove}><Check size={13} /> {t('plan.approve_plan')}</button>}
+      {onChange && <button type="button" className="btn btn-sm" onClick={onChange}><PencilLine size={13} /> {t('plan.change')}</button>}
+      {onDismiss && <button type="button" className="btn btn-sm" onClick={onDismiss}>{t('plan.dismiss_proposal')}</button>}
     </div>}
   </section>;
 }

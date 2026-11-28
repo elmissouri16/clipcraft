@@ -18,7 +18,7 @@ The shared invariants are documented in [source analysis contracts](source-analy
 | `get_video_analysis` | Read cached source capabilities, reusable index IDs, languages and missing evidence before processing more footage. |
 | `index_video` | Resumable source indexing with local visual/audio measurements and optional local speech. |
 | `read_video_transcript` | Page timestamped original dialogue, separately from timeline audio, generated narration and captions. |
-| `find_video_moments` | Paged signal candidates, literal transcript search and quiet exploration samples. |
+| `find_video_moments` | Paged signal candidates, literal transcript search and quiet exploration samples. Set a target of 1–90 seconds. Targets under five seconds keep the short window for inserts. |
 | `review_video_moment` | A local playable excerpt, transcript context, measurements and ordered source images for the agent. |
 | `propose_video_clips` | Up to six reviewed picks in best-first order, with reasons, source times and agent confidence. |
 | `add_video_clip` | Append a requested saved pick using its exact source range, with normal ownership checks and Undo. |
@@ -62,7 +62,9 @@ untimed crossing sentences retain an explicit timing-uncertainty warning.
 All discovery times are **source seconds**. Existing timeline tools take timeline
 seconds. `add_video_clip` checks the saved fingerprint and inserts only the
 selected range, rather than inserting the entire recording and cutting it down.
-It appends to the existing main track and preserves the canvas.
+It appends to the existing main track and preserves the canvas. Added footage
+fills any automatic trailing picture coverage created for narration or other
+free-track content. This keeps existing clip times and intentional gaps intact.
 
 ## What selection means
 

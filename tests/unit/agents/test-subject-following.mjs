@@ -20,12 +20,14 @@ runFF(['-f', 'lavfi', '-i', 'color=gray:s=384x216:r=30:d=5', '-loop', '1', '-i',
 const media = { ...await ff.probe(source), id: 'm', path: source };
 let state = { past: [], future: [], present: { ...emptyProject(), id: 'subject', width: 108, height: 192, ratio: '9:16', fps: 30,
   media: [media], videoClips: [{ id: 'v', mediaId: 'm', in: 1, out: 4, speed: 1 }], textClips: [{ id: 'label', text: 'Subject', start: 0, duration: 3, x: .5, y: .5 }] } };
-let weak = false, active = true;
+let weak = false, incomplete = false, active = true;
 const runner = createToolRunner({ getProject: () => state.present, dispatch: a => { state = historyReducer(state, a); }, settle: async () => {}, editActive: () => active, requestId: 'follow-test',
   api: { agentMediaJob: async req => {
     assert.equal(req.requestId, 'follow-test');assert.deepEqual(req.frame_ids, ['raw-start-frame']);
     const result = await runEditorMediaJob(req, { cacheDir: path.join(dir, 'cache'), probeAll: async () => [] });
-    if (weak) result.points = result.points.map(p => ({ ...p, c: .1 }));return result;
+    if (weak) result.points = result.points.map(p => ({ ...p, c: .1 }));
+    if (incomplete) result.points = [{ t: req.from, x: .3, y: .5, c: .8 }, { t: req.from + .9, x: .4, y: .5, c: .8 }];
+    return result;
   } },
 });
 const args = { clip_id: 'v', frame_id: 'raw-start-frame', pick: { x: 122 / 384, y: 104 / 216 }, smoothing_sec: .08 };
@@ -33,7 +35,21 @@ const ok = async (name, a) => { const r = await runner.run(name, a);assert.ok(!r
 const bad = async (name, a, pattern) => { const before = JSON.stringify(state.present);const r = await runner.run(name, a);assert.match(r.error || '', pattern);assert.equal(JSON.stringify(state.present), before); };
 await bad('track_subject', { ...args, pick: { x: 2, y: .5 } }, /normalized/);
 weak = true;await bad('track_subject', args, /lost the target/);weak = false;
-const result = await ok('track_subject', args), clip = state.present.videoClips[0];
+incomplete = true;
+const short = await runner.run('track_subject', args);
+assert.equal(short.tracking_failure.code, 'incomplete_path');
+assert.equal(short.tracking_failure.affected_at.timeline_sec, .933333);
+assert.deepEqual(short.tracking_failure.tracked_source_range, { start_sec: 1, end_sec: 1.9 });
+assert.deepEqual(short.tracking_failure.retry_inspection, { source: 'clip', clip_id: 'v', times_sec: [0] });
+assert.equal(state.present.videoClips[0].track, undefined);
+incomplete = false;
+await bad('track_subject', { ...args, subject_bounds: { x: .9, y: .1, w: .25, h: .3 } }, /normalized subject_bounds/);
+await bad('track_subject', { ...args, subject_bounds: { x: .1, y: .2, w: .65, h: .6 } }, /cannot fit/);
+const fractional = await runEditorMediaJob({ action: 'track', item: media, from: 1, to: 4.129, pick: args.pick }, { cacheDir: path.join(dir, 'cache'), probeAll: async () => [] });
+assert.equal(fractional.points[0].t, 1);
+assert.ok(fractional.points.at(-1).t <= 4.129 && fractional.points.at(-1).t >= 4.09);
+const result = await ok('track_subject', { ...args, subject_bounds: { x: 90 / 384, y: 80 / 216, w: 64 / 384, h: 48 / 216 } }), clip = state.present.videoClips[0];
+assert.equal(clip.track.subject.w, 64 / 384, 'the subject extent is stored separately from the tracking patch');
 assert.ok(result.tracking.confidence.weak_fraction < .05);
 assert.ok(clip.transform.scale > 3 && !clip.crop.l && !clip.anim);
 for (const t of [.25, 1, 2, 2.75]) {

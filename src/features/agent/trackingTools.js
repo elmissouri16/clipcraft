@@ -4,8 +4,8 @@ import { DEFAULT_TRANSFORM } from '../preview/visual.js';
 
 const S = { type: 'STRING' }, N = { type: 'NUMBER' }, B = { type: 'BOOLEAN' };
 export const TRACKING_DECLARATIONS = [
-  { name: 'track_subject', description: 'Follow a visible source point through a video clip, optionally reframe it to fill the current canvas (default true). First inspect the raw clip at its timeline START in this request; pass that frame_id and normalized source pick x/y. Tracks a textured patch, not semantic face detection. box w/h .01–.5 optional. Reframe replaces crop, framing keys and picture animation, preserves opacity; no pin. smoothing_sec 0–2 default .2. Weak tracking is rejected unless allow_low_confidence true; always review rendered motion. Max source range 10 minutes.',
-    parameters: { type: 'OBJECT', properties: { clip_id: S, frame_id: S, pick: { type: 'OBJECT', properties: { x: N, y: N }, required: ['x', 'y'] }, box: { type: 'OBJECT', properties: { w: N, h: N }, required: ['w', 'h'] }, reframe: B, smoothing_sec: N, allow_low_confidence: B }, required: ['clip_id', 'frame_id', 'pick'] } },
+  { name: 'track_subject', description: 'Track a textured patch picked on the raw START frame. Give normalized source coordinates, optional patch box, and subject_bounds (x/y top-left, w/h) to keep the whole subject visible in a fill crop. Reframe defaults true and replaces framing animation. Use reframe false to measure only. Weak paths need explicit allow_low_confidence.',
+    parameters: { type: 'OBJECT', properties: { clip_id: S, frame_id: S, pick: { type: 'OBJECT', properties: { x: N, y: N }, required: ['x', 'y'] }, box: { type: 'OBJECT', properties: { w: N, h: N }, required: ['w', 'h'] }, subject_bounds: { type: 'OBJECT', properties: { x: N, y: N, w: N, h: N }, required: ['x', 'y', 'w', 'h'] }, reframe: B, smoothing_sec: N, allow_low_confidence: B }, required: ['clip_id', 'frame_id', 'pick'] } },
   { name: 'pin_to_subject', description: 'Attach an overlay/text clip to an existing tracked source clip, keeping its initial position and adding the subject’s motion. target_clip_id must have a track_subject path covering the follower interval. Omit target_clip_id to detach. Rejects cycles and pinned sources.',
     parameters: { type: 'OBJECT', properties: { clip_id: S, target_clip_id: S }, required: ['clip_id'] } },
 ];
@@ -34,13 +34,34 @@ export function smoothTrack(points, seconds) {
   }
   return out;
 }
-export function subjectFraming(project, media, clip, points) {
+export function subjectFraming(project, media, clip, points, subject, desired = points) {
   const { fx, fy } = fitFactors(project, media), scale = Math.max(1 / fx, 1 / fy);
   const keyframes = { ...(clip.keyframes || {}) };
   for (const key of ['scale', 'x', 'y', 'rot']) delete keyframes[key];
   for (const [axis, factor, mirror] of [['x', fx, 'mirror'], ['y', fy, 'flipv']]) {
     const extent = factor * scale, room = Math.max(0, (extent - 1) / 2);
-    keyframes[axis] = points.map(p => ({ t: p.t, v: clamp((.5 - (clip.effects?.includes(mirror) ? 1 - p[axis] : p[axis])) * extent, -room, room) }));
+    const flip = clip.effects?.includes(mirror);
+    const center = point => {
+      const value = point[axis] + (subject ? subject[axis === 'x' ? 'dx' : 'dy'] : 0);
+      return flip ? 1 - value : value;
+    };
+    const radius = subject ? subject[axis === 'x' ? 'w' : 'h'] / 2 : 0;
+    const keys = [];
+    for (let i = 0; i < points.length; i++) {
+      const point = points[i], at = center(point);
+      let low = -room, high = room;
+      if (subject) {
+        if (at - radius < -1e-7 || at + radius > 1 + 1e-7) return { outsideAt: point.t };
+        low = Math.max(low, (0.5 - at + radius) * extent - .5);
+        high = Math.min(high, (0.5 - at - radius) * extent + .5);
+        if (low > high + 1e-7) return { outsideAt: point.t };
+        // Prefer a small margin where possible without exposing the canvas.
+        const padding = Math.min(.025, Math.max(0, (high - low) / 2));
+        low += padding; high -= padding;
+      }
+      keys.push({ t: point.t, v: clamp((.5 - center(desired[i])) * extent, low, high) });
+    }
+    keyframes[axis] = keys;
   }
   return { crop: { l: 0, t: 0, r: 0, b: 0 }, transform: { ...DEFAULT_TRANSFORM, scale }, keyframes, anim: undefined };
 }
@@ -49,24 +70,59 @@ export function createTrackingTools({ project, dispatch, after, findClip, api, r
   const startOf = f => f.track === 'video' ? videoLayout(project().videoClips).find(row => row.clip.id === f.clip.id).start : f.clip.start;
   const unlocked = f => { if (isLayerLocked(project(), f.track, clipLayer(f.track, f.clip))) throw Error('The selected clip is on a locked layer.'); };
   return {
-    async track_subject({ clip_id, frame_id, pick, box = { w: .08, h: .12 }, reframe = true, smoothing_sec = .2, allow_low_confidence = false }) {
+    async track_subject({ clip_id, frame_id, pick, box = { w: .08, h: .12 }, subject_bounds, reframe = true, smoothing_sec = .2, allow_low_confidence = false }) {
       const p = project(), f = findClip(clip_id), m = f && p.media.find(m => m.id === f.clip.mediaId);
       if (!f || !['video', 'overlay'].includes(f.track) || f.clip.gap || m?.type !== 'video') throw Error('Choose a main or overlay video clip.');
       unlocked(f);
       if (f.clip.pin) throw Error('Detach this clip’s pin before tracking/reframing it.');
       if (typeof frame_id !== 'string' || !frame_id || !pick || ![pick.x, pick.y].every(n => finite(n) && n >= 0 && n <= 1)) throw Error('Use an inspected raw starting frame and a normalized source point.');
       if (![box.w, box.h].every(n => finite(n) && n >= .01 && n <= .5)) throw Error('Tracking box w/h must be from .01 to .5.');
+      let subject;
+      if (subject_bounds) {
+        const { x, y, w, h } = subject_bounds;
+        if (![x, y, w, h].every(finite) || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > 1 || y + h > 1 ||
+            pick.x < x || pick.x > x + w || pick.y < y || pick.y > y + h) {
+          throw Error('Use normalized subject_bounds inside the raw frame with the tracking pick inside the bounds.');
+        }
+        subject = { dx: x + w / 2 - pick.x, dy: y + h / 2 - pick.y, w, h };
+      }
       if (!finite(smoothing_sec) || smoothing_sec < 0 || smoothing_sec > 2 || typeof reframe !== 'boolean' || typeof allow_low_confidence !== 'boolean') throw Error('Use smoothing_sec 0–2 and boolean reframe/allow_low_confidence.');
       if (!api.agentMediaJob) throw Error('Restart ClipCraft to load tracking jobs.');
-      const c = f.clip;
+      const c = f.clip, start = startOf(f);
+      const timelineAt = at => Number((start + (at - c.in) / (c.speed || 1)).toFixed(6));
+      const failure = (code, explanation, at = c.in, tracked) => {
+        const source_sec = clamp(finite(at) ? at : c.in, c.in, c.out);
+        const timeline_sec = timelineAt(source_sec);
+        return { error: `${explanation} Check timeline ${timeline_sec}s (source ${Number(source_sec.toFixed(6))}s). Inspect the raw clip at ${timelineAt(c.in)}s and pick a clearer patch for a retry. If needed, track a shorter segment from its own start.`,
+          tracking_failure: { code, clip_id, source_range: { start_sec: c.in, end_sec: c.out },
+            timeline_range: { start_sec: timelineAt(c.in), end_sec: timelineAt(c.out) }, affected_at: { source_sec, timeline_sec },
+            ...(tracked ? { tracked_source_range: tracked } : {}),
+            retry_inspection: { source: 'clip', clip_id, times_sec: [start] } } };
+      };
       const result = await api.agentMediaJob({ requestId, ...(evidenceId ? { evidenceId } : {}), action: 'track', item: m, from: c.in, to: c.out, frame_ids: [frame_id], pick, box });
-      if (result?.error) throw Error(result.error);
+      if (result?.canceled) return { error: result.error || 'Tracking stopped.', canceled: true };
+      if (result?.error) return failure('tracking_job_failed', result.error);
       const points = result?.points;
-      if (!Array.isArray(points) || !points.length || points.length > 20000 || points.some((p, i) => !p || ![p.t, p.x, p.y, p.c].every(finite) || p.t < c.in - .001 || p.t > c.out || p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1 || p.c < 0 || p.c > 1 || i > 0 && p.t <= points[i - 1].t) || Math.abs(points[0].t - c.in) > .05 || points.at(-1).t < c.out - .15) throw Error('Tracking returned an incomplete or invalid path.');
+      if (!Array.isArray(points) || !points.length || points.length > 20000) return failure('invalid_path', 'The tracker did not return a usable path.');
+      const invalid = points.findIndex((point, index) => !point || ![point.t, point.x, point.y, point.c].every(finite) ||
+        point.t < c.in - .001 || point.t > c.out || [point.x, point.y, point.c].some(value => value < 0 || value > 1) ||
+        index > 0 && point.t <= points[index - 1].t);
+      if (invalid >= 0) return failure('invalid_sample', 'The tracker returned an invalid sample.', points[invalid]?.t);
+      const tracked = { start_sec: points[0].t, end_sec: points.at(-1).t };
+      if (Math.abs(tracked.start_sec - c.in) > .05) return failure('missing_start', 'Tracking did not cover the start of this clip.', c.in, tracked);
+      if (tracked.end_sec < c.out - .15) {
+        const next = tracked.end_sec + 1 / (result.fps || 30);
+        return failure('incomplete_path', `Tracking ended at source ${tracked.end_sec}s before the clip ended.`, next, tracked);
+      }
       const quality = trackingQuality(points, c.in, c.out);
-      if (quality.weak_fraction > .35 && !allow_low_confidence) throw Error(`Tracking lost the target for ${Math.round(quality.weak_fraction * 100)}% of the source range. Inspect a clearer source patch or use a shorter clip. No framing was changed. Set allow_low_confidence only to explicitly accept this path.`);
-      const track = { box, pick, fps: result.fps, points, quality, method: 'template' };
-      const patch = { track, ...(reframe ? subjectFraming(p, m, c, smoothTrack(points, smoothing_sec * (c.speed || 1))) : {}) };
+      if (quality.weak_fraction > .35 && !allow_low_confidence) {
+        const weakAt = points.find(point => point.c < .35).t;
+        return failure('low_confidence', `Tracking lost the target for ${Math.round(quality.weak_fraction * 100)}% of the source range.`, weakAt, tracked);
+      }
+      const track = { box, pick, fps: result.fps, points, quality, method: 'template', ...(subject ? { subject } : {}) };
+      const framing = reframe ? subjectFraming(p, m, c, points, subject, smoothTrack(points, smoothing_sec * (c.speed || 1))) : {};
+      if (framing.outsideAt !== undefined) return failure('subject_cannot_fill', 'The subject bounds cannot fit within a full-canvas crop. Choose a shorter range, wider framing or different footage.', framing.outsideAt, tracked);
+      const patch = { track, ...framing };
       dispatch({ type: 'update', track: f.track, id: clip_id, patch });
       return after({ clip_id, reframed: reframe, tracking: { points: points.length, source_start_sec: c.in, source_end_sec: c.out, confidence: quality, cached: !!result.cached },
         ...(quality.weak_fraction > 0 ? { warning: 'Some source intervals have weak matches; review actual playback for subject loss.' } : {}) });

@@ -9,7 +9,9 @@ import { registerHooks } from 'module';
 registerHooks({ resolve: (spec, ctx, next) => (spec.endsWith('.css') ? { url: 'data:text/javascript,export default {}', shortCircuit: true } : next(spec, ctx)) });
 const { drawTextClip } = await import('../../../src/features/text/render.js');
 const { graphemes, strongDir, wordSegments } = await import('../../../src/features/text/scripts.js');
-const { parseSRT, regroupSegments } = await import('../../../src/features/text/subtitles.js');
+const { parseSRT, prepareCaptionSegments, regroupSegments } = await import('../../../src/features/text/subtitles.js');
+const { createTextFrameState } = await import('../../../src/features/text/frameState.js');
+const { activeCaptionWord, captionPlayback } = await import('../../../src/features/text/timing.js');
 const { captionsToSrt } = await import('../../../src/features/agent/captionTools.js');
 
 // A 2D context stand-in: each code point is `size` px wide (a space 0.3 size); records painted strings.
@@ -119,4 +121,37 @@ const visual = (calls) => {
   assert.deepEqual(mixed.map((g) => g.text), ['one two three', 'four five six'], 'spaced text regroups as before');
 }
 
-console.log('text scripts OK: wrapping without spaces, grapheme letters, shaped scripts by word, bidi runs, subtitle markup and cues');
+{
+  // The opening word starts between video frames and the recognizer gives
+  // it only 20 ms. Preserve the raw timing even though playback holds it.
+  const cue = { caption: true, text: 'Five animals', start: .007, duration: .6, highlight: { mode: 'single' }, words: [
+    { text: 'Five', start: 0, end: .02, timing: 'measured' },
+    { text: 'animals', start: .02, end: .6, timing: 'measured' },
+  ] };
+  for (const fps of [24, 30, 60]) {
+    const plan = captionPlayback(cue, fps);
+    const first = Math.ceil(cue.start * fps);
+    assert.equal(plan.adjusted, 1);
+    assert.equal(activeCaptionWord(plan.times, first / fps - cue.start), 0);
+    assert.equal(activeCaptionWord(plan.times, (first + 1) / fps - cue.start), 0);
+  }
+  assert.deepEqual(paint(cue, 1 / 30 - cue.start).map(c => c.s), ['Five']);
+  assert.deepEqual(paint(cue, .1).map(c => c.s), ['animals']);
+  assert.equal(cue.words[1].start, .02, 'drawing keeps the stored speech timing');
+  const state = createTextFrameState({ textClips: [cue], fps: 30 });
+  assert.match(state(1 / 30).key, /^0:0/);
+  assert.match(state(4 / 30).key, /^0:1/);
+  const dense = { ...cue, words: undefined, text: 'Now stop', duration: .08 };
+  assert.equal(captionPlayback(dense, 30).grouped, true);
+  assert.deepEqual(paint(dense, .01).map(c => c.s), ['Now', 'stop']);
+  const chinese = { ...cue, text: '你好世界', words: [{ text: '你好', start: 0, end: .2 }, { text: '世界', start: .2, end: .6 }] };
+  assert.deepEqual(paint(chinese, .3).map(c => c.s), ['世界']);
+  const segments = [{ text: cue.text, start: 0, end: .6, words: cue.words }];
+  const prepared = prepareCaptionSegments(segments, 1, cue, { fps: 30, duration: .6 });
+  assert.deepEqual(prepared[0].words, cue.words, 'single-word generation coalesces a too-short cue without changing measurements');
+  assert.deepEqual(prepared.map(c => c.text), ['Five animals']);
+  const isolated = prepareCaptionSegments([{ text: 'Five', start: 1, end: 1.02 }], 1, cue, { fps: 30, duration: 1.05 });
+  assert.equal(isolated[0].end, 1.05, 'generated cues use available time without extending the export');
+}
+
+console.log('text scripts and timing OK: wrapping, graphemes, bidi, subtitles and frame-safe one-word playback');

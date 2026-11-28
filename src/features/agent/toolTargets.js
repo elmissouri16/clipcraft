@@ -39,7 +39,11 @@ export function argTargets(name, args = {}, before = {}) {
   for (const raw of [a.clip_id, ...list(a.clip_ids), ...list(a.target_clip_ids), ...list(a.speech_clip_ids)]) {
     const id = idOf(raw);
     if (!id) continue;
-    if (id === 'captions') { captions = true; continue; }
+    if (id === 'captions') {
+      if (name === 'edit_text' && a.range) pushRange(ranges, a.range.start_sec, a.range.end_sec);
+      else captions = true;
+      continue;
+    }
     const row = findRow(index, id);
     if (row) pushRef(clips, seen, row.track, row.id);
   }
@@ -141,7 +145,10 @@ export function toolTargets(name, args = {}, before = {}, result, after = before
         if (row) pushRef(created, seenNew, row.track, row.id);
       }
       // A created clip is not also "changed".
-      targets = { clips: clips.filter((ref) => !seenNew.has(`${ref.track}:${ref.id}`)), ranges: result.error ? [] : seamRanges(name, args, after), created, ...(fromActions.captions || args?.clip_id === 'captions' ? { captions: true } : {}) };
+      const ranges = result.error ? [] : seamRanges(name, args, after);
+      if (!result.error && name === 'edit_text' && r.range) pushRange(ranges, r.range.start_sec, r.range.end_sec);
+      const allCaptions = fromActions.captions || (args?.clip_id === 'captions' && !args.range);
+      targets = { clips: clips.filter((ref) => !seenNew.has(`${ref.track}:${ref.id}`)), ranges, created, ...(allCaptions ? { captions: true } : {}) };
     }
     if (!targets.clips.length && !targets.ranges.length && !targets.created.length && !targets.captions) return undefined;
     return targets;

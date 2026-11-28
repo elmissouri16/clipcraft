@@ -4,6 +4,7 @@ import { cssFont } from "./fonts.js";
 import { INHERENT_UNIT_ANIMS, effectiveUnit, unitProgress } from './units.js';
 import { RTL_CHARS, SHAPED_CHARS, graphemes, strongDir, wordSegments } from './scripts.js';
 import { pinOffsetAt } from "../timeline/track.js";
+import { activeCaptionWord, captionPlayback } from './timing.js';
 
 import { TEXT_DEFAULTS, resolveStyle } from './style.js';
 export { TEXT_DEFAULTS, resolveStyle } from './style.js';
@@ -111,19 +112,6 @@ function layout(ctx, st, text, W) {
   });
   // Joined or shaped scripts are never split into letters for animation.
   return { lines, width, height, lineH, count: idx, joined: RTL_CHARS.test(text) || SHAPED_CHARS.test(text) };
-}
-
-// Word timings relative to the clip: auto-caption timings when they match, otherwise an even split.
-function wordTimes(st, n) {
-  if (st.words && st.words.length === n) return st.words;
-  const d = st.duration / Math.max(1, n);
-  return Array.from({ length: n }, (_, i) => ({ start: i * d, end: (i + 1) * d }));
-}
-
-function activeIndex(times, lt) {
-  let a = -1;
-  for (let i = 0; i < times.length; i++) if (times[i].start <= lt) a = i;
-  return a;
 }
 
 // ---------- Animations ----------
@@ -426,14 +414,16 @@ export function textVisible(clip, t) {
 }
 
 // Draws a text clip at local time lt (seconds since clip start) onto ctx (project pixel space W x H).
-export function drawTextClip(ctx, clip, lt, W, H, pinOff = null) {
-  const st = resolveStyle(clip);
+export function drawTextClip(ctx, clip, lt, W, H, pinOff = null, fps = 30) {
+  let st = resolveStyle(clip);
+  const { labels, times, grouped } = captionPlayback(st, fps);
+  if (!labels.length) return;
+  if (grouped) st = { ...st, highlight: { ...st.highlight, mode: 'none' },
+    animIn: { ...st.animIn, id: 'none' }, animOut: { ...st.animOut, id: 'none' }, animLoop: { ...st.animLoop, id: 'none' } };
   let text = st.text || '';
   if (st.uppercase) text = text.toLocaleUpperCase();
-  const allWords = text.split(/\s+/).filter(Boolean);
-  if (!allWords.length) return;
-  const times = wordTimes(st, allWords.length);
-  const active = activeIndex(times, lt);
+  const allWords = st.uppercase ? labels.map(word => word.toLocaleUpperCase()) : labels;
+  const active = activeCaptionWord(times, lt);
   const hl = st.highlight;
   let shownText = text;
   let indexOffset = 0;
@@ -690,6 +680,6 @@ export function drawTextLayer(ctx, project, t, W, H) {
   for (const c of project.textClips) {
     if (!textVisible(c, t)) continue;
     const off = c.pin ? pinOffsetAt(project, { track: 'text', clip: c }, t) : null;
-    drawTextClip(ctx, c, t - c.start, W, H, off);
+    drawTextClip(ctx, c, t - c.start, W, H, off, project.renderSize?.fps || project.fps);
   }
 }

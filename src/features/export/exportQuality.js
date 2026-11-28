@@ -31,6 +31,15 @@ export const AUDIO_RATES = [96, 128, 192, 256, 320];
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const snap = (v, list) => list.reduce((best, x) => (Math.abs(x - v) < Math.abs(best - v) ? x : best), list[0]);
 
+export function exportFrameSize(project, resCap) {
+  const outW = project.width || 1280, outH = project.height || 720;
+  const longest = Math.max(outW, outH);
+  if (!resCap || longest <= resCap) return { outW, outH };
+  const scale = resCap / longest;
+  const even = size => Math.max(2, Math.round(size * scale / 2) * 2);
+  return { outW: even(outW), outH: even(outH) };
+}
+
 // The stored settings for a project, migrating the pre-preset era (a bare project.crf) to the
 // closest preset by CRF: 28 Light → Low, 23 Standard → Medium, 20 High → High, 16 Very high → Ultra.
 export function storedExportSettings(project) {
@@ -82,16 +91,8 @@ export function resolveExport(project, caps = {}) {
   const resCap = RES_CAPS.includes(raw.resCap) ? raw.resCap : 0;
   const fpsChoice = FPS_CHOICES.includes(raw.fps) ? raw.fps : 0;
 
-  const W = project.width || 1280;
-  const H = project.height || 720;
-  const longest = Math.max(W, H);
-  let outW = W;
-  let outH = H;
-  if (resCap && longest > resCap) {
-    const k = resCap / longest;
-    outW = Math.max(2, Math.round((W * k) / 2) * 2);
-    outH = Math.max(2, Math.round((H * k) / 2) * 2);
-  }
+  const { outW, outH } = exportFrameSize(project, resCap);
+  const { outW: width, outH: height } = exportFrameSize(project, 0);
   const outFps = fpsChoice || project.fps || 30;
 
   const notes = [];
@@ -102,8 +103,8 @@ export function resolveExport(project, caps = {}) {
   } else if (codecFamily === 'h265') {
     notes.push(hardware ? t(libx265 ? 'export.h265_apple_hardware_encoding' : 'export.h265_apple_hardware_only') : t('export.h265_software_libx265'));
   }
-  if (resCap && longest <= resCap) notes.push(t('export.project_under_cap', { width: W, height: H, cap: resCap }));
-  if (!resCap && stored.preset === 'ultra') notes.push(t('export.ultra_never_upscales', { width: W, height: H }));
+  if (resCap && Math.max(width, height) <= resCap) notes.push(t('export.project_under_cap', { width, height, cap: resCap }));
+  if (!resCap && stored.preset === 'ultra') notes.push(t('export.ultra_never_upscales', { width, height }));
   if (fpsChoice && fpsChoice > (project.fps || 30)) notes.push(t('export.frames_duplicated_to_reach_fps', { fps: project.fps, target: fpsChoice }));
 
   return {

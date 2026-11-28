@@ -61,6 +61,37 @@ async function videoSignals(file, info, signal, duration = Math.min(30, info.dur
   close(black, blackStart, frames / fps, .2);close(still, stillStart, frames / fps, .5);
   return { decoded_frames: frames, mean_adjacent_frame_difference: round(sum / Math.max(1, frames - 1)), largest_frame_changes: changes.sort((a, b) => a.time_sec - b.time_sec), black_candidates: black, still_candidates: still, timestamp_gap_candidates: gaps };
 }
+
+async function pictureSoftness(file, signal, duration) {
+  const rate = 4, threshold = 6;
+  const filter = `fps=${rate},scale=540:540:force_original_aspect_ratio=decrease:force_divisible_by=2,blurdetect=block_width=32:block_height=32:block_pct=80,metadata=print:key=lavfi.blur:file=-`;
+  let output = '';
+  try {
+    await decode(['-v', 'error', '-i', file, '-t', String(duration), '-map', '0:V:0', '-an', '-vf', filter, '-f', 'null', '-'], signal, bytes => { output += bytes.toString(); });
+  } catch {
+    stop(signal);
+    return { available: false, candidates: [] };
+  }
+  let samples = 0, run;
+  const candidates = [];
+  const finish = () => {
+    if (run && run.end_sec - run.start_sec >= 2 / rate) candidates.push(run);
+    run = undefined;
+  };
+  for (const [, pts, value] of output.matchAll(/pts_time:([\d.]+)\r?\nlavfi\.blur=([\d.]+)/g)) {
+    const t = Number(pts), score = Number(value);
+    if (t >= duration) continue;
+    samples++;
+    if (score < threshold) { finish(); continue; }
+    if (run && t - run.end_sec > .001) finish();
+    run ??= { start_sec: t, end_sec: t, at_sec: t, peak_score: 0 };
+    run.end_sec = Math.min(duration, t + 1 / rate);
+    if (score > run.peak_score) Object.assign(run, { at_sec: t, peak_score: round(score) });
+  }
+  finish();
+  return { available: samples > 0, samples, candidates: candidates.sort((a,b) => b.peak_score - a.peak_score).slice(0, 12),
+    note: 'Approximate edge softness on encoded picture. Defocus, motion blur, shallow depth of field, and graphics affect this signal. Compare the subject with the original footage.' };
+}
 async function audioSignals(file, signal, duration = 30) {
   // Measure channels independently rather than summing to mono: opposite-phase
   // stereo is audible but would cancel and be falsely reported as silence.
@@ -89,27 +120,72 @@ async function audioSignals(file, signal, duration = 30) {
   }
   return { decoded_seconds: round(count / samplesPerSecond), peak_dbfs: db(peak), rms_dbfs: db(Math.sqrt(squares / count)), near_clipping_samples: clipped, near_clipping_fraction: round(clipped / count), levels, silence_candidates: silence.slice(0, 12), measurement: 'decoded stereo sample levels; not true-peak or semantic listening' };
 }
-async function inspectRenderedVideo(file, { signal, sampleTimes } = {}) {
+async function inspectRenderedVideo(file, { signal, sampleTimes, sampleFullFile = false } = {}) {
   stop(signal);
-  const info = await ff.probe(file);stop(signal);
+  const info = await ff.probe(file, { includeVideoLength: true });stop(signal);
   if (info.type !== 'video' || !(info.duration > 0) || info.fps > 60) throw Error('Review requires a rendered video at up to 60 fps.');
   const duration = Math.min(30, info.duration);
   const video = await videoSignals(file, info, signal, duration);
+  video.picture_softness = await pictureSoftness(file, signal, duration);
   const audio = info.hasAudio ? await audioSignals(file, signal, duration) : { has_audio: false, note: 'The rendered file has no audio stream.' };
-  const last = Math.max(0, duration - 1 / (info.fps || 30));
-  const times = sampleTimes || [0, last * .2, last * .4, last * .6, last * .8, last];
-  if (!Array.isArray(times) || !times.length || times.length > 6 || times.some(t => !Number.isFinite(t) || t < 0 || t >= duration)) throw Error('Use one to six sample times inside the reviewed first 30 seconds.');
+  const fps = info.fps || 30;
+  const sampleDuration = sampleFullFile ? info.duration : duration;
+  // Exports have a fixed frame grid. Container duration may round up or
+  // include the AAC tail. Seeking between the last frame and that duration
+  // can decode no picture at all even though the export is valid.
+  const sampledFrameCount = sampleDuration === duration ? video.decoded_frames
+    : info.videoFrameCount || Math.round((info.videoDuration ?? info.duration - 1 / fps) * fps);
+  const lastFrame = Math.max(0, sampledFrameCount - 1);
+  const grid = Array.from({ length: 6 }, (_, i) => (lastFrame * i) / (5 * fps));
+  const peaks = video.picture_softness.candidates.slice(0, 2).map(candidate => candidate.at_sec);
+  const times = sampleTimes ?? [...new Set([grid[0], grid.at(-1), ...peaks, ...grid.slice(1, -1)])].slice(0, 6).sort((a, b) => a - b);
+  if (!Array.isArray(times) || !times.length || times.length > 6 || times.some(t => !Number.isFinite(t) || t < 0 || t >= sampleDuration)) {
+    throw Error(sampleFullFile ? 'Use one to six sample times inside the exported video.' : 'Use one to six sample times inside the reviewed first 30 seconds.');
+  }
+  const sampleFrames = new Set(times.map(time => Math.min(lastFrame, Math.floor(time * fps + 1e-7))));
   const scale = Math.min(1, 768 / Math.max(info.width, info.height)), frames = [];
-  for (const time of [...new Set(times)]) {
+  for (const frame of sampleFrames) {
     stop(signal);
-    const bytes = await sourceFrame({ media: { ...info, path: file }, source_time_sec: time, source: 'media', width: Math.max(2, Math.round(info.width * scale)), height: Math.max(2, Math.round(info.height * scale)) }, signal);
+    const time = frame / fps;
+    const bytes = await sourceFrame({ media: { ...info, path: file }, source_time_sec: Math.max(0, time - .001), source: 'media', width: Math.max(2, Math.round(info.width * scale)), height: Math.max(2, Math.round(info.height * scale)) }, signal);
     frames.push({ bytes, render_time_sec: time });
   }
   stop(signal);
   return { video, audio, frames, reviewed_start_sec: 0, reviewed_end_sec: duration, full_file_duration_sec: info.duration, partial: info.duration > 30, limitations: [
     'Local signal measurements and sampled encoded images; no continuous semantic video understanding or audio listening.',
+    ...(info.duration > 30 && sampleFullFile ? ['Images sample the full export. Continuous local picture and audio measurements cover its first 30 seconds.'] : []),
     'Black, still, silence and abrupt-change candidates may be intentional. Compare them with the timeline and requested edit.',
     'Small motion defects can be missed by sampled images and numerical signals. No external review service or video-upload API is used.',
   ] };
 }
-module.exports = { inspectRenderedVideo, videoSignals, audioSignals };
+
+// Motion graphics exports use an intra-frame alpha stream. Decode a bounded
+// source window from that stream, keeping the alpha separate from picture RGB.
+async function graphicAlphaFrames(media, { start_sec, end_sec, max_bytes }, signal) {
+  const { path, width, height, fps, duration } = media;
+  if (![width, height, fps, duration].every(n => Number.isFinite(n) && n > 0) || fps > 60 || duration > 60.1
+    || ![start_sec, end_sec].every(Number.isFinite) || start_sec < 0 || end_sec <= start_sec || end_sec > duration + .001
+    || !Number.isInteger(max_bytes) || max_bytes < 1 || max_bytes > 12 * 1024 * 1024) {
+    throw Error('Invalid motion graphic review window.');
+  }
+  const first = Math.floor(start_sec * fps + 1e-7);
+  const last = Math.min(Math.round(duration * fps) - 1, Math.ceil(end_sec * fps - 1e-7) - 1);
+  const count = last - first + 1;
+  if (count < 1) throw Error('The motion graphic review window has no frames.');
+  const scale = Math.min(1, 192 / Math.max(width, height), Math.sqrt(max_bytes / (count * width * height)));
+  const w = Math.floor(width * scale), h = Math.floor(height * scale);
+  if (Math.min(w, h) < 16) throw Error('Motion graphic review has insufficient pixel budget.');
+  const pixels = new Uint8Array(w * h * count);
+  let written = 0;
+  await decode(['-v', 'error', '-ss', String(Math.max(0, (first - .25) / fps)), '-i', path, '-map', '0:V:0', '-an',
+    '-vf', `alphaextract,scale=${w}:${h}:flags=area`, '-fps_mode', 'passthrough',
+    '-frames:v', String(count), '-pix_fmt', 'gray', '-f', 'rawvideo', '-'], signal, bytes => {
+    if (written + bytes.length > pixels.length) throw Error('Motion graphic review exceeded its pixel budget.');
+    pixels.set(bytes, written);
+    written += bytes.length;
+  });
+  if (written !== pixels.length) throw Error('Motion graphic review decoded an incomplete frame range.');
+  return { width: w, height: h, fps, first_frame: first, count, pixels };
+}
+
+module.exports = { inspectRenderedVideo, graphicAlphaFrames, videoSignals, audioSignals };

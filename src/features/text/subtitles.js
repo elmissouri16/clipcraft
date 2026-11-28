@@ -1,4 +1,4 @@
-import { validWordTiming } from './timing.js';
+import { validWordTiming, wordDisplayMinimum } from './timing.js';
 import { UNSPACED_CHARS, wordSegments } from './scripts.js';
 // SubRip (.srt) parsing — pure module, also tested in plain Node.
 //
@@ -120,4 +120,38 @@ export function regroupSegments(segments, n) {
     }
   }
   return out;
+}
+
+// Keep the acoustic timestamps when adjoining very short generated cues.
+// One-word playback can then borrow display time from the neighboring words.
+export function prepareCaptionSegments(segments, count, style, { fps, duration } = {}) {
+  const cues = regroupSegments(segments, count);
+  if (style?.highlight?.mode !== 'single' || !cues?.length) return cues;
+  const minimum = wordDisplayMinimum(fps);
+  const short = cue => cue.end - cue.start < minimum - 1e-7;
+  const grouped = [];
+  for (const cue of cues) {
+    const previous = grouped.at(-1);
+    const gap = previous ? cue.start - previous.end : Infinity;
+    if (previous && gap >= -1e-7 && gap <= minimum && (short(previous) || short(cue))
+      && captionTokens(previous.text).length + captionTokens(cue.text).length <= 20) {
+      const words = [previous, cue].flatMap(item => {
+        if (item.words?.length && validWordTiming(item.words, item.end - item.start, item.start)) {
+          return item.words.map(word => ({ ...word, timing: word.timing || item.word_timing || 'estimated' }));
+        }
+        const tokens = captionTokens(item.text);
+        return tokens.map(({ text }, i) => ({ text, timing: 'estimated',
+          start: item.start + (item.end - item.start) * i / tokens.length,
+          end: item.start + (item.end - item.start) * (i + 1) / tokens.length }));
+      });
+      const separator = UNSPACED_CHARS.test(previous.text.trim().at(-1) || '') && UNSPACED_CHARS.test(cue.text.trim()[0] || '') ? '' : ' ';
+      grouped[grouped.length - 1] = { ...previous, end: cue.end, text: previous.text + separator + cue.text, words,
+        word_timing: words.every(w => w.timing === 'measured') ? 'measured' : 'estimated' };
+    } else grouped.push(cue);
+  }
+  return grouped.map((cue, index) => {
+    if (!short(cue)) return cue;
+    const end = Math.min(cue.start + minimum, grouped[index + 1]?.start ?? Infinity, duration || Infinity);
+    return end > cue.end ? { ...cue, end } : cue;
+  });
 }

@@ -108,9 +108,17 @@ function composeSheet(files, { cols, rows, cw, ch }, signal, font = SHEET_FONTS.
 }
 const cellLabel = f => f.source === 'media' ? `source ${f.source_time_sec}s` : `${f.source === 'clip' ? 'raw clip' : f.source === 'rendered' ? 'rendered' : 'timeline'} ${Number(f.time_sec).toFixed(2)}s`;
 const ANALYSIS_LIMITS = require('../../shared/subagentLimits.json');
+const SOURCE_EVIDENCE_LIMIT = 1200;
+const SOURCE_EVIDENCE_MAX_AGE_MS = 30 * 60 * 1000;
 
 class AgentFrames {
-  constructor(captureTimeline) {this.captureTimeline=captureTimeline;this.records=new Map();this.scopes=new Map();this.dir=null;}
+  constructor(captureTimeline) {
+    this.captureTimeline = captureTimeline;
+    this.records = new Map();
+    this.presentedSources = new Map();
+    this.scopes = new Map();
+    this.dir = null;
+  }
   openScope(owner, requestId) {
     const key = `${owner}:${requestId}`;
     if (this.scopes.has(key) || this.scopes.size >= ANALYSIS_LIMITS.maxConcurrent) throw Error('Too many active analysis frame scopes.');
@@ -119,6 +127,9 @@ class AgentFrames {
   closeScope(owner, requestId) {
     const key = `${owner}:${requestId}`;this.scopes.delete(key);
     for (const [id, frame] of this.records) if (frame.scopeKey === key) this.drop(id);
+    for (const [key, proof] of this.presentedSources) {
+      if (proof.owner === owner && proof.requestId === requestId) this.presentedSources.delete(key);
+    }
   }
   drop(id) { const frame=this.records.get(id);if(frame)fs.rmSync(frame.path,{force:true});this.records.delete(id); }
   prune() {
@@ -203,17 +214,43 @@ class AgentFrames {
   markPresented(owner,ids,requestId,provider,model){
     for(const id of ids||[]){const frame=this.records.get(id);if(frame?.owner!==owner)continue;
       Object.assign(frame,{presentedFor:requestId,presentedProvider:provider,presentedModel:model,presentedVia:undefined});
+      this.rememberSource(frame, requestId);
       // A sheet shows its cells as reduced copies: good enough to describe a scene,
       // not to pick exact coordinates (tracking requires a frame presented on its own).
-      for(const cell of frame.cells||[]){const f=this.records.get(cell.id);if(f?.owner===owner&&f.presentedFor!==requestId)Object.assign(f,{presentedFor:requestId,presentedProvider:provider,presentedModel:model,presentedVia:id});}
+      for (const cell of frame.cells || []) {
+        const f = this.records.get(cell.id);
+        if (f?.owner !== owner) continue;
+        if (f.presentedFor !== requestId) Object.assign(f, { presentedFor: requestId, presentedProvider: provider, presentedModel: model, presentedVia: id });
+        this.rememberSource(f, requestId);
+      }
     }
+  }
+  // Proposals need proof of which source samples were delivered. JPEGs stay
+  // under the smaller capture limit, and the source index rechecks the file.
+  rememberSource(frame, requestId) {
+    if (frame.source !== 'media' || typeof requestId !== 'string' || !requestId) return;
+    const { owner, id, source, media_id, fingerprint, source_time_sec } = frame;
+    const key = `${requestId}:${id}`;
+    this.presentedSources.delete(key);
+    this.presentedSources.set(key, { owner, requestId, frame: { id, source, media_id, fingerprint, source_time_sec }, at: Date.now() });
+    if (this.presentedSources.size > SOURCE_EVIDENCE_LIMIT) this.presentedSources.delete(this.presentedSources.keys().next().value);
+  }
+  sourceEvidence(owner, ids, requestId) {
+    if (typeof requestId !== 'string' || !requestId) throw Error('Source evidence requires an active agent request.');
+    if (!Array.isArray(ids) || !ids.length || ids.length > 6) throw Error('Use one to six inspected frame IDs.');
+    const oldest = Date.now() - SOURCE_EVIDENCE_MAX_AGE_MS;
+    return ids.map(id => {
+      const proof = this.presentedSources.get(`${requestId}:${id}`);
+      if (!proof || proof.owner !== owner || proof.at < oldest) throw Error('Source frame evidence is missing or expired for this session. Run review_video_moment again and use its new frame IDs.');
+      return proof.frame;
+    });
   }
   evidence(owner,ids,requestId){
     if(typeof requestId!=='string'||!requestId)throw new Error('Scene evidence requires an active agent request.');
     if(!Array.isArray(ids)||!ids.length||ids.length>6)throw new Error('Use one to six inspected frame IDs.');
     return ids.map(id=>{const frame=this.records.get(id);if(!frame||frame.owner!==owner||frame.presentedFor!==requestId||!fs.existsSync(frame.path))throw new Error('Inspect and present the evidence frames in this request before describing a scene.');const {owner:ignored,path,scopeKey,...meta}=frame;return meta;});
   }
-  clearOwner(owner){for(const [id,frame] of this.records)if(frame.owner===owner)this.drop(id);for(const[key,scope]of this.scopes)if(scope.owner===owner)this.scopes.delete(key);}
-  dispose(){this.records.clear();this.scopes.clear();if(this.dir)fs.rmSync(this.dir,{recursive:true,force:true});this.dir=null;}
+  clearOwner(owner){for(const [id,frame] of this.records)if(frame.owner===owner)this.drop(id);for(const[key,scope]of this.scopes)if(scope.owner===owner)this.scopes.delete(key);for(const[key,proof]of this.presentedSources)if(proof.owner===owner)this.presentedSources.delete(key);}
+  dispose(){this.records.clear();this.presentedSources.clear();this.scopes.clear();if(this.dir)fs.rmSync(this.dir,{recursive:true,force:true});this.dir=null;}
 }
 module.exports={AgentFrames,planFrames,sourceFrame,frameSize,sheetLayout,composeSheet};

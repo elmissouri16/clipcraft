@@ -150,13 +150,12 @@ function simplifyPoints(pts, tol = 0.0012) {
 
 // ---------- Engine ----------
 
-const num = (v) => Number(v.toFixed(3)).toString();
 const r4 = (v) => Math.round(v * 10000) / 10000;
 
 function outFile(item, from, to, pick, box, cacheDir) {
   const st = fs.statSync(item.path);
   const key = crypto.createHash('sha1')
-    .update(`${item.path}|${st.size}|${st.mtimeMs}|track1|${num(from)}|${num(to)}|${r4(pick.x)},${r4(pick.y)}|${r4(box.w)},${r4(box.h)}`)
+    .update(`${item.path}|${st.size}|${st.mtimeMs}|track2|${from}|${to}|${r4(pick.x)},${r4(pick.y)}|${r4(box.w)},${r4(box.h)}`)
     .digest('hex').slice(0, 16);
   return path.join(cacheDir, `${key}-track.json`);
 }
@@ -182,9 +181,9 @@ async function trackMotion(item, { from = 0, to, pick, box = { w: 0.055, h: 0.09
   const totalFrames = Math.max(1, Math.round(len * TRACK_FPS));
 
   const points = await new Promise((resolve, reject) => {
-    const args = ['-hide_banner', '-nostats', '-ss', num(a), '-t', num(len), '-i', item.path,
+    const args = ['-hide_banner', '-nostats', '-ss', a.toFixed(6), '-i', item.path,
       '-vf', `fps=${TRACK_FPS},scale=${WORK_W}:${workH}:flags=bilinear,format=gray`,
-      '-f', 'rawvideo', '-pix_fmt', 'gray', '-'];
+      '-t', len.toFixed(6), '-f', 'rawvideo', '-pix_fmt', 'gray', '-'];
     const p = spawn(ffmpegPath, args, { windowsHide: true });
     let err = '';
     let buf = Buffer.alloc(0);
@@ -210,13 +209,15 @@ async function trackMotion(item, { from = 0, to, pick, box = { w: 0.055, h: 0.09
     let endCode = 0;
     let pumping = false;
     const processFrame = (frame) => {
-      const t = a + idx / TRACK_FPS;
+      const time = a + idx / TRACK_FPS;
+      if (time >= b) return;
+      const t = Math.max(a, Math.min(b, r4(time)));
       if (!tpl) {
         const cx = pick.x * WORK_W;
         const cy = pick.y * workH;
         tpl = makeTemplate(frame, WORK_W, workH, cx, cy, tw, th);
         last = { x: tpl.x0 + tpl.tw / 2, y: tpl.y0 + tpl.th / 2 };
-        pts.push({ t: r4(t), x: r4(last.x / WORK_W), y: r4(last.y / workH), c: 1 });
+        pts.push({ t, x: r4(last.x / WORK_W), y: r4(last.y / workH), c: 1 });
       } else {
         const px = last.x + vel.x;
         const py = last.y + vel.y;
@@ -232,11 +233,11 @@ async function trackMotion(item, { from = 0, to, pick, box = { w: 0.055, h: 0.09
         const plausible = Math.max(3 * Math.hypot(vel.x, vel.y) + 6, 10);
         const gated = jump > plausible && m.score < 0.88;
         if (m.score < WEAK || (widened && m.score < REACQUIRE) || gated) {
-          pts.push({ t: r4(t), x: r4(last.x / WORK_W), y: r4(last.y / workH), c: Math.max(0.05, Math.min(0.34, r4(m.score))) });
+          pts.push({ t, x: r4(last.x / WORK_W), y: r4(last.y / workH), c: Math.max(0.05, Math.min(0.34, r4(m.score))) });
         } else {
           vel = { x: (m.x - last.x) * 0.6 + vel.x * 0.4, y: (m.y - last.y) * 0.6 + vel.y * 0.4 };
           last = { x: m.x, y: m.y };
-          pts.push({ t: r4(t), x: r4(m.x / WORK_W), y: r4(m.y / workH), c: r4(Math.max(0, Math.min(1, m.score))) });
+          pts.push({ t, x: r4(m.x / WORK_W), y: r4(m.y / workH), c: r4(Math.max(0, Math.min(1, m.score))) });
         }
       }
       idx++;

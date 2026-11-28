@@ -64,10 +64,14 @@ module.exports = async (win, app, dir) => {
     const shots = [];
     for (const turn of session.contents || []) for (const part of turn.parts || []) {
       const r = part.functionResponse?.response?.result; if (!r) continue;
-      if (r.sheet_id) shots.push({ tool: part.functionResponse.name, images: 1, frames: (r.frames || []).length });
-      else if ((r.frames || []).length) shots.push({ tool: part.functionResponse.name, images: r.frames.length, frames: r.frames.length });
+      const frames = r.frames?.length || 0;
+      const reviewImages = Array.isArray(r.review_images) ? r.review_images : [];
+      const sheets = reviewImages.length ? reviewImages.filter(image => image?.cells?.length).length
+        : r.sheet_ids?.length || Number(!!r.sheet_id);
+      const images = reviewImages.length || sheets || frames;
+      if (images) shots.push({ images, frames, sheets });
     }
-    result.images_sent = { images: shots.reduce((n, x) => n + x.images, 0), frames: shots.reduce((n, x) => n + x.frames, 0), sheets: shots.filter(x => x.frames > 1 && x.images === 1).length };
+    result.images_sent = { images: shots.reduce((n, x) => n + x.images, 0), frames: shots.reduce((n, x) => n + x.frames, 0), sheets: shots.reduce((n, x) => n + x.sheets, 0) };
     // Fresh measurements of the delivered edit; scripts/agent-eval.cjs scores them
     // (Electron's main process cannot load the renderer's ES modules).
     if (testCase.speech_metrics !== false) {

@@ -26,6 +26,14 @@ assert.equal(p.layerState['video:0'].locked, true);
 assert.throws(() => agentExportPlan(p, { fps: 27 }), /fps/);
 assert.throws(() => agentExportPlan(p, { quality: 'invented' }), /quality/);
 assert.throws(() => agentExportPlan(p, { review: true, start_sec: 0, end_sec: 31 }), /section/);
+const portrait = { ...p, width: 1080, height: 1920, ratio: '9:16' };
+const exact = agentExportPlan(portrait, { quality: 'medium', dimensions: { width: 1080, height: 1920 } });
+assert.deepEqual([exact.effective.outW, exact.effective.outH], [1080, 1920]);
+assert.equal(exact.project.exportSettings.custom.resCap, 0);
+const capped = agentExportPlan(portrait, { resolution: 1080 });
+assert.deepEqual([capped.effective.outW, capped.effective.outH], [608, 1080]);
+assert.throws(() => agentExportPlan(portrait, { dimensions: { width: 1920, height: 1080 } }), /change the project format/);
+assert.throws(() => agentExportPlan(portrait, { dimensions: { width: 1080, height: 1920 }, resolution: 1080 }), /either exact dimensions/);
 const options = { outputDir: dir, cacheDir: path.join(dir, 'reviews') }, requestId = 'export-test';
 const target = createEditorExportTarget({ requestId, name: 'My export' }, options);
 assert.match(target.file, /My export-[a-z0-9-]+\.mp4$/);assert.equal(target.noOverwrite, true);
@@ -46,6 +54,9 @@ let finished = false;const pending = runner.run('export_video', {}).then(result 
 await new Promise(r => setTimeout(r, 0));assert.ok(started && !finished, 'tool awaits actual output');
 resolve({ ok: true, file: target.file, size: fs.statSync(target.file).size, metadata: { width: metadata.width, height: metadata.height, duration_sec: metadata.duration } });
 const result = await pending;assert.equal(result.artifact.path, target.file);
+const misleading = createToolRunner({ getProject: () => portrait, settle: async () => {}, dispatch() {},
+  startExport: async () => ({ ok: true, file: target.file, folder: dir, project_file: 'project', media_folder: 'media', licenses_file: 'licenses', size: 100, metadata: { width: 608, height: 1080 } }) });
+assert.match((await misleading.run('export_project_folder', { dimensions: { width: 1080, height: 1920 } })).error, /requested size was 1080 × 1920/);
 let stage=0;const progressEvents=[];
 const inline=await runAgent({contents:[],requestId:'inline-api-export',isCanceled:()=>false,onEvent:event=>progressEvents.push(event),ctx:{getProject:()=>p,dispatch(){},settle:async()=>{},
  startExport:async(_args,request)=>{request.onProgress({progress:.4,stage:'Encoding video',remainingSeconds:3,elapsedSeconds:2});return {ok:true,file:target.file,size:100,metadata:{duration_sec:2,width:320,height:180}};},api:{

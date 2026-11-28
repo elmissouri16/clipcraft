@@ -194,7 +194,7 @@ class GraphicsService {
     const samples = [];
     for (const n of wantSamples ? [...new Set(times)] : []) {
       const bytes = await run(this.ffmpegPath, ['-v', 'error', '-i', file, '-f', 'lavfi', '-i', `color=c=0x3a3a3a:s=${job.width}x${job.height}`,
-        '-filter_complex', `[0:v]select=eq(n\\,${n}),format=rgba[g];[1:v][g]overlay=format=auto:shortest=1,scale=${w}:${h}:flags=lanczos`, '-frames:v', '1', '-q:v', '3', '-f', 'mjpeg', 'pipe:1'], signal);
+        '-filter_complex', `[0:v]select=eq(n\\,${n}),setpts=PTS-STARTPTS,format=rgba[g];[1:v][g]overlay=format=auto:shortest=1,scale=${w}:${h}:flags=lanczos`, '-frames:v', '1', '-q:v', '3', '-f', 'mjpeg', 'pipe:1'], signal);
       samples.push({ time_sec: Math.round(n / job.fps * 1000) / 1000, bytes, width: w, height: h });
     }
     const media = await this.probe(file);

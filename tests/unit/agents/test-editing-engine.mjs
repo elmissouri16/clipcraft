@@ -87,7 +87,9 @@ for (const time of [.5,2.5,4.5]) {
 {
   const p=base(),next=structuredClone(p);next.media.push({id:'unused',type:'image',path:'/unused.png'});
   assert.deepEqual(changedVisualRegions(p,next),[]);
-  next.textClips=[{id:'title',text:'Title',start:1,duration:1}];let regions=changedVisualRegions(p,next);
+  next.textClips=[{id:'title',text:'Title',start:1,duration:1,animIn:{id:'pop',dur:.25},animOut:{id:'fade',dur:.2}}];let regions=changedVisualRegions(p,next);
+  markVisualCoverage(regions,[{source:'timeline',time_sec:1.1},{source:'rendered',time_sec:1.9}]);
+  assert.ok(regions.some(r=>!r.checked),'an entrance or exit alone cannot verify the settled title layout');
   markVisualCoverage(regions,[{source:'timeline',time_sec:1.5}]);assert.ok(regions.every(r=>r.checked));
   const audio=structuredClone(next);audio.videoClips[0].volume=.4;
   regions=updateVisualRequirements(p,next,audio,regions);assert.ok(regions.every(r=>r.checked));

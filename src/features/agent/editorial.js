@@ -2,10 +2,13 @@
 // evaluation scorer. Everything here is deterministic and works from the live
 // project plus transcript words (timeline seconds). Heuristics are labelled as
 // candidates: the model still judges content, and tools report provenance.
-import { clipLen, exportDuration, videoLayout } from '../../state/store.js';
+import { clipLen, exportDuration, layerStateOf, videoLayout } from '../../state/store.js';
 import { hasMotion } from '../timeline/anim.js';
 import { motionQuality } from '../timeline/motionQuality.js';
 import { stateAtPinned } from '../timeline/track.js';
+import { audibleAudioRows, speechAudioRows } from './audioRoles.js';
+import { pictureGeometry, sourceToStage } from '../preview/pictureGeometry.js';
+import { captionPlayback } from '../text/timing.js';
 
 const r2 = n => Math.round(n * 100) / 100;
 const finite = n => typeof n === 'number' && Number.isFinite(n);
@@ -188,6 +191,43 @@ const vertical = p => (p.height || 0) > (p.width || 0);
 const words = text => String(text || '').trim().split(/\s+/).filter(Boolean).length;
 const visibleChars = text => String(text || '').replace(/\s+/g, ' ').trim().length;
 
+const isShown = (project, track, clip) => !clip.disabled && !layerStateOf(project, track, clip.layer || 0).hidden;
+const EARLY_WINDOW = 3;
+
+function pictureOnCanvas(project, media, clip, local, length) {
+  const { opacity, transform } = stateAtPinned(project, { clip, track: 'overlay' }, local, length);
+  if (opacity < .2) return false;
+  const geometry = pictureGeometry(project, media, clip, transform);
+  const { l, t, kw, kh } = geometry.crop;
+  const corners = [l, l + kw].flatMap(x => [t, t + kh].map(y => sourceToStage(geometry, x, y)));
+  return ['x', 'y'].every(axis => corners.some(point => point[axis] > 0) && corners.some(point => point[axis] < 1));
+}
+
+// Older projects have no role field. Recognize the named title graphics that
+// use SVG text, while letting the explicit role cover custom lettering.
+function graphicTitle(clip, media) {
+  if (!media?.graphic || media.missing || clip.graphicRole === 'decorative') return false;
+  if (clip.graphicRole === 'title') return true;
+  return /\b(?:(?:opening|intro|hook)[ -]+title|title[ -]+card)\b/i.test(clip.name || media.name || '')
+    && /<text[\s>]/i.test(media.graphic.code || '');
+}
+
+export function openingTitle(project, end = EARLY_WINDOW) {
+  const text = (project.textClips || []).find(clip => isShown(project, 'text', clip) && !clip.caption
+    && String(clip.text || '').trim() && (clip.opacity ?? 1) >= .2 && Math.min(end - clip.start, clip.duration) >= .25);
+  if (text) return { clip_id: text.id, kind: 'text', start_sec: text.start };
+  const mediaById = new Map((project.media || []).map(item => [item.id, item]));
+  for (const clip of project.overlayClips || []) {
+    const media = mediaById.get(clip.mediaId), length = clipLen(clip);
+    const inOpening = Math.min(length, end - clip.start);
+    if (inOpening < .25 || !isShown(project, 'overlay', clip) || !graphicTitle(clip, media)) continue;
+    if ([.2, .5, .8].some(fraction => pictureOnCanvas(project, media, clip, inOpening * fraction, length))) {
+      return { clip_id: clip.id, kind: 'graphic', start_sec: clip.start };
+    }
+  }
+  return null;
+}
+
 // Issues with severity high|medium|low, a timeline time when one applies, and
 // a concrete fix. `transcript` is optional current-timeline words; `loudness`
 // is optional { integrated_lufs, true_peak_db }.
@@ -225,11 +265,18 @@ export function critiqueProject(p, { words: spoken = null, loudness = null, targ
   if (longest.len > staticLimit * 1.5) add('medium', 'static', `${r2(longest.len)} s without a cut, zoom, overlay or title starting at ${r2(longest.at)} s.`, `Add a punch-in zoom, b-roll or a cut every ${portrait ? '3–6' : '6–12'} s.`, longest.at);
   else if (longest.len > staticLimit) add('low', 'static', `${r2(longest.len)} s without a visual change at ${r2(longest.at)} s.`, 'Consider a zoom or b-roll to keep momentum.', longest.at);
 
-  // Hook: something should happen in the first 3 seconds.
-  const opening = changes.filter(t => t > 0.05 && t <= 3).length;
-  const titleEarly = (p.textClips || []).some(c => !c.caption && !c.disabled && c.start < 1.5);
-  const zoomEarly = layout.some(r => r.start < 3 && Object.values(r.clip.keyframes || {}).some(k => Array.isArray(k) && k.length));
-  if (total > 8 && !titleEarly && !zoomEarly && !opening) add(portrait ? 'high' : 'medium', 'hook', 'Nothing changes in the first 3 seconds: no title, zoom or cut.', 'Open with the strongest line, a hook title and a zoom or fast cut.', 0);
+  const titleEarly = openingTitle(p);
+  const inOpening = time => time > .05 && time <= EARLY_WINDOW;
+  const cutEarly = layout.some(r => !r.clip.gap && isShown(p, 'video', r.clip) && inOpening(r.start));
+  const zoomEarly = layout.some(r => !r.clip.gap && isShown(p, 'video', r.clip) && r.start < EARLY_WINDOW
+    && r.clip.keyframes?.scale?.some(key => inOpening(r.start + (key.t - (r.clip.in || 0)) / (r.clip.speed || 1))));
+  const brollEarly = (p.overlayClips || []).some(clip => {
+    const media = mediaOf(clip), length = clipLen(clip);
+    return media?.type === 'video' && !media.graphic && !media.missing && inOpening(clip.start) && isShown(p, 'overlay', clip)
+      && pictureOnCanvas(p, media, clip, Math.min(length, EARLY_WINDOW - clip.start) / 2, length);
+  });
+  if (total > 8 && !titleEarly && !zoomEarly && !cutEarly && !brollEarly) add(portrait ? 'high' : 'medium', 'hook',
+    'No opening title, zoom or cut found in the first 3 seconds.', 'Open with the strongest line, a hook title and a zoom or fast cut.', 0);
 
   // Speech-dependent checks.
   let fillers = 0, retakes = 0, deadAir = 0;
@@ -246,12 +293,28 @@ export function critiqueProject(p, { words: spoken = null, loudness = null, targ
   }
 
   // Captions and titles: reading speed, minimum time, safe area, overlaps.
-  const caps = (p.textClips || []).filter(c => c.caption && !c.disabled).sort((a, b) => a.start - b.start);
+  const caps = (p.textClips || []).filter(c => c.caption && isShown(p, 'text', c)).sort((a, b) => a.start - b.start);
+  const captionFps = p.renderSize?.fps || p.fps || 30;
+  const wordPlayback = { adjusted_word_changes: 0, phrase_fallback_cues: 0, unsampled_cues: 0 };
+  let denseCue, unsampledCue;
   let fast = 0, worst = null;
   for (const c of caps) {
     const cps = visibleChars(c.text) / Math.max(0.05, c.duration);
     if (cps > 22) { fast++; if (!worst || cps > worst.cps) worst = { cps, at: c.start }; }
+    if (c.highlight?.mode === 'single') {
+      const plan = captionPlayback(c, captionFps);
+      wordPlayback.adjusted_word_changes += plan.adjusted;
+      if (plan.grouped) { wordPlayback.phrase_fallback_cues++; denseCue ||= c; }
+    }
+    if (Math.ceil(c.start * captionFps - 1e-7) / captionFps >= c.start + c.duration - 1e-7) {
+      wordPlayback.unsampled_cues++;
+      unsampledCue ||= c;
+    }
   }
+  if (denseCue) add('low', 'caption_word_density', `${wordPlayback.phrase_fallback_cues} one-word cue(s) display as a phrase because their word changes are too close (first: ${denseCue.id}).`,
+    'Check these times against the narration. Keep phrase display if speech is genuinely fast, or use edit_caption_words with verified timings.', denseCue.start);
+  if (unsampledCue) add('medium', 'caption_unseen', `${wordPlayback.unsampled_cues} caption cue(s) fall between video frames (first: ${unsampledCue.id}).`,
+    'Extend the cue into free time or merge it with a neighboring caption on the same track.', unsampledCue.start);
   if (fast) add(fast > caps.length * 0.2 ? 'medium' : 'low', 'caption_speed', `${fast} caption(s) read faster than 22 characters/s (worst ${r2(worst.cps)}).`, 'Use fewer words per caption (add_captions words_per_caption 3–5) or merge short cues.', worst.at);
   for (let i = 1; i < caps.length; i++) if (caps[i].start < caps[i - 1].start + caps[i - 1].duration - 0.05 && (caps[i].layer || 0) === (caps[i - 1].layer || 0)) { add('low', 'caption_overlap', 'Captions overlap in time.', 'Regenerate or trim captions so cues follow each other.', caps[i].start); break; }
   const lowLimit = portrait ? 0.82 : 0.92;
@@ -263,18 +326,19 @@ export function critiqueProject(p, { words: spoken = null, loudness = null, targ
     if ((finite(c.x) && (c.x < 0.06 || c.x > 0.94)) || (finite(c.y) && (c.y < 0.05 || c.y > (portrait ? 0.85 : 0.95)))) { add('medium', 'title_safe_area', `Title "${String(c.text).slice(0, 40)}" is near the frame edge.`, 'Keep titles inside the middle 80–90% of the frame.', c.start); break; }
   }
 
-  // Audio mix: music level under speech without automation, and loudness.
-  // Audio-track clips that are not generated narration are treated as music/ambience.
-  const music = (p.audioClips || []).filter(c => !c.disabled && !c.muted && mediaOf(c)?.origin !== 'tts' && !/voice|narrat|speech/i.test(mediaOf(c)?.name || c.name || ''));
-  const hasSpeech = Array.isArray(spoken) ? spoken.length > 0 : layout.some(r => !r.clip.gap && !r.clip.muted);
-  const loudMusic = music.find(c => (c.volume ?? 1) > 0.4 && !(c.volumeKeys?.length));
-  if (hasSpeech && loudMusic) add('medium', 'music_level', `Background audio at ${Math.round((loudMusic.volume ?? 1) * 100)}% competes with speech.`, 'Lower music to 15–30% (set_volume) or duck it under speech (duck_audio).', loudMusic.start);
+  const audio = audibleAudioRows(p), speech = speechAudioRows(audio);
+  const speechSpans = [...(spoken || []), ...speech.filter(row => !Array.isArray(spoken) || row.role === 'narration')];
+  const loudMusic = audio.find(({ clip, role, start, end }) => role === 'music' && (clip.volume ?? 1) > 0.4 && !clip.volumeKeys?.length
+    && speechSpans.some(span => span.start < end && span.end > start));
+  if (loudMusic) add('medium', 'music_level',
+    `Music clip ${loudMusic.clip.id} at ${Math.round((loudMusic.clip.volume ?? 1) * 100)}% competes with speech.`,
+    'Lower music to 15–30% (set_volume) or duck it under speech (duck_audio).', loudMusic.start);
   if (loudness && finite(loudness.integrated_lufs)) {
-    // One call fixes both: clip loudnorm targets −14 LUFS with a −1 dBTP ceiling.
-    const speechIds = [...layout.filter(r => !r.clip.gap && !r.clip.muted && (mediaOf(r.clip)?.hasAudio)).map(r => r.clip.id),
-      ...(p.audioClips || []).filter(c => !c.muted && mediaOf(c)?.origin === 'tts').map(c => c.id)];
-    const missing = speechIds.filter(id => !([...layout.map(r => r.clip), ...(p.audioClips || [])].find(c => c.id === id)?.audioFx?.loudnorm));
-    const fix = missing.length ? `Normalize all speech in one call: set_audio_effects clip_ids ${JSON.stringify(missing.slice(0, 200))} loudnorm true limit true. Do not adjust volumes clip by clip.` : 'Loudnorm is already on every speech clip; lower the music bed instead of changing speech volumes.';
+    const missing = speech.filter(({ clip }) => !clip.audioFx?.loudnorm).map(({ clip }) => clip.id);
+    const fix = missing.length
+      ? `Normalize speech in one call with set_audio_effects clip_ids ${JSON.stringify(missing.slice(0, 200))} loudnorm true limit true.`
+      : speech.length ? 'Loudnorm is already on every speech clip. Measure the individual sources and adjust the mix.'
+        : 'Identify the audible sources and measure their individual levels before adjusting the mix. Label known narration with set_audio_role.';
     if (loudness.integrated_lufs < -18 || loudness.integrated_lufs > -10) add('medium', 'loudness', `Integrated loudness ${r2(loudness.integrated_lufs)} LUFS; online platforms expect about −14.`, fix);
     if (finite(loudness.true_peak_db) && loudness.true_peak_db > -1) add('medium', 'clipping', `True peak ${r2(loudness.true_peak_db)} dBTP risks clipping.`, fix);
   }
@@ -316,7 +380,9 @@ export function critiqueProject(p, { words: spoken = null, loudness = null, targ
   const order = { high: 0, medium: 1, low: 2 };
   issues.sort((a, b) => order[a.severity] - order[b.severity] || (a.at_sec ?? 0) - (b.at_sec ?? 0));
   return { score, issues, metrics: { duration_sec: r2(total), cuts: layout.filter(r => !r.clip.gap).length, longest_static_sec: r2(longest.len),
+    opening_title: titleEarly,
     visual_changes_per_min: r2((changes.length - 1) / Math.max(total / 60, 1 / 60)), captions: caps.length, fast_captions: fast,
+    caption_word_playback: wordPlayback,
     ...(Array.isArray(spoken) ? { fillers, retakes, dead_air_sec: r2(deadAir), words_per_min: r2(spoken.length / Math.max(total / 60, 1 / 60)) } : {}),
     ...(loudness ? { integrated_lufs: loudness.integrated_lufs, true_peak_db: loudness.true_peak_db } : {}),
     ...(motion.length ? { motion: { animated_clips: motion.length, smooth_clips: motion.filter(r => r.quality.smooth).length, stops: stopCount, jerks: jerkCount, camera_reversals: turnCount } } : {}) } };

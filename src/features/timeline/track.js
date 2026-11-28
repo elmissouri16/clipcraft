@@ -62,18 +62,24 @@ export function clipLenTl(track, clip) {
 }
 
 // The tracked position (media-frame fractions) at a source time: linear between points, clamped at the ends.
-export function trackAt(track, srcT) {
+export function trackAt(track, srcT, { confidence = false } = {}) {
   const pts = track.points;
   if (!pts.length) return null;
-  if (srcT <= pts[0].t) return { x: pts[0].x, y: pts[0].y };
+  const sample = (a, b = a, k = 0) => ({
+    x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k,
+    ...(confidence ? { c: k === 1 ? b.c : k === 0 ? a.c : Math.min(a.c, b.c) } : {}),
+  });
+  if (srcT <= pts[0].t) return sample(pts[0]);
   const last = pts[pts.length - 1];
-  if (srcT >= last.t) return { x: last.x, y: last.y };
-  let i = 1;
-  while (pts[i].t < srcT) i++;
-  const a = pts[i - 1];
-  const b = pts[i];
-  const k = (srcT - a.t) / (b.t - a.t || 1);
-  return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+  if (srcT >= last.t) return sample(last);
+  let lo = 0, hi = pts.length - 1;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (pts[mid].t < srcT) lo = mid;
+    else hi = mid;
+  }
+  const a = pts[lo], b = pts[hi];
+  return sample(a, b, (srcT - a.t) / (b.t - a.t || 1));
 }
 
 // How much of the frame the source media's fitted picture occupies (width / height fractions): path

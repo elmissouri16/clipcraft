@@ -700,6 +700,7 @@ const pickedBundleFolders = new WeakMap();
 const projectExportBundles = new Map();
 const { beginProjectBundle, prepareProjectBundle, publishProjectBundle } = require('./export/projectBundle.cjs');
 const agentExportTargets = new Map();
+const chapterPreviewDir = () => path.join(mediaCacheDir(), 'agent-chapter-previews');
 const extensionExportTargets = new Map();
 let currentExportFrameDir=null;
 pluginManager.extensionExports.configure({
@@ -728,7 +729,7 @@ ipcMain.handle('agent:exportBegin', (event, req = {}) => {
     if (agentRequests.has(key)) throw Error('This assistant request is already running.');
     const outputDir = process.env.FVE_SMOKE || app.getPath('downloads');
     const target = req.kind === 'bundle' ? agentProjectBundleTarget(event.sender, req, outputDir) : require('./agents/editorExport.cjs').createEditorExportTarget(req, {
-      outputDir, cacheDir: path.join(mediaCacheDir(), 'agent-reviews'),
+      outputDir, cacheDir: req.kind === 'review' && req.chapter_preview === true ? chapterPreviewDir() : path.join(mediaCacheDir(), 'agent-reviews'),
       mayReplace: file => agentMayReplace(event.sender.id, file),
     });
     const controller = new AbortController(), destroyed = () => { controller.abort();dropFrames(target.frameDir); };
@@ -738,6 +739,11 @@ ipcMain.handle('agent:exportBegin', (event, req = {}) => {
     agentExportTargets.set(target.frameDir, { ...target, key, controller, sender: event.sender, destroyed });
     return target;
   } catch (error) { return { error: error.message }; }
+});
+
+ipcMain.handle('agent:roughCutPreviews', (event, ids) => {
+  if (event.sender !== win?.webContents) throw Error('Chapter previews are available in the editor.');
+  return require('./agents/editorExport.cjs').findChapterPreviews(chapterPreviewDir(), ids);
 });
 
 ipcMain.handle('export:begin', async (_e, suggested, formatId='mp4') => {
@@ -932,7 +938,8 @@ ipcMain.handle('export:run', async (event, projectIn, target, textFrames, range)
     if (currentExport) throw Error('Another video is already being encoded.');
     const project = fxJobs.resolve(projectIn);
     const selectedFormat=require('../shared/exportFormats.cjs').exportSelection({format:owned?.format??target?.format,file_path:target?.file});
-    if(require('./media/ffmpeg.cjs').effectiveExport(project).format!==selectedFormat.id)throw Error('Rendered settings do not match the host export destination format');
+    const { format, outW, outH } = require('./media/ffmpeg.cjs').effectiveExport(project);
+    if(format!==selectedFormat.id)throw Error('Rendered settings do not match the host export destination format');
     // No export writes over the project's source media; a user export replaces an existing file only
     // when the save dialog returned that path for this export (a typed Name was never confirmed).
     const targetProblem = require('./export/exportTarget.cjs').exportTargetProblem({ file: target?.file, mediaPaths: [...(projectIn?.media || []), ...(project.media || [])].map(m => m?.path), confirmed: confirmedExportFiles.get(target?.frameDir) || null, user: !owned });
@@ -957,11 +964,26 @@ ipcMain.handle('export:run', async (event, projectIn, target, textFrames, range)
     let size = 0;
     try { size = fs.statSync(target.file).size; } catch { /* the done card shows no size */ }
     let metadata;
-    if (owned) {
+    if (owned || bundle) {
       const probe = await require('./media/ffmpeg.cjs').probe(target.file);
       if (probe.type !== 'video' || !probe.width || !(probe.duration > 0) || !size) throw Error('The rendered file could not be verified as a video.');
+      if (probe.width !== outW || probe.height !== outH) throw Error(`Rendered video measures ${probe.width} × ${probe.height}. Expected ${outW} × ${outH}.`);
       metadata = { container:probe.container,duration_sec: probe.duration, width: probe.width, height: probe.height, fps: probe.fps, video_codec: probe.vcodec, audio_codec: probe.acodec || null, has_audio: probe.hasAudio };
-      if(!extensionOwned&&!bundle)agentExportOutputs.set(target.file, { owner: event.sender.id, requestId: owned.requestId, revision: owned.revision, timelineStart: owned.timelineStart || 0, metadata, fingerprint: fileFingerprint(target.file) });
+      if (owned && !extensionOwned && !bundle) {
+        const graphicIds = new Set((project.overlayClips || []).filter(clip => !clip.videoOverride).map(clip => clip.mediaId));
+        const graphics = new Map();
+        if (owned.kind === 'review') for (const media of project.media || []) {
+          if (!media.graphic || media.type !== 'video' || !graphicIds.has(media.id)) continue;
+          try {
+            const { path, width, height, fps, duration } = media;
+            graphics.set(media.id, { path, width, height, fps, duration, fingerprint: fileFingerprint(path) });
+          } catch { /* This graphic is unavailable to the layout audit. */ }
+        }
+        const requestedStart = owned.timelineStart || 0;
+        const frameStart = Math.floor(requestedStart * probe.fps + Number.EPSILON * Math.max(1, requestedStart * probe.fps));
+        agentExportOutputs.set(target.file, { owner: event.sender.id, requestId: owned.requestId, revision: owned.revision, kind: owned.kind, timelineStart: frameStart / probe.fps,
+          metadata, graphics, fingerprint: fileFingerprint(target.file) });
+      }
       while (agentExportOutputs.size > 64) agentExportOutputs.delete(agentExportOutputs.keys().next().value);
     }
     if (bundle) bundle.encoded = true;
@@ -2033,13 +2055,26 @@ ipcMain.handle('agent:reviewRendered', (event, req = {}) => withAgentJob(event, 
   const output = agentExportOutputs.get(req.file);
   if (!output || output.owner !== event.sender.id || output.requestId !== req.requestId || output.revision !== req.revision) throw Error('Review requires a rendered output from this editor request and revision.');
   if (output.fingerprint !== fileFingerprint(req.file)) throw Error('The rendered file changed before review. Render the section again.');
-  const result = await require('./agents/renderReview.cjs').inspectRenderedVideo(req.file, { signal, sampleTimes: req.sample_times });
+  const result = await require('./agents/renderReview.cjs').inspectRenderedVideo(req.file, {
+    signal, sampleTimes: req.sample_times, sampleFullFile: output.kind === 'export',
+  });
   if (output.fingerprint !== fileFingerprint(req.file)) throw Error('The rendered file changed during review.');
   const frames = result.frames.map(frame => agentFrames.addRendered(event.sender.id, frame.bytes, {
     revision: req.revision, time_sec: output.timelineStart + frame.render_time_sec, render_time_sec: frame.render_time_sec,
     label: `Encoded section image at timeline ${output.timelineStart + frame.render_time_sec}s; sampled still, not continuous playback or audio.`,
   }));
   return { ...result, frames, revision: req.revision, semantic_audio_review: false, continuous_semantic_video_review: false };
+}));
+
+ipcMain.handle('agent:reviewGraphicAlpha', (event, req = {}) => withAgentJob(event, req.requestId, async signal => {
+  const output = agentExportOutputs.get(req.file);
+  if (output?.kind !== 'review' || output.owner !== event.sender.id || output.requestId !== req.requestId || output.revision !== req.revision
+    || output.fingerprint !== fileFingerprint(req.file)) throw Error('Motion graphic review requires an unchanged rendered section from this request.');
+  const media = output.graphics.get(req.media_id);
+  if (!media || media.fingerprint !== fileFingerprint(media.path)) throw Error('The exported motion graphic is unavailable or changed.');
+  const result = await require('./agents/renderReview.cjs').graphicAlphaFrames(media, req, signal);
+  if (media.fingerprint !== fileFingerprint(media.path)) throw Error('The motion graphic changed during review.');
+  return { ok: true, ...result };
 }));
 
 // Motion graphics: a component the agent wrote, rendered in the locked-down sandbox

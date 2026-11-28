@@ -1,5 +1,5 @@
 import {registerPluginProviderMetadata} from '../providers.js';
-import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Bot, Check, CircleAlert, Clock3, ImagePlus, ListPlus, Paperclip, Zap, Captions, Loader2, MessageCircle, MessageSquarePlus, RectangleVertical, Scissors, SlidersHorizontal, Square, Undo2, X } from 'lucide-react';
 import { runAgent } from "../runAgent.js";
 import { graphicEdits } from '../../graphics/graphicEdits.js';
@@ -13,6 +13,8 @@ import { newChatSession, normalizeChatSessions, snapshotChatSessions } from "../
 import { compactSavedContents } from "../context.js";
 import ToolActivityRow from './ToolActivityRow.jsx';
 import EditPlanCard from './EditPlanCard.jsx';
+import ChapterRoughCuts from './ChapterRoughCuts.jsx';
+import { chapterRoughCuts, editorialPlanView } from '../../../../shared/editorialPlan.mjs';
 import VideoClipPicks from './VideoClipPicks.jsx';
 import MessageQueue from './MessageQueue.jsx';
 import ImageAttachments from './ImageAttachments.jsx';
@@ -21,6 +23,7 @@ import { MAX_CHAT_VIDEOS, isVideoFile, videoMessagePart } from '../videoAttachme
 import { MAX_CHAT_IMAGES, imageMessageParts, normalizeChatImages } from '../imageAttachments.js';
 import { webSourceUrl } from "../../../../shared/webSource.mjs";
 import { t, tn, rich, formatNumber } from '../../../i18n/index.js';
+import { planChapterCutPlacement } from '../../../state/store.js';
 
 // Quick actions on the empty state, grouped by what they do; each sends its text as-is. The text is
 // the user's message to the model, so it stays English; only the group label is panel text.
@@ -445,8 +448,7 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
     const ownsUndo = app.getAgentEdit?.()?.token === requestId && app.getAgentEdit?.()?.steps.length > 0 && projectRevision(getProject()) !== requestRevision;
     const undoRevision = ownsUndo ? projectRevision(getProject()) : null;
     dispatch({ type: 'endAgentEdit', token: requestId });
-    // A plan the agent proposed in this request was shown to the user, who may approve it next: it
-    // must survive the checkpoint below, or "Approved" reaches an agent that never saw the plan.
+    // Point the recovery message at the proposal saved on the project.
     const proposedPlan = () => proposedPlanNote(contents.current.slice(conversationStart));
     if (result.error) {
       // Drop the incomplete request, including unanswered tool calls, so a retry
@@ -556,6 +558,75 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
     }
   };
 
+  const savedPlanProject = getProject();
+  const { approved: approvedEditPlan, proposal: editProposal, chapters } = useMemo(() => editorialPlanView(savedPlanProject), [savedPlanProject]);
+  const resolvingPlan = useRef(false);
+  const [savingEditorialDecision, setSavingEditorialDecision] = useState(false);
+  const setEditorialDecisionPending = pending => {
+    resolvingPlan.current = pending;
+    if (isCurrent()) setSavingEditorialDecision(pending);
+  };
+  const comparisons = useMemo(() => (savedPlanProject.editorialPlan?.approved?.plan.story || []).flatMap(chapter => {
+    const cuts = chapterRoughCuts(savedPlanProject, chapter.chapter_id);
+    return cuts ? [{ chapter, cuts }] : [];
+  }), [savedPlanProject]);
+  const mediaNames = useMemo(() => new Map(savedPlanProject.media.map(media => [media.id, media.name])), [savedPlanProject.media]);
+  const chooseRoughCut = async choice => {
+    const p = getProject();
+    if (busy || preparing || resolvingPlan.current || !p.editorialPlan) return;
+    setEditorialDecisionPending(true);
+    try {
+      dispatch({ type: 'selectChapterRoughCut', projectId: p.id, expected: p.editorialPlan, ...choice });
+      await settle();
+      if (!isCurrent()) return;
+      const selected = getProject().editorialPlan?.rough_cuts?.[choice.chapterId]?.selection;
+      setContextError(selected?.comparison_id === choice.comparisonId && selected.variant.id === choice.variantId ? '' : t('plan.rough_cut_selection_changed'));
+    } finally {
+      setEditorialDecisionPending(false);
+    }
+  };
+  const applyRoughCut = async (chapterId, variantId) => {
+    const p = getProject();
+    if (busy || preparing || resolvingPlan.current || app.getAgentEdit?.()) return;
+    const action = { type: 'applyChapterCut', chapterId, variantId, planId: p.editorialPlan?.approved?.id,
+      at: app.getEditorState?.()?.playhead_sec ?? 0, id: crypto.randomUUID() };
+    setEditorialDecisionPending(true);
+    try {
+      const placement = planChapterCutPlacement(p, action);
+      dispatch(action);
+      await settle();
+      if (!isCurrent()) return;
+      if (!placement.clip_ids.every(id => getProject().videoClips.some(clip => clip.id === id))) throw Error(t('plan.cut_apply_changed'));
+      setContextError('');
+      app.seekTimeline?.(placement.start_sec);
+    } catch (error) {
+      if (isCurrent()) setContextError(error.message);
+    } finally {
+      setEditorialDecisionPending(false);
+    }
+  };
+  const resolvePlan = async (approve) => {
+    const p = getProject();
+    if (resolvingPlan.current || busy || preparing || !editProposal || p.editorialPlan?.proposal?.id !== editProposal.id) return;
+    setEditorialDecisionPending(true);
+    try {
+      dispatch({ type: 'resolveEditorialPlan', projectId: p.id, expected: p.editorialPlan, planId: editProposal.id, approve });
+      await settle();
+      if (!isCurrent()) return;
+      const saved = getProject().editorialPlan;
+      if (saved?.proposal?.id === editProposal.id || approve && saved?.approved?.id !== editProposal.id) {
+        setContextError(t('plan.approval_changed'));
+        return;
+      }
+      setContextError('');
+      if (approve && editProposal.source === 'craftai' && !externalRef.current?.holder && !session.external && !session.queue.length) {
+        send(`Approved. Read the saved edit plan ${editProposal.id}, carry it out, and record chapter progress.`);
+      }
+    } finally {
+      setEditorialDecisionPending(false);
+    }
+  };
+
   return (
     <div className={`pilot-shell ${open ? 'is-open' : ''} ${docked ? 'is-docked' : ''}`}>
       {open && (
@@ -575,6 +646,12 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
             {!docked && <button className="btn btn-sm" onClick={onExpand} title={t('pilot.expand_to_agent_mode')}>{t('pilot.expand')}</button>}
             {!docked && <button className="icon-btn" onClick={closePanel} aria-label={t('pilot.close_assistant')}><X size={16} /></button>}
           </header>
+          {app.setEditorialMode && <div className="pilot-approval-mode" title={t('plan.editing_approval_help')}>
+            <span>{t('plan.editing_approvals')}</span>
+            <Dropdown ariaLabel={t('plan.editing_approvals')} value={app.editorialMode}
+              options={[{ value: 'review', label: t('plan.mode_review') }, { value: 'autonomous', label: t('plan.mode_autonomous') }]}
+              onChange={app.setEditorialMode} />
+          </div>}
 
           <div className="pilot-list" ref={listRef} onScroll={event=>{const e=event.currentTarget;followLatest.current=e.scrollHeight-e.scrollTop-e.clientHeight<80;setAwayFromLatest(!followLatest.current);}}>
             {config && !config.ready && !session.external && (
@@ -632,12 +709,7 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
                     })()}
                     {(() => {
                       const plan = m.steps?.findLast?.(s => s.name === 'propose_edit_plan' && s.status === 'done' && s.activity?.plan);
-                      if (!plan) return null;
-                      // Only the latest reply can be approved, and only once nothing else is running.
-                      const actionable = !m.pending && !busy && i === messages.length - 1 && !session.queue.length;
-                      return <EditPlanCard plan={plan.activity.plan} actionable={actionable}
-                        onApprove={() => send('Approved. Carry out this edit plan, then review the result with critique_edit.')}
-                        onChange={() => { setInput('Change the plan: ');requestAnimationFrame(() => inputRef.current?.focus()); }} />;
+                      return plan && !savedPlanProject.editorialPlan ? <EditPlanCard plan={plan.activity.plan} /> : null;
                     })()}
                     {m.text && <div className="bubble" dir="auto"><Rich text={m.text} /></div>}
                     {m.tokenUsage?.inputTokens > 0 && (
@@ -670,6 +742,18 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
                 )}
               </div>
             ))}
+            {approvedEditPlan && <details className="pilot-saved-plan">
+              <summary>{t('plan.approved_plan')}</summary>
+              <EditPlanCard label="plan.approved_plan" plan={{ ...approvedEditPlan.plan, story: chapters }} />
+            </details>}
+            {comparisons.map(({ chapter, cuts }) => <ChapterRoughCuts key={chapter.chapter_id + ':' + (cuts.comparison?.id || '')}
+              chapter={chapter} cuts={cuts} mediaNames={mediaNames} disabled={busy || preparing || savingEditorialDecision || !!editProposal || !!app.getAgentEdit?.()}
+              onChoose={chooseRoughCut} onApply={variantId => applyRoughCut(chapter.chapter_id, variantId)} />)}
+            {editProposal && <EditPlanCard label="plan.proposed_edit_plan" plan={editProposal.plan}
+              notice={editProposal.stale ? t('plan.proposal_stale') : undefined} actionable={!busy && !preparing && !savingEditorialDecision}
+              onApprove={editProposal.stale ? undefined : () => resolvePlan(true)}
+              onChange={!holder && !session.external ? () => { setInput('Change the plan: ');requestAnimationFrame(() => inputRef.current?.focus()); } : undefined}
+              onDismiss={() => resolvePlan(false)} />}
           </div>
 
           {awayFromLatest&&<div className="pilot-latest"><button type="button" onClick={()=>{followLatest.current=true;setAwayFromLatest(false);if(listRef.current)listRef.current.scrollTop=listRef.current.scrollHeight;}}><ArrowDown size={13} />{busy ? t('pilot.latest_activity') : t('pilot.latest_messages')}</button></div>}

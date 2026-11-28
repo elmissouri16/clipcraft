@@ -12,7 +12,8 @@ import { sameDoc } from '../../state/projectFile.js';
 // Not offered: project management, the agent's own bookkeeping, running other extensions (an
 // extension composes those through commands and services), and Undo (a batch is its own Undo step).
 const EXCLUDED = new Set([...PROJECT_TOOLS.map((tool) => tool.name), 'complete_edit', 'load_tools', 'recall_context',
-  'delegate_video_analysis', 'list_plugin_commands', 'run_plugin_command', 'undo']);
+  'delegate_video_analysis', 'list_plugin_commands', 'run_plugin_command', 'undo', 'get_edit_plan', 'update_chapter_checkpoint', 'propose_chapter_rough_cuts',
+  'choose_chapter_rough_cut', 'apply_chapter_rough_cut', 'review_chapter_join']);
 export const EDITOR_TOOL_LIMITS = { calls: 64, resultBytes: 512 * 1024 };
 const BUSY = 'The editor is busy with another edit (CraftAI, an outside agent or a drag). Retry in a moment.';
 
@@ -55,7 +56,7 @@ export function createExtensionEditorTools(app) {
         throw new Error('Extension callback or job stopped');
       }
     };
-    const runner = createToolRunner({ ...ctx, requestId: token, isCanceled: () => stopped || revoked || !isCurrent(),
+    const runner = createToolRunner({ ...ctx, projectEditorial: false, requestId: token, isCanceled: () => stopped || revoked || !isCurrent(),
       ...(check ? { checkActive } : {}), authorizeWrite });
     const results = [];
     try {

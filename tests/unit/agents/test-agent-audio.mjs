@@ -139,6 +139,25 @@ try {
     assert.ok(!(await cached.run('add_captions',{words_per_caption:6})).error,'bad cached word times cannot block caption generation');
   }
   checks.push('collapsed, unordered and out-of-cue cached words preserve cue text with honest estimated highlights');
+  {
+    const segment = { start: .24, end: .84, text: 'Five animals', word_timing: 'measured', words: [
+      { text: 'Five', start: .24, end: .26, timing: 'measured' },
+      { text: 'animals', start: .26, end: .84, timing: 'measured' },
+    ] };
+    let state = { past: [], future: [], present: { ...structuredClone(p), fps: 30 } };
+    const captionRunner = createToolRunner({ getProject: () => state.present, dispatch: a => { state = historyReducer(state, a); }, settle: async () => {},
+      api: { runCaptions: async () => ({ ok: true, segments: [segment] }) } });
+    const read = await captionRunner.run('transcribe', {});
+    assert.equal(read.subframe_words_on_page, 1);
+    assert.deepEqual(read.segments[0].words, segment.words);
+    const generated = await captionRunner.run('add_captions', { style_id: 'cap-oneword', words_per_caption: 1 });
+    assert.ok(generated.ok, generated.error);
+    assert.equal(generated.captions, 1);
+    assert.deepEqual(generated.display_timing, { adjusted_word_changes: 1, phrase_fallback_cues: 0 });
+    assert.equal(state.present.textClips[0].words[0].timing, 'measured');
+    assert.ok(Math.abs(state.present.textClips[0].words[0].end - .02) < 1e-7);
+  }
+  checks.push('the agent flags subframe speech times and generates useful displays while preserving measurements');
   const collapsed=whisper.readSegments({transcription:[{offsets:{from:0,to:1000},text:'one two',tokens:[
     {text:' one',offsets:{from:100,to:100}},{text:' two',offsets:{from:800,to:900}},
   ]}]});

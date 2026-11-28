@@ -1,5 +1,5 @@
 import { clipLen, renderable, exportDuration, videoLayout } from '../../state/store.js';
-import { EXPORT_PRESETS, ENCODER_PRESETS, RES_CAPS, FPS_CHOICES, AUDIO_RATES, settingsPatch, storedExportSettings, resolveExport } from './exportQuality.js';
+import { EXPORT_PRESETS, ENCODER_PRESETS, RES_CAPS, FPS_CHOICES, AUDIO_RATES, exportFrameSize, settingsPatch, storedExportSettings, resolveExport } from './exportQuality.js';
 import exportFormats from 'clipcraft/internal/export-formats';
 
 function projectForRange(project, range, outputFps) {
@@ -71,6 +71,24 @@ export function agentExportPlan(project, options = {}, caps = {}) {
   let changed = false;
   for (const [input, output, allowed] of [['codec', 'codec', ['h264', 'h265','vp9']], ['resolution', 'resCap', RES_CAPS], ['fps', 'fps', FPS_CHOICES], ['audio_kbps', 'audioKbps', AUDIO_RATES], ['encoder_preset', 'encoderPreset', ENCODER_PRESETS]]) if (options[input] !== undefined) {
     if (!allowed.includes(options[input])) throw Error(`Invalid export ${input}.`);custom[output] = options[input];changed = true;
+  }
+  if (options.dimensions !== undefined) {
+    if (options.resolution !== undefined) throw Error('Use either exact dimensions or the longest-side resolution cap.');
+    const { width, height } = options.dimensions || {};
+    if (![width, height].every(side => Number.isSafeInteger(side) && side >= 2 && side % 2 === 0)) throw Error('Choose positive even integer width and height.');
+    const cap = RES_CAPS.find(resCap => {
+      const { outW, outH } = exportFrameSize(p, resCap);
+      return outW === width && outH === height;
+    });
+    if (cap === undefined) {
+      const sizes = [...new Set(RES_CAPS.map(resCap => {
+        const { outW, outH } = exportFrameSize(p, resCap);
+        return `${outW} × ${outH}`;
+      }))];
+      throw Error(`This project can export at ${sizes.join(', ')}. Choose one of these dimensions or change the project format.`);
+    }
+    custom.resCap = cap;
+    changed = true;
   }
   if (options.crf !== undefined) {
     const codec=container.codecs.includes(custom.codec)?custom.codec:container.codecs[0];

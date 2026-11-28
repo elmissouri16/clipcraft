@@ -4,10 +4,11 @@
 
 export const EDIT_WORKFLOW = `Editor workflow for any substantial edit (full edit, restructure, "make it better", a new short):
 1. Understand: log_footage (speech, sentences, shots, fillers, retakes, hook candidates). Read the user's goal, platform and length.
-2. Decide: pick the story — the hook (strongest line or moment), the order of the kept sentences, what to drop. Plan b-roll, music, captions and titles.
-3. Propose: call propose_edit_plan and stop for approval unless the user already said to go ahead, the request is a small fix, or you are continuing an approved plan.
-4. Execute in this order: format → remove_retakes → remove_fillers → remove_silences → keep_ranges/cuts for story → speed/zooms → b-roll → captions → titles → music (get_beats when cutting to music) → audio finishing and ducking.
-5. Critique: critique_edit, fix every high and medium issue (or state why it is intentional), inspect key frames, then finish.`;
+2. Decide: pick the hook, order the kept sentences, and decide what to drop. For important spoken actions, steps or details, plan what the viewer should actually see at that cue. Choose footage showing the action or detail, or a supporting shot that explains it. Use closer angles for a specific detail, wider angles for relationships and whole-body movement. Give abstract or emotional lines room for context and reaction.
+3. Propose: call propose_edit_plan and follow its approval status. Skip for small fixes or when continuing the approved brief. Include the audience promise, consistent visual and audio choices, and chapter beats with supporting source ranges.
+4. For a new narrated opening that hinges on a specific visual reveal, compare two credible rough cuts with the same narration before placing picture. Get cue times from timed speech, mark the visible source ranges, and inspect the encoded frames for recognition and hold. In Autonomous mode, choose and continue. For a new or changed recurring style, finish a representative opening with the hook and reveal first. Use review_section on up to 30 seconds and check flagged overlaps, covered subjects and crop loss in the encoded frames. For important untracked shots, use tracking_candidates to inspect the raw clip at raw_start_sec, then call track_subject with reframe false and repeat the review. Keep independently adjustable graphics on separate tracks, and inspect the sampled frames for layers baked into one graphic. Fix unintended overlaps and framing before applying the style elsewhere. Self-review in Autonomous mode and continue unless the current plan needs user approval.
+5. Cut on the visible action or spoken payoff. Match existing references for pacing, caption timing, voice and outro. Build the story, then finish sound and ducking. On transcript-driven edits, remove_retakes (dry run first), then remove_fillers, then remove_silences.
+6. Critique: critique_edit, fix high and medium issues (or explain why they are intentional), and inspect the distinct title layouts, key cuts and ending. For narrated sections, use review_section with narration_beats and record_narration_review to check the shots against the key lines. Fix the mismatches and recheck. After each chapter in an approved plan, save its range, progress and timestamped follow-ups with update_chapter_checkpoint.`;
 
 export const EDIT_GUIDE = {
   principles: `Principles of a strong edit:
@@ -15,7 +16,7 @@ export const EDIT_GUIDE = {
 - Cut on meaning, not only on silence: remove retakes, false starts, filler words and tangents before tightening pauses. Keep breaths that carry emotion.
 - Every 3–6 s on vertical video (6–12 s on horizontal) something should change: a cut, a punch-in zoom (1.1–1.25×), b-roll, a title or a caption emphasis.
 - Jump cuts on a talking head are fine when covered: alternate zoom levels (1.0 / 1.15) between consecutive cuts so the cut reads as intentional.
-- One idea per caption: 3–5 words for vertical, up to 8 for horizontal; under ~20 characters per second. Keep captions in the safe area.
+- Match the requested caption style. For one-word captions, align each visible word to speech. For phrase captions, use one idea per caption and about 3–5 words for vertical or up to 8 for horizontal. Keep captions in the safe area. When moving captions away from a subject, use one edit_text call with clip_id captions and the shot's range, then check the rendered result.
 - Music supports, never competes: −20 to −25 dB below speech (volume 0.12–0.3), ducked under speech, faded out at the end. Cut on downbeats when the edit is music-driven.
 - Audio target: speech clean and consistent (clear-voice or podcast preset), about −14 LUFS overall, no peaks above −1 dBTP.
 - Restraint: straight cuts by default; transitions only between sections, 0.2–0.5 s. One focal point at a time.

@@ -8,7 +8,7 @@ import { validateToolCall } from "../../../shared/toolArguments.mjs";
 import { projectRevision, recallContext } from './context.js';
 import { newValidationIssues, validateAgentProject } from './validation.js';
 import { introducedIssues } from './editorial.js';
-import { updateVisualRequirements, markVisualCoverage, nextVisualSamples } from './visualVerification.js';
+import { captureVisualReview, updateVisualRequirements, markVisualCoverage, nextVisualSamples } from './visualVerification.js';
 import { describeToolActivity, imageActivityProgress } from './toolActivity.js';
 import { activityEvidence, renderActivityProgress } from './activityEvidence.js';
 import { t } from '../../i18n/index.js';
@@ -30,7 +30,8 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
   const editChanged = () => changed && projectRevision(ctx.getProject()) !== initialRevision;
   // A turn that changed nothing (an answer, a proposed plan) has nothing to
   // validate; any edit requires an explicit, current complete_edit.
-  const settled = () => (completionPolicy?.ready() ?? true) && !failures.size && (finalized === projectRevision(ctx.getProject()) || (!changed && projectRevision(ctx.getProject()) === initialRevision));
+  const settled = () => (completionPolicy?.ready() ?? true) && !failures.size && !runner.pendingNarrationReview() &&
+    (finalized === projectRevision(ctx.getProject()) || (!changed && projectRevision(ctx.getProject()) === initialRevision));
   const validOwner = () => { if (canceled()) throw new Error(stopError?.error || 'Editing stopped.'); if (ctx.editActive && !ctx.editActive()) { staleError = 'The project changed during this request. Completed edits were kept. Continue from the current timeline.'; const cause = ctx.editInterruption?.();interruption = cause?.token === requestId ? cause : null;ctx.api.agentCancel?.(requestId).catch(()=>{});throw new Error(staleError); } };
   const remember = (name, args, result, id, before = ctx.getProject()) => {
     result.operation_id = id;
@@ -50,13 +51,15 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
     if (prerequisite) return prerequisite;
     pruneFailures(failures, ctx.getProject());
     if (failures.size) return { ...unresolvedReport(failures), ready:false };
+    const narration = runner.pendingNarrationReview();
+    if (narration) return { ...narration, ready: false };
     const finalProject = ctx.getProject(), validation = validateAgentProject(finalProject);
     const issues = newValidationIssues(initialValidation, validation, finalProject);
     if (changed && issues.length) return { error:`Edit validation failed: ${issues.join(' ')}`, ready:false };
     const times_sec = nextVisualSamples(visual);
     if (times_sec.length) {
-      const result = await runner.run('inspect_frames', { times_sec, sheet: true });
-      validOwner();
+      const result = await captureVisualReview(times_sec, times => runner.run('inspect_frames', { times_sec: times, sheet: true }),
+        projectRevision(finalProject), validOwner);
       if (result.error) return { ...result, ready:false };
       if (result.revision !== projectRevision(ctx.getProject())) return { error:'The project changed during visual verification.', ready:false };
       const pending = visual.filter(region => !region.checked).length;
@@ -64,7 +67,7 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
       if (visual.filter(region => !region.checked).length === pending) return { error:'Frame inspection did not cover the changed regions.', ready:false };
       return { ...result, ready:false, review_required:true,
         checked_regions:visual.filter(region=>region.checked).length, total_regions:visual.length,
-        note:'Review these actual images, then call complete_edit again. More affected regions may need inspection.' };
+        note:'Review the attached images. Cells in each contact sheet are numbered and mapped to timeline timestamps in review_images. Then call complete_edit again.' };
     }
     // One editorial pass: issues this request introduced must be fixed or
     // explained once; a second call on the same revision proceeds.
@@ -83,6 +86,8 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
     if (call.name === '__native_status') {
       if (completionPolicy && !completionPolicy.ready()) return { ...completionPolicy.verify(), code: 'analysis_pending' };
       if (failures.size) return { ...unresolvedReport(failures), ready: false, code: 'unresolved_operations' };
+      const narration = runner.pendingNarrationReview();
+      if (narration) return { ...narration, ready: false, code: 'narration_review_pending' };
       return { ready: settled(), ...(!settled() ? { code: 'edit_validation_pending', note: 'Validate the current revision with complete_edit and review the returned changed-region images.' } : {}) };
     }
     const beforeProject = ctx.getProject();
@@ -126,7 +131,7 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
       changed = true; finalized = null;
       visual = updateVisualRequirements(initial, beforeProject, afterProject, visual);
     }
-    if (['inspect_frames','get_storyboard','review_section','export_video'].includes(call.name) && result.revision === after && !result.error) markVisualCoverage(visual, result.frames);
+    if (['inspect_frames','get_storyboard','review_section','review_chapter_join','export_video'].includes(call.name) && result.revision === after && !result.error) markVisualCoverage(visual, result.frames);
     if (!['complete_edit','generate_images'].includes(call.name)) remember(call.name, call.args || {}, result, `${requestId}:${id}`, beforeProject);
     contents.push({ role:'model', parts:[{ functionCall:{ name:call.name, args:call.args } }] }, { role:'user', parts:[{ functionResponse:{ name:call.name, response:{ result } } }] });
     onEvent({ type:'tool', id, name:call.name, label:call.name === 'complete_edit'

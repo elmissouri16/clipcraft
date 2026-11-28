@@ -30,8 +30,45 @@ const runner = createToolRunner({ requestId: 'caption-files', getProject: () => 
 const run = async (name, args) => { const r = await runner.run(name, args);assert.ok(!r.error, `${name}: ${r.error}`);return r; };
 const blocked = async (name, args, pattern) => { const before = JSON.stringify(state.present);const r = await runner.run(name, args);assert.match(r.error || '', pattern);assert.equal(JSON.stringify(state.present), before); };
 
+const cueRange = { start_sec: 1, end_sec: 2.2 };
+state.present = normalizeProject({ ...state.present, layers: { ...state.present.layers, text: 2 },
+  layerState: { 'text:1': { locked: true } }, textClips: [
+    { ...state.present.textClips[0], stroke: { width: 2, color: '#ffffff' } },
+    { id: 'inside', caption: true, text: 'Inside', start: 2, duration: .3, stroke: { width: 9, color: '#eeeeee' } },
+    { ...state.present.textClips[1], layer: 1 }, state.present.textClips[2],
+  ] });
+const beforeStyle = state.present;
+const styled = await run('edit_text', { clip_id: 'captions', range: cueRange, x: .22, y: .31, stroke_color: '#000000' });
+assert.equal(styled.captions, 2);
+assert.deepEqual(styled.range, cueRange);
+for (const [index, clip] of beforeStyle.textClips.entries()) {
+  assert.deepEqual(state.present.textClips[index], index < 2 ? { ...clip, x: .22, y: .31, stroke: { ...clip.stroke, color: '#000000' } } : clip);
+}
+assert.equal(state.past.length, 1);
+state = historyReducer(state, { type: 'undo' });
+assert.deepEqual(state.present.textClips, beforeStyle.textClips);
+const captionContent = ({ text, start, duration, words, word_timing }) => ({ text, start, duration, words, word_timing });
+await run('edit_text', { clip_id: 'captions', range: cueRange, template_id: 'label-subscribe' });
+assert.equal(state.present.textClips[0].template, 'label-subscribe');
+assert.deepEqual(state.present.textClips.map(captionContent), beforeStyle.textClips.map(captionContent));
+await blocked('edit_text', { clip_id: 'captions', range: { start_sec: 1, end_sec: 3 }, y: .2 }, /locked/);
+await blocked('edit_text', { clip_id: 'captions', range: { start_sec: 3, end_sec: 4 }, y: .2 }, /No caption starts/);
+await blocked('edit_text', { clip_id: 'captions', range: { start_sec: 2, end_sec: 2 }, y: .2 }, /later end_sec/);
+await blocked('edit_text', { clip_id: 'captions', range: cueRange, duration_sec: 3 }, /only the look/);
+await blocked('edit_text', { clip_id: 'title', range: cueRange, y: .2 }, /only with clip_id/);
+reset();
+
 assert.equal(subtitleTimestamp(59.9999), '00:01:00,000');
 assert.equal(runner.mutates('export_subtitles'), false);assert.equal(runner.requiresSuccess('export_subtitles'), true);
+const corrected = await run('edit_caption_words', { clip_id: 'c1', replacements: [{ word_index: 1, text: 'world' }] });
+assert.equal(corrected.preserved_timing, true);
+assert.deepEqual(state.present.textClips[0].words, [
+  { text: 'Hello', start: 0, end: .4, timing: 'measured' },
+  { text: 'world', start: .5, end: 1, timing: 'measured' },
+]);
+await blocked('edit_caption_words', { clip_id: 'c1', replacements: [{ word_index: 5, text: 'bad' }] }, /word_index/);
+await run('edit_text', { clip_id: 'c1', text: 'Hello there' });
+assert.equal(state.present.textClips[0].words[1].start, .5, 'ordinary text-only corrections also preserve the neighboring timestamps');
 await run('edit_caption_words', { clip_id: 'c1', words: [{ text: 'Hello', start_sec: 1.1, end_sec: 1.5 }, { text: 'there', start_sec: 1.55, end_sec: 1.95 }] });
 let c = state.present.textClips.find(c => c.id === 'c1');
 assert.equal(c.start, 1);assert.equal(c.duration, 1);assert.equal(c.word_timing, 'edited');

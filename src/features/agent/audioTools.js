@@ -1,17 +1,20 @@
 import { clipLen, isLayerLocked, clipLayer, videoLayout, exportDuration } from '../../state/store.js';
 import { AUDIO_PRESETS, normalizeAudioFx } from '../effects/audioPresets.js';
+import { AUDIO_ROLE_PARAM } from './audioRoles.js';
 
 const S = { type: 'STRING' }, N = { type: 'NUMBER' }, B = { type: 'BOOLEAN' };
 export const AUDIO_DECLARATIONS = [
-  { name: 'set_audio_effects', description: 'Audio finishing on clips: clip_id, or clip_ids (up to 200) for every piece of a cut talking head. preset clear-voice, podcast, warm, bright or none replaces effects, explicit fields override; without preset, fields merge. EQ dB ±15, highpass 0–1000 Hz, lowpass 0–20000 Hz, pitch ±12 semitones. Heard in renders, not live playback.',
+  { name: 'set_audio_role', description: 'Label clips for editorial review. Use auto to clear the label. Playback is unchanged.',
+    parameters: { type: 'OBJECT', properties: { clip_ids: { type: 'ARRAY', items: S, maxItems: 200 }, audio_role: { ...AUDIO_ROLE_PARAM, enum: [...AUDIO_ROLE_PARAM.enum, 'auto'] } }, required: ['clip_ids', 'audio_role'] } },
+  { name: 'set_audio_effects', description: 'Rendered audio FX. Use clip_id or clip_ids. Presets clear-voice/podcast/warm/bright/none replace FX; fields merge. EQ ±15 dB, highpass 0–1000 Hz, lowpass 0–20000 Hz, pitch ±12 semitones.',
     parameters: { type: 'OBJECT', properties: { clip_id: S, clip_ids: { type: 'ARRAY', items: S, maxItems: 200 }, preset: S,
       eq: { type: 'OBJECT', properties: { low: N, mid: N, high: N } }, highpass: N, lowpass: N,
       comp: B, limit: B, denoise: B, loudnorm: B, pitch: N,
       echo: { type: 'OBJECT', properties: { enabled: B, delay: N, decay: N } },
     }, required: [] } },
-  { name: 'set_volume_envelope', description: 'Replace a clip’s volume automation: linear points at timeline time_sec, value 0–2 (times base volume), strictly ordered inside the clip, max 512; [] clears. Survives split/trim/speed.',
+  { name: 'set_volume_envelope', description: 'Set linear volume keys inside clip, ordered by timeline time_sec. Gain 0–2 × base volume. [] clears.',
     parameters: { type: 'OBJECT', properties: { clip_id: S, points: { type: 'ARRAY', maxItems: 512, items: { type: 'OBJECT', properties: { time_sec: N, value: N }, required: ['time_sec', 'value'] } } }, required: ['clip_id', 'points'] } },
-  { name: 'duck_audio', description: 'Lower target music under the given speech clips by local level analysis. target_clip_ids and speech_clip_ids disjoint. Replaces targets’ volume automation, keeps base volume/fades. duck_volume 0–1 (.2), attack_sec .15, release_sec .4, threshold_db -35. Any sound in the speech clips counts; select dialogue, not the mix.',
+  { name: 'duck_audio', description: 'Duck target music under activity in separate speech clips. Replaces automation; keeps volume and fades. Defaults: gain .2, attack .15 s, release .4 s, threshold −35 dB. Select speech sources.',
     parameters: { type: 'OBJECT', properties: { target_clip_ids: { type: 'ARRAY', items: S }, speech_clip_ids: { type: 'ARRAY', items: S }, duck_volume: N, attack_sec: N, release_sec: N, threshold_db: N }, required: ['target_clip_ids', 'speech_clip_ids'] } },
 ];
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -45,6 +48,14 @@ export function createAudioTools({ project, dispatch, after, findClip, api, requ
     return fx;
   };
   return {
+    async set_audio_role({ clip_ids, audio_role }) {
+      if (!Array.isArray(clip_ids) || !clip_ids.length || clip_ids.length > 200 || new Set(clip_ids).size !== clip_ids.length) throw Error('Give 1–200 distinct clip_ids.');
+      if (audio_role !== 'auto' && !AUDIO_ROLE_PARAM.enum.includes(audio_role)) throw Error('audio_role must be narration, music, other or auto.');
+      const audioRole = audio_role === 'auto' ? undefined : audio_role;
+      const updates = clip_ids.map(id => ({ track: editable(id).track, id, patch: { audioRole } }));
+      dispatch({ type: 'updateMany', updates });
+      return after({ clip_ids, audio_role });
+    },
     async set_audio_effects(a) {
       if (a.clip_ids !== undefined) {
         const { clip_ids, clip_id, ...settings } = a;

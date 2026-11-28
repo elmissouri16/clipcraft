@@ -198,10 +198,15 @@ class SourceIndex {
   }
   propose(media, req, { owner, evidence: frameEvidence } = {}) {
     const index = this.load(media, req.index_id);
-    if (!Array.isArray(req.picks) || !req.picks.length || req.picks.length > 6) throw Error('Propose 1–6 reviewed clips. Re-review finalists immediately before proposing after a long exploration.');
+    if (!Array.isArray(req.picks) || !req.picks.length || req.picks.length > 6) throw Error('Propose 1–6 reviewed clips.');
     const picks = req.picks.map(p => {
       const review = this.reviews.get(p.review_id);
-      if (!review || review.owner !== owner || review.index_id !== index.index_id || review.media_id !== media.id || review.fingerprint !== index.fingerprint || review.preview_fingerprint !== fileFingerprint(review.file)) throw Error('Each pick needs a current review_video_moment result from this request and unchanged source/preview.');
+      if (!review || review.owner !== owner || review.index_id !== index.index_id || review.media_id !== media.id || review.fingerprint !== index.fingerprint) {
+        throw Error('The clip review is unavailable for this session. Run review_video_moment again.');
+      }
+      let previewFingerprint;
+      try { previewFingerprint = fileFingerprint(review.file); } catch { /* Missing preview needs a fresh review. */ }
+      if (review.preview_fingerprint !== previewFingerprint) throw Error('The reviewed preview changed or is unavailable. Run review_video_moment again.');
       if (typeof p.title !== 'string' || !p.title.trim() || p.title.length > 120 || typeof p.reason !== 'string' || !p.reason.trim() || p.reason.length > 1000 || !['low', 'medium', 'high'].includes(p.confidence)) throw Error('Each pick needs a short title, a reason and low/medium/high confidence.');
       if (!Array.isArray(p.frame_ids) || !p.frame_ids.length) throw Error('Present actual raw source frames before proposing a clip.');
       const frames = frameEvidence(p.frame_ids);

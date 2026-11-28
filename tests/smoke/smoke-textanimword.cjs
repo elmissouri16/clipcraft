@@ -47,6 +47,20 @@ module.exports = async function textanimWordSmoke(win, dir, result) {
   await wait(700);
   await shot('textanimword-mid.png');
 
+  const captionInk = async (t) => {
+    await q(`window.__fve.seek(${t})`);
+    await wait(200);
+    return q(`(() => {
+      const cv=document.querySelector('canvas.text-layer');
+      const data=cv.getContext('2d').getImageData(Math.floor(cv.width*205/640),Math.floor(cv.height*265/360),
+        Math.floor(cv.width*75/640),Math.floor(cv.height*70/360)).data;
+      let ink=0;
+      for(let i=3;i<data.length;i+=4) if(data[i]>100) ink++;
+      return ink;
+    })()`);
+  };
+  result.shortCaptionPreview = { early: await captionInk(73 / 30), later: await captionInk(76 / 30) };
+
   // Full UI export (text frames + FFmpeg) — the export lands at <dir>/ui-export.mp4 in smoke mode.
   await q(`window.__fve.exportNow()`);
   for (let i = 0; i < 240; i++) {

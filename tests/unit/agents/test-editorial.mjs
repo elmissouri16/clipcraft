@@ -3,7 +3,7 @@
 // reducer with a faked transcription/analysis host.
 // Usage: node tests/unit/agents/test-editorial.mjs
 import assert from 'node:assert/strict';
-import { historyReducer, normalizeProject, exportDuration } from '../../../src/state/store.js';
+import { emptyProject, historyReducer, normalizeProject, exportDuration, videoLayout, newGap } from '../../../src/state/store.js';
 import { createToolRunner, TOOL_DECLARATIONS } from '../../../src/features/agent/tools.js';
 import { TOOL_GROUPS, CORE_TOOLS } from '../../../src/features/agent/toolCatalog.js';
 import { transcriptWords, findFillers, findRetakes, sentences, wordCuts, remapWords, hookCandidates, critiqueProject, introducedIssues } from '../../../src/features/agent/editorial.js';
@@ -137,14 +137,201 @@ await check('find_highlights returns windows ending on sentence boundaries', asy
   const w = res.windows[0]; assert.ok(w.end_sec > w.start_sec && w.end_sec <= exportDuration(state.present));
 });
 
-await check('propose_edit_plan is non-mutating and yields a sanitized plan card', async () => {
+await check('a plan persists independently of timeline Undo and resumes across agent runners', async () => {
   const before = state.present;
-  const args = { goal: 'A 30 s TikTok', platform: 'tiktok', target_duration_sec: 30, hook: 'Open on the question', story: [{ start_sec: 7, end_sec: 9, note: 'Hook\u0000 question' }, { note: '' }], cuts: ['Fillers', 3] };
+  const { projectDoc } = await import('../../../src/state/projectFile.js');
+  const { projectRevision } = await import('../../../src/features/agent/context.js');
+  const { nativeRequestContext } = await import('../../../src/features/agent/runNativeAgent.js');
+  const args = { goal: 'A 30 s TikTok', platform: 'tiktok', target_duration_sec: 30, hook: 'Open on the question',
+    audience: 'First-time editors', promise: 'Understand the cut', visuals: ['White cards'],
+    story: [{ start_sec: 7, end_sec: 9, note: 'Hook\u0000 question', evidence: [{ media_id: 'm', start_sec: 7, end_sec: 9 }] },
+      { note: '' }, { title: 'Payoff', note: 'Show the answer' }], cuts: ['Fillers', 3] };
+  const past = state.past.length;
   const res = await runner.run('propose_edit_plan', args);
-  assert.equal(res.status, 'awaiting_approval'); assert.equal(state.present, before);
+  assert.equal(res.status, 'awaiting_approval');
+  assert.equal(state.past.length, past);
+  assert.equal(projectRevision(state.present), projectRevision(before));
   const activity = describeToolActivity('propose_edit_plan', args, before, res, before);
-  assert.equal(activity.plan.story.length, 1); assert.equal(activity.plan.story[0].note, 'Hook  question'); assert.deepEqual(activity.plan.cuts, ['Fillers']);
+  assert.equal(activity.plan.story.length, 2); assert.equal(activity.plan.story[0].note, 'Hook  question'); assert.deepEqual(activity.plan.cuts, ['Fillers']);
   assert.ok((await runner.run('propose_edit_plan', { goal: 'x' })).error);
+  const other = createToolRunner({ ...ctx, externalEditor: true });
+  assert.equal((await other.run('get_edit_plan', {})).pending.plan_id, res.plan_id);
+  assert.equal((await other.run('add_text', { text: 'Too early' })).approval_required, true);
+  assert.match((await other.run('update_chapter_checkpoint', { plan_id: res.plan_id, chapter_id: 'chapter-1', status: 'in_progress' })).error, /approved plan/);
+  const resolve = (planId, approve) => dispatch({ type: 'resolveEditorialPlan', projectId: state.present.id,
+    expected: state.present.editorialPlan, planId, approve });
+  dispatch({ type: 'setProject', patch: { background: '#333333' } });
+  assert.equal((await other.run('get_edit_plan', {})).pending.stale, true);
+  resolve(res.plan_id, true);
+  assert.ok(!state.present.editorialPlan.approved, 'an intervening manual edit blocks stale approval');
+  dispatch({ type: 'undo' });
+  resolve(res.plan_id, true);
+  assert.ok(state.present.editorialPlan.approved);
+  assert.match(nativeRequestContext(projectRevision(state.present), state.present), /White cards/);
+  const status = (chapter_id, start_sec, end_sec) => runner.run('update_chapter_checkpoint', {
+    plan_id: res.plan_id, chapter_id, start_sec, end_sec, status: 'reviewed', note: 'Reviewed the composition.',
+  });
+  assert.equal((await status('chapter-1', 0, 2)).chapter.status, 'reviewed');
+  assert.equal((await status('chapter-2', 2, 4)).chapter.status, 'reviewed');
+  const saved = JSON.parse(JSON.stringify(projectDoc(state.present)));
+  const reopened = normalizeProject(saved);
+  const read = createToolRunner({ ...ctx, getProject: () => reopened });
+  assert.equal((await read.run('get_edit_plan', { chapter_id: 'chapter-1' })).chapter.evidence[0].media_id, 'm');
+  assert.deepEqual((await read.run('get_edit_plan', {})).approved.story.map(chapter => chapter.status), ['reviewed', 'reviewed']);
+  const { runAgent } = await import('../../../src/features/agent/runAgent.js');
+  const response = await runAgent({ contents: [], requestId: 'reopened-plan', onEvent() {}, isCanceled: () => false,
+    ctx: { ...ctx, getProject: () => reopened, api: { agentStep: async ({ system }) => {
+      assert.match(system, /White cards/);
+      assert.match(system, /"chapter_id":"chapter-1","status":"reviewed"/);
+      return { ok: true, calls: [], text: 'Plan read.', content: { role: 'model', parts: [{ text: 'Plan read.' }] } };
+    } } } });
+  assert.equal(response.text, 'Plan read.');
+  dispatch({ type: 'addText', clipId: 'chapter-2-title', at: 2.5, patch: { text: 'A later title', duration: 1 } });
+  const changed = (await other.run('get_edit_plan', {})).approved.story;
+  assert.deepEqual(changed.map(chapter => chapter.status), ['reviewed', 'needs_review']);
+  assert.deepEqual(changed[1].clip_changes, [{ track: 'text', clip_id: 'chapter-2-title', change: 'added' }]);
+  dispatch({ type: 'undo' });
+  assert.equal((await other.run('get_edit_plan', { chapter_id: 'chapter-2' })).chapter.status, 'reviewed');
+  const replacement = await other.run('propose_edit_plan', { ...args, goal: 'A different edit' });
+  assert.equal((await runner.run('get_edit_plan', {})).approved.goal, args.goal);
+  resolve(replacement.plan_id, false);
+  assert.equal((await runner.run('get_edit_plan', {})).approved.plan_id, res.plan_id);
+});
+
+await check('rough-cut comparisons use detached, validated snapshots and keep the user’s saved choice', async () => {
+  const plan_id = state.present.editorialPlan.approved.id, chapter_id = 'chapter-1';
+  const before = state.present, renders = [], files = {};
+  let failSecond = false;
+  const review = createToolRunner({ ...ctx, requestId: 'rough-test', externalEditor: true,
+    startExport: async (options, request) => {
+      if (failSecond && options.name === 'Question first') return { error: 'Draft render failed' };
+      const id = crypto.randomUUID(), file = '/tmp/chapter-previews/review-' + id + '.mp4';
+      files[id] = file; renders.push(request.previewProject);
+      return { ok: true, file, metadata: { duration_sec: options.end_sec, fps: 30 } };
+    },
+    api: {
+      agentRoughCutPreviews: async ids => Object.fromEntries(ids.map(id => [id, files[id]])),
+      agentReviewRendered: async ({ file, requestId, revision, sample_times }) => {
+        assert.ok(Object.values(files).includes(file));
+        assert.equal(requestId, 'rough-test');
+        assert.ok(revision);
+        return { frames: sample_times.map(render_time_sec => ({ id: `frame-${crypto.randomUUID()}`, render_time_sec })) };
+      },
+    },
+  });
+  const first = { media_id: 'm', start_sec: 6, end_sec: 8, reason: 'Open on the answer' };
+  const second = { media_id: 'm', start_sec: 0, end_sec: 1, reason: 'Give the setup' };
+  const beat = { id: 'detail', kind: 'hook', at_sec: .5, line: 'Look at the detail.', visual: 'The object in the answer shot', min_hold_sec: .6 };
+  const reveal = { beat_id: beat.id, start_sec: 6.1, end_sec: 7.4 };
+  const args = { plan_id, chapter_id, narration: { media_id: 'song', start_sec: 1, end_sec: 3 }, beats: [beat],
+    alternatives: [{ title: 'Answer first', reason: 'Show the payoff', shots: [first, second], reveals: [{ ...reveal, shot_index: 0 }] },
+      { title: 'Question first', reason: 'Set up the contrast', shots: [second, first], reveals: [{ ...reveal, shot_index: 1 }] }] };
+  assert.match((await review.run('propose_chapter_rough_cuts', { ...args, alternatives: [args.alternatives[0], args.alternatives[0]] })).error, /different/);
+  assert.match((await review.run('propose_chapter_rough_cuts', { ...args, narration: { ...args.narration, end_sec: 8 } })).error, /fit inside both/);
+  assert.match((await review.run('propose_chapter_rough_cuts', { ...args, beats: [{ ...beat, at_sec: 2 }] })).error, /inside the narration trim/);
+  assert.match((await review.run('propose_chapter_rough_cuts', { ...args, focus_beat_ids: ['missing'] })).error, /focus_beat_ids/);
+  assert.match((await review.run('propose_chapter_rough_cuts', { ...args, alternatives: [
+    { ...args.alternatives[0], reveals: [{ ...reveal, shot_index: 1 }] }, args.alternatives[1],
+  ] })).error, /fit in their selected shots/);
+  assert.equal(renders.length, 0);
+  const proposed = await review.run('propose_chapter_rough_cuts', args);
+  assert.ok(proposed.ok, proposed.error);
+  assert.equal(renders.length, 2);
+  assert.deepEqual(renders.map(p => p.videoClips.map(c => [c.in, c.out, c.muted])), [[[6, 8, true], [0, 1, true]], [[0, 1, true], [6, 8, true]]]);
+  assert.deepEqual(renders.map(p => p.audioClips.map(c => [c.mediaId, c.in, c.out])), [[['song', 1, 3]], [['song', 1, 3]]]);
+  assert.equal(state.present.videoClips, before.videoClips);
+  assert.ok(proposed.variants.every(variant => variant.preview_path.includes('chapter-previews')));
+  assert.deepEqual(proposed.variants.map(({ beat_timing: [row] }) => [row.status, row.offset_sec, row.hold_after_cue_sec]),
+    [['covers_cue', -.4, .9], ['starts_after_cue', .6, 1.3]]);
+  assert.ok(proposed.variants.every(variant => proposed.frames.some(frame => frame.variant_id === variant.id &&
+    frame.checkpoints.some(checkpoint => checkpoint.beat_id === beat.id && checkpoint.phase === 'cue'))));
+  assert.equal((await review.run('get_edit_plan', { chapter_id })).chapter.rough_cut.selection, undefined);
+  const choose = (variantId, comparisonId = proposed.comparison_id) => dispatch({
+    type: 'selectChapterRoughCut', projectId: state.present.id, expected: state.present.editorialPlan, chapterId: chapter_id, comparisonId, variantId,
+  });
+  choose(proposed.variants[1].id);
+  assert.equal((await runner.run('get_edit_plan', { chapter_id })).chapter.rough_cut.selection.variant.title, 'Question first');
+  const saved = JSON.stringify(state.present.editorialPlan);
+  assert.ok(!saved.includes('/tmp/chapter-previews') && !saved.includes(proposed.frames[0].id), 'only portable preview IDs appear in the project');
+  const reloaded = normalizeProject(JSON.parse(JSON.stringify(state.present)));
+  const read = createToolRunner({ ...ctx, getProject: () => reloaded });
+  const reopened = (await read.run('get_edit_plan', { chapter_id })).chapter.rough_cut.selection;
+  assert.deepEqual(reopened.variant.shots, [second, first]);
+  assert.deepEqual(reopened.beats, [beat]);
+  assert.deepEqual(reopened.variant.beat_timing, proposed.variants[1].beat_timing);
+  const refreshed = await review.run('propose_chapter_rough_cuts', { plan_id, chapter_id, comparison_id: proposed.comparison_id, focus_beat_ids: [beat.id] });
+  assert.ok(refreshed.ok, refreshed.error);
+  assert.equal(refreshed.variants[1].id, proposed.variants[1].id);
+  assert.notEqual(refreshed.variants[1].preview_path, proposed.variants[1].preview_path);
+  const updated = (await runner.run('get_edit_plan', { chapter_id })).chapter.rough_cut;
+  assert.equal(updated.selection.variant.preview_id, updated.comparison.variants[1].preview_id);
+  failSecond = true;
+  assert.match((await review.run('propose_chapter_rough_cuts', args)).error, /Draft render failed/);
+  assert.deepEqual((await runner.run('get_edit_plan', { chapter_id })).chapter.rough_cut, updated,
+    'a partial render cannot replace the visible pair or the saved choice');
+  dispatch({ type: 'setProject', patch: { background: '#123456' } });
+  choose(proposed.variants[0].id);
+  const stale = (await runner.run('get_edit_plan', { chapter_id })).chapter.rough_cut.selection.variant;
+  assert.ok(stale.stale);
+  assert.equal(stale.id, proposed.variants[1].id, 'a stale preview cannot replace the saved decision');
+  dispatch({ type: 'undo' });
+
+  const choice = { plan_id, chapter_id, comparison_id: proposed.comparison_id, variant_id: proposed.variants[0].id, reason: 'Lead with the answer.' };
+  assert.equal((await runner.run('choose_chapter_rough_cut', choice)).approval_required, true);
+  const auto = createToolRunner({ ...ctx, getEditorialMode: () => 'autonomous' });
+  assert.equal((await auto.run('choose_chapter_rough_cut', choice)).approval_required, true, 'a user choice stays authoritative in Autonomous mode');
+  const sessionBefore = state.present, priorHistory = state.past.length;
+  const placement = { plan_id, chapter_id, variant_id: proposed.variants[1].id, start_sec: 0 };
+  assert.match((await runner.run('apply_chapter_rough_cut', placement)).error, /overlaps existing picture/);
+  assert.equal(state.present, sessionBefore);
+  const appended = await runner.run('apply_chapter_rough_cut', { ...placement, start_sec: exportDuration(sessionBefore) });
+  assert.ok(appended.ok, appended.error);
+  assert.equal(state.past.length, priorHistory + 1);
+  assert.deepEqual(state.present.videoClips.slice(-2).map(c => [c.in, c.out, c.muted]), [[0, 1, true], [6, 8, true]]);
+  assert.deepEqual(state.present.audioClips.filter(c => c.id === appended.narration_clip_id).map(c => [c.start, c.in, c.out]),
+    [[appended.start_sec, 1, 3]]);
+  assert.equal(appended.beat_timing[0].cue_sec, appended.start_sec + .5);
+  assert.ok(Math.abs(appended.beat_timing[0].visible_start_sec - (appended.start_sec + 1.1)) < 1e-6);
+  dispatch({ type: 'undo' });
+  assert.deepEqual(state.present.videoClips, sessionBefore.videoClips);
+  assert.ok((await runner.run('get_edit_plan', { chapter_id })).chapter.rough_cut.selection);
+
+  const later = { id: 'kept-shot', mediaId: 'm', in: 10, out: 14, speed: 1 };
+  const elsewhere = { past: [], future: [], present: { ...state.present, videoClips: [newGap('empty', 5), later] } };
+  let gapState = elsewhere;
+  const gapRunner = createToolRunner({ ...ctx, getProject: () => gapState.present, dispatch: action => { gapState = historyReducer(gapState, action); } });
+  const filled = await gapRunner.run('apply_chapter_rough_cut', { ...placement, start_sec: 1 });
+  assert.ok(filled.ok, filled.error);
+  assert.deepEqual(videoLayout(gapState.present.videoClips).map(row => [row.start, row.end]), [[0, 1], [1, 2], [2, 4], [4, 5], [5, 9]]);
+  assert.deepEqual(gapState.present.videoClips.at(-1), later);
+  const replacement = await auto.run('propose_edit_plan', { goal: 'Replace user-approved brief', hook: 'A new hook', story: [{ note: 'New opening' }] });
+  assert.equal(replacement.status, 'awaiting_approval');
+  assert.equal((await auto.run('set_project', { name: 'Too early' })).approval_required, true);
+  dispatch({ type: 'resolveEditorialPlan', projectId: state.present.id, expected: state.present.editorialPlan, planId: replacement.plan_id, approve: false });
+});
+
+await check('CraftAI can authorize a new brief and edit in the same Autonomous request', async () => {
+  let active = base(), step = 0;
+  const { runAgent } = await import('../../../src/features/agent/runAgent.js');
+  const reply = calls => ({ ok: true, calls, text: calls.length ? '' : 'Done.',
+    content: { role: 'model', parts: calls.length ? calls.map(functionCall => ({ functionCall })) : [{ text: 'Done.' }] } });
+  const script = [
+    [{ name: 'load_tools', args: { groups: ['editorial'] } }],
+    [{ name: 'propose_edit_plan', args: { goal: 'Tighten the edit', hook: 'Lead with the question', story: [{ note: 'Open on the strongest line' }] } }],
+    [{ name: 'set_project', args: { name: 'Autonomous edit' } }],
+    [],
+  ];
+  const run = await runAgent({ contents: [], requestId: 'auto-craftai', isCanceled: () => false, onEvent() {},
+    ctx: { ...ctx, getEditorialMode: () => 'autonomous', getProject: () => active.present,
+      dispatch: action => { active = historyReducer(active, action); }, api: { agentStep: async ({ system }) => {
+        assert.match(system, /Editorial approval mode: autonomous/);
+        return reply(script[step++]);
+      } } },
+  });
+  assert.ok(!run.error, run.error?.error);
+  assert.equal(active.present.editorialPlan.approved.approved_by, 'autonomous');
+  assert.equal(active.present.editorialPlan.proposal, null);
+  assert.equal(active.present.name, 'Autonomous edit');
 });
 
 await check('critique_edit reports loudness, music level, caption speed and pacing', async () => {
@@ -170,6 +357,35 @@ await check('critique flags gaps, a static opening and captions outside the safe
   for (const code of ['gap', 'hook', 'static', 'caption_safe_area']) assert.ok(codes.includes(code), code);
 });
 
+await check('an opening graphic title qualifies; decorative, hidden and off-canvas overlays do not', async () => {
+  const { scoreEvalCase } = await import('../../../src/features/agent/evalScore.js');
+  const title = { id: 'opening', mediaId: 'graphic', start: .5, in: 0, out: 2 };
+  const graphic = { id: 'graphic', type: 'video', name: 'Countdown opening title', graphic: { code: '<svg><text>Opening</text></svg>' } };
+  const base = {
+    ...emptyProject(), width: 1080, height: 1920,
+    media: [{ id: 'footage', type: 'video', duration: 10 }, graphic],
+    videoClips: [{ id: 'shot', mediaId: 'footage', in: 0, out: 10 }],
+    overlayClips: [title],
+  };
+  const review = critiqueProject(base);
+  assert.deepEqual(review.metrics.opening_title, { clip_id: 'opening', kind: 'graphic', start_sec: .5 });
+  assert.ok(!review.issues.some(i => i.code === 'hook'));
+  const expect = { hook_title: true };
+  assert.equal(scoreEvalCase(base, { expect }).expectations_passed, 1);
+  const past = { ...base, media: [base.media[0], { ...graphic, name: 'Channel logo' }] };
+  assert.equal(critiqueProject(past).metrics.opening_title, null);
+  assert.equal(scoreEvalCase(past, { expect }).expectations_passed, 0);
+  for (const patch of [
+    { graphicRole: 'decorative' }, { opacity: 0 }, { disabled: true }, { transform: { x: 2, y: 2, scale: 1 } }, { start: 2.9 },
+  ]) {
+    const review = critiqueProject({ ...base, overlayClips: [{ ...title, ...patch }] });
+    assert.equal(review.metrics.opening_title, null);
+    assert.ok(review.issues.some(i => i.code === 'hook'));
+  }
+  assert.equal(critiqueProject({ ...base, layerState: { 'overlay:0': { hidden: true } } }).metrics.opening_title, null);
+  assert.equal(critiqueProject({ ...past, overlayClips: [{ ...title, graphicRole: 'title' }] }).metrics.opening_title.kind, 'graphic');
+});
+
 await check('completion gate reports only structural issues the request introduced', () => {
   const p = { ...normalizeProject({}), fps: 30, width: 1920, height: 1080, media: [{ id: 'm', type: 'video', duration: 40, width: 1920, height: 1080 }],
     videoClips: [{ id: 'a', mediaId: 'm', in: 0, out: 6, speed: 1 }, { id: 'b', mediaId: 'm', in: 6, out: 9, speed: 1 }], textClips: [{ id: 't', text: 'Hook', start: 0, duration: 2 }] };
@@ -191,6 +407,39 @@ await check('one call normalizes every piece of a cut talking head; critique nam
   assert.equal(res.status, 'applied'); assert.equal(res.clips, ids.length);
   assert.ok(state.present.videoClips.filter(c => !c.gap).every(c => c.audioFx.loudnorm && c.audioFx.limit));
   assert.match((await runner.run('critique_edit', {})).issues.find(i => i.code === 'loudness').fix, /already on every speech clip/);
+});
+
+await check('imported narration is separate from overlapping music and unidentified audio', async () => {
+  const base = {
+    ...emptyProject(), media: [
+      { id: 'voice', name: 'Puck 01.wav', type: 'audio', duration: 4 },
+      { id: 'bed', name: 'Music Bed.m4a', type: 'audio', duration: 4 },
+      { id: 'unknown', name: 'Take 02.wav', type: 'audio', duration: 4 },
+    ],
+  };
+  let testState = { past: [], present: base, future: [] };
+  const audio = createToolRunner({ getProject: () => testState.present, settle: async () => {},
+    dispatch: action => { testState = historyReducer(testState, action); } });
+  const placed = await audio.run('add_media', { media_id: 'voice', as: 'audio', audio_role: 'narration' });
+  assert.equal(placed.audio_role, 'narration');
+  const unknown = await audio.run('add_media', { media_id: 'unknown', as: 'audio', start_sec: 0 });
+  const bed = await audio.run('add_media', { media_id: 'bed', as: 'audio', start_sec: 0 });
+  const clip = id => testState.present.audioClips.find(c => c.id === id);
+  // On a separate audio layer a bed can play beneath the same words.
+  const checkMix = project => critiqueProject(project, { loudness: { integrated_lufs: -20 } }).issues;
+  const p = { ...testState.present, audioClips: [
+    clip(placed.clip_id), { ...clip(bed.clip_id), start: 0, layer: 1 }, { ...clip(unknown.clip_id), start: 0, layer: 2 },
+  ] };
+  const issues = checkMix(p);
+  assert.match(issues.find(i => i.code === 'music_level').message, new RegExp(bed.clip_id));
+  const fix = issues.find(i => i.code === 'loudness').fix;
+  assert.ok(fix.includes(placed.clip_id) && !fix.includes(unknown.clip_id) && !fix.includes(bed.clip_id));
+  assert.ok(!checkMix({ ...p, audioClips: [p.audioClips[0], { ...p.audioClips[1], start: 8 }, p.audioClips[2]] }).some(i => i.code === 'music_level'));
+  assert.ok(!checkMix({ ...p, audioClips: p.audioClips.slice(0, 1).concat(p.audioClips[2]) }).some(i => i.code === 'music_level'));
+  assert.equal((await audio.run('set_audio_role', { clip_ids: [unknown.clip_id], audio_role: 'other' })).audio_role, 'other');
+  assert.equal(clip(unknown.clip_id).audioRole, 'other');
+  assert.equal((await audio.run('set_audio_role', { clip_ids: [unknown.clip_id], audio_role: 'auto' })).audio_role, 'auto');
+  assert.equal(clip(unknown.clip_id).audioRole, undefined);
 });
 
 await check('get_beats passes the selection and bounds long grids', async () => {

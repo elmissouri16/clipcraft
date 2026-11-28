@@ -2345,6 +2345,24 @@ button.save-state.error:hover { background: var(--hover); }
 .edit-plan .plan-story li:first-child { border-top: 0; }
 .edit-plan .plan-story time { flex: none; min-width: 74px; color: #c4b5fd; font-variant-numeric: tabular-nums; font-size: 11px; }
 .edit-plan .plan-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.pilot-saved-plan { margin: 8px 0 4px; }
+.pilot-saved-plan > summary { color: var(--text); cursor: pointer; }
+.edit-plan .plan-story small { color: var(--text-3); }
+.chapter-rough-cuts { margin: 10px 0 4px; border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; }
+.chapter-rough-cuts > summary, .rough-cut-shots > summary, .rough-cut-beats > summary { cursor: pointer; overflow-wrap: anywhere; }
+.chapter-rough-cuts > summary > span { display: block; color: var(--text-3); margin-top: 3px; }
+.rough-cut-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px; margin-top: 10px; }
+.rough-cut-option { min-width: 0; padding: 10px; border-radius: var(--r-md); background: var(--surface-2); overflow-wrap: anywhere; }
+.rough-cut-option h4 { margin: 0; font-size: 13px; }
+.rough-cut-option p, .rough-cut-narration { margin: 4px 0 8px; }
+.rough-cut-option .pilot-output video { max-height: 160px; margin: 0; }
+.rough-cut-apply { margin-top: 8px; }
+.rough-cut-apply p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.pilot-approval-mode { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--border); color: var(--text-2); }
+.rough-cut-shots, .rough-cut-beats { margin: 8px 0; }
+.rough-cut-shots ol, .rough-cut-beats ul { padding-inline-start: 20px; margin: 6px 0; }
+.rough-cut-shots time, .rough-cut-beat-timing { display: block; color: var(--text-3); font-size: 11px; }
+.rough-cut-beats li + li { margin-top: 8px; }
 .video-clip-picks { margin: 10px 0; min-width: 0; }
 .video-clip-picks > header { display: flex; align-items: center; gap: 7px; color: var(--text); }
 .video-index-coverage, .video-picks-note { margin: 6px 0; color: var(--text-3); font-size: 11px; line-height: 1.5; }

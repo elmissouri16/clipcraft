@@ -13,7 +13,7 @@ module.exports = async (win, app, dir) => {
   execFileSync(ff.ffmpegPath, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=12:d=24', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=24', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', source]);
   const media = { ...await ff.probe(source), path: source, id: 'recording', name: 'Gameplay session.mp4' };
   const fixture = name => ({ id: 'discovery-' + name, name: 'Source discovery check', ratio: '16:9', width: 320, height: 180, fps: 12, media: [media], videoClips: [{ id: 'existing', mediaId: media.id, in: 0, out: 2, speed: 1 }], overlayClips: [], audioClips: [], textClips: [], effectClips: [] });
-  let steps = [], position = 0, responses = [], provider = '', indexId, candidate, review, pick, adding = false;
+  let steps = [], position = 0, responses = [], provider = '', indexId, candidate, review, pick, adding = false, mcp;
   const latest = name => responses.filter(r => r.name === name).at(-1)?.result;
   const discoverySteps = () => [
     ['load_tools', () => ({ groups: ['discovery'] })],
@@ -84,6 +84,95 @@ module.exports = async (win, app, dir) => {
       check(`${provider}: the chosen clip is a single Undo`, await q('window.__fve.history().past.length===1'));await q('window.__fve.dispatch({type:"undo"})');check(`${provider}: Undo preserves the original edit`, await q('window.__fve.rawProject().videoClips.length===1&&window.__fve.rawProject().videoClips[0].out===2'));
       check(`${provider}: no failed tool cards`, !await q('!!document.querySelector(".pilot-error")'));result.providers.push(name);
     }
+    await q(`window.__fve.load(${JSON.stringify(fixture('external'))})`);
+    const { port } = settings.getExternalAgents();
+    const enabled = await q('window.api.externalSetEnabled(true)');
+    assert.ok(enabled.ok, enabled.error);
+    const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+    const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+    mcp = new Client({ name: 'Source evidence fixture', version: '1.0' });
+    await mcp.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: { headers: { Authorization: `Bearer ${settings.externalToken()}` } },
+    }));
+    const external = async (name, args = {}) => {
+      const response = await mcp.callTool({ name, arguments: args });
+      const value = JSON.parse(response.content.find(p => p.type === 'text').text);
+      assert.ok(!response.isError && !value.error, `${name}: ${JSON.stringify(value)}`);
+      return { value, images: response.content.filter(p => p.type === 'image').length };
+    };
+    const status = external('get_status');
+    await until('!!document.querySelector(".external-approve")');
+    await q(`[...document.querySelectorAll('.external-approve button')].find(b => b.textContent === 'Allow').click()`);
+    await status;
+    const sourceArgs = { media_id: media.id, index_id: indexId };
+    const moments = await external('find_video_moments', { ...sourceArgs, start_sec: 10, end_sec: 12, clip_length_sec: 2, limit: 1 });
+    const short = moments.value.candidates[0] || moments.value.exploration[0];
+    check('external agent can find a two-second source insert', short?.start_sec === 10 && short?.end_sec === 12);
+    const found = await external('review_video_moment', { ...sourceArgs, moment_id: short.moment_id, start_sec: short.start_sec, end_sec: short.end_sec });
+    check('external agent sees all six original source images', found.images === 6);
+    await external('add_text', { text: 'A new timeline title', start_sec: 0, duration_sec: 1 });
+    check('an intervening external edit changes the timeline', await q('window.__fve.rawProject().textClips.some(c => c.text === "A new timeline title")'));
+    for (let i = 0; i < 8; i++) {
+      await external('inspect_frames', { source: 'media', media_id: media.id, source_times_sec: [0, 1, 2, 3, 4, 5] });
+    }
+    const selected = await external('propose_video_clips', { ...sourceArgs, picks: [{
+      review_id: found.value.review_id, frame_ids: found.value.frame_ids,
+      title: 'A gameplay passage', reason: 'The source frames show a moving pattern.', confidence: 'low',
+    }] });
+    check('external agent can propose the same reviewed range after a timeline edit and 48 later captures',
+      selected.value.picks[0].start_sec === 10 && selected.value.picks[0].end_sec === 12);
+
+    const voice = path.join(dir, 'Puck 01.wav'), bed = path.join(dir, 'Untitled bed.wav');
+    for (const [file, frequency] of [[voice, 440], [bed, 120]]) {
+      execFileSync(ff.ffmpegPath, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `sine=frequency=${frequency}:d=2`, file]);
+    }
+    const importedVoice = await external('import_media', { paths: [voice], as: 'audio', audio_role: 'narration' });
+    const importedBed = await external('import_media', { paths: [bed], as: 'audio' });
+    const voiceId = importedVoice.value.clips[0].clip_id, bedId = importedBed.value.clips[0].clip_id;
+    await external('set_audio_role', { clip_ids: [bedId], audio_role: 'music' });
+    const label = await q(`window.__fve.rawProject().audioClips.find(c => c.id === ${JSON.stringify(voiceId)}).audioRole`);
+    check('external import and role editing label narration and music on the timeline',
+      label === 'narration' && await q(`window.__fve.rawProject().audioClips.find(c => c.id === ${JSON.stringify(bedId)}).audioRole`) === 'music');
+    await external('set_volume', { clip_id: 'existing', volume: 0 });
+    await external('set_volume', { clip_id: voiceId, volume: .5 });
+    await external('set_volume', { clip_id: bedId, volume: .2 });
+    const mix = await external('critique_edit', { speech: 'none' });
+    const loudness = mix.value.issues.find(i => i.code === 'loudness');
+    result.audioReview = { metrics: mix.value.metrics, checked: mix.value.checked, loudness };
+    check('real audio mix recommendations target the imported narration for speech normalization',
+      loudness?.fix.includes(voiceId) && !loudness.fix.includes(bedId) && mix.value.checked.loudness);
+    await q(`window.__fve.load(${JSON.stringify({ ...fixture('narration-first'), videoClips: [], layerState: { 'audio:0': { ripple: true } } })})`);
+    const narration = await external('import_media', { paths: [voice], as: 'audio', audio_role: 'narration', start_sec: .25 });
+    const beforePictures = await q('window.__fve.rawProject()');
+    check('narration starts first and creates temporary picture coverage',
+      narration.value.clips[0].audio_role === 'narration' && beforePictures.videoClips[0].agentCoverage === true);
+    const pickArgs = { ...sourceArgs, pick_id: selected.value.picks[0].pick_id };
+    const openingShot = await external('add_video_clip', pickArgs);
+    const firstPicture = await q('window.__fve.rawProject()');
+    check('a reviewed shot starts at zero over the narration and leaves only the uncovered tail',
+      openingShot.value.start_sec === 0 && openingShot.value.end_sec === 2 && firstPicture.videoClips[0].id === openingShot.value.clip_id
+      && firstPicture.videoClips[1]?.agentCoverage === true && Math.abs(await q('window.__fve.duration()') - 2.25) < .001);
+    const followingShot = await external('add_video_clip', pickArgs);
+    const withPictures = await q('window.__fve.rawProject()');
+    check('the next shot fills the tail without shifting narration even with Ripple on',
+      followingShot.value.start_sec === 2 && followingShot.value.end_sec === 4 && withPictures.videoClips.every(clip => !clip.gap)
+      && JSON.stringify(withPictures.audioClips) === JSON.stringify(beforePictures.audioClips));
+    const caption = { id: 'timed-caption', caption: true, text: 'They lived', start: .25, duration: .6, highlight: { mode: 'single' },
+      word_timing: 'measured', words: [{ text: 'They', start: 0, end: .02, timing: 'measured' },
+        { text: 'lived', start: .02, end: .6, timing: 'measured' }] };
+    await q(`window.__fve.load(${JSON.stringify({ ...fixture('caption-correction'), fps: 30, textClips: [caption] })})`);
+    const corrected = await external('edit_caption_words', { clip_id: caption.id, replacements: [{ word_index: 1, text: 'lift' }] });
+    const editedCaption = (await q('window.__fve.rawProject()')).textClips.find(c => c.id === caption.id);
+    check('external agent corrects one caption word without changing the measured timings',
+      corrected.value.preserved_timing && editedCaption.text === 'They lift' && editedCaption.word_timing === 'measured'
+      && JSON.stringify(editedCaption.words.map(({ start, end }) => [start, end])) === JSON.stringify(caption.words.map(({ start, end }) => [start, end])));
+    const captionReview = await external('critique_edit', { speech: 'none', measure_loudness: false });
+    check('agent review reports the display adjustment for the corrected cue',
+      captionReview.value.metrics.caption_word_playback.adjusted_word_changes === 1);
+    await mcp.close();
+    mcp = null;
+    await q('window.api.externalDisconnect()');
+    await q('window.api.externalSetEnabled(false)');
     // Stop a real long source scan after a completed chunk; resume through IPC.
     settings.save({ provider: 'ollama' });provider = 'cancel';adding = false;position = 0;responses = [];
     const longFile = path.join(dir, 'long.mp4');execFileSync(ff.ffmpegPath, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=120', '-c:v', 'libx264', '-preset', 'ultrafast', longFile]);
@@ -98,6 +187,6 @@ module.exports = async (win, app, dir) => {
     check('indexing cancellation never changes the timeline', await q('window.__fve.rawProject().videoClips.length===0&&window.__fve.history().past.length===0'));
     check('no renderer exceptions', !result.errors.length);result.ok = true;
   } catch (error) { result.error = error.stack;result.body = await q('document.body.textContent').catch(() => '');fs.writeFileSync(path.join(dir, 'failure.png'), (await win.capturePage()).toPNG()); }
-  finally { ai.agentStep = original.step;local.runEditorNative = original.native;local.status = original.status; }
+  finally { ai.agentStep = original.step;local.runEditorNative = original.native;local.status = original.status;await mcp?.close().catch(() => {}); }
   fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 2));console.log(JSON.stringify({ ok: result.ok, checks: result.checks, error: result.error, dir }));app.exit(result.ok ? 0 : 1);
 };

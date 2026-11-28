@@ -9,9 +9,11 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { historyReducer, normalizeProject } from '../../../src/state/store.js';
 import { createToolRunner } from '../../../src/features/agent/tools.js';
+import { captureVisualReview, nextVisualSamples } from '../../../src/features/agent/visualVerification.js';
 
 const require = createRequire(import.meta.url);
 const { AgentFrames, sheetLayout } = require('../../../electron/agents/agentFrames.cjs');
+const { frameIds } = require('../../../electron/agents/toolResult.cjs');
 const { ffmpegPath } = require('../../../electron/media/ffmpeg.cjs');
 const checks = [];
 const check = async (name, fn) => { await fn(); checks.push(name); };
@@ -88,13 +90,32 @@ try {
     assert.equal(r.sheet_id, undefined); assert.equal(r.frames.length, 2); assert.ok(!r.error);
   });
 
-  // Both completion paths and the API transport ask for and send the sheet.
-  const runAgentSource = fs.readFileSync(new URL('../../../src/features/agent/runAgent.js', import.meta.url), 'utf8');
-  const nativeSource = fs.readFileSync(new URL('../../../src/features/agent/toolHost.js', import.meta.url), 'utf8'); // the native completion check (runNativeAgent uses it)
-  await check('API and native completion checks request sheets; the API sends the sheet ID', () => {
-    assert.match(runAgentSource, /runner\.run\('inspect_frames', \{ times_sec, sheet: true \}\)/);
-    assert.match(runAgentSource, /frameIds = result\.sheet_id \? \[result\.sheet_id\]/);
-    assert.match(nativeSource, /runner\.run\('inspect_frames', \{ times_sec, sheet: true \}\)/);
+  const capture = (times, sheet = true, revision = 'r1') => {
+    const frames = times.map(t => ({ id: `frame-${t}`, time_sec: t, source: 'timeline' }));
+    return { frames, revision, ...(sheet && times.length > 1 ? { sheet_id: `sheet-${times[0]}`,
+      sheet_cells: frames.map(({ id, time_sec }, index) => ({ cell: index + 1, id, time_sec })) } : {}) };
+  };
+  await check('completion sends several sheets and a single frame with exact timestamp metadata', async () => {
+    const times = Array.from({ length: 13 }, (_, index) => index + .125);
+    const captured = await captureVisualReview(times, async group => capture(group), 'r1');
+    assert.deepEqual(captured.frames.map(frame => frame.time_sec), times);
+    assert.deepEqual(captured.review_images.map(image => image.cells?.map(cell => cell.time_sec)), [times.slice(0, 6), times.slice(6, 12), undefined]);
+    assert.deepEqual(frameIds('complete_edit', captured), ['sheet-0.125', 'sheet-6.125', 'frame-12.125']);
+    assert.equal(nextVisualSamples(Array.from({ length: 30 }, (_, time) => ({ time }))).length, 24);
+  });
+  await check('a failed sheet uses the remaining attachments and withholds the other frames', async () => {
+    const times = Array.from({ length: 18 }, (_, time) => time);
+    const captured = await captureVisualReview(times, async group => capture(group, group[0] === 0), 'r1');
+    assert.equal(captured.review_images.length, 6);
+    assert.deepEqual(captured.frames.map(frame => frame.time_sec), times.slice(0, 11));
+    assert.deepEqual(frameIds('complete_edit', captured), ['sheet-0', 'frame-6', 'frame-7', 'frame-8', 'frame-9', 'frame-10']);
+  });
+  await check('late capture errors or stale revisions leave the batch unverified', async () => {
+    const times = [0, 1, 2, 3, 4, 5, 6];
+    const failed = await captureVisualReview(times, async group => group[0] ? { error: 'Capture failed' } : capture(group), 'r1');
+    assert.deepEqual(failed, { error: 'Capture failed' });
+    const stale = await captureVisualReview(times, async group => capture(group, true, group[0] ? 'r2' : 'r1'), 'r1');
+    assert.match(stale.error, /changed/);
   });
   console.log(`${checks.length} contact sheet checks passed`);
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }

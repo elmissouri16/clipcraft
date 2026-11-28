@@ -3,6 +3,7 @@
 // expectations, so prompt/tool changes can be compared run against run.
 import { exportDuration } from '../../state/store.js';
 import { critiqueProject, findFillers, findRetakes } from './editorial.js';
+import { audibleAudioRows } from './audioRoles.js';
 
 const r1 = n => Math.round(n * 10) / 10;
 const finite = n => typeof n === 'number' && Number.isFinite(n);
@@ -17,11 +18,8 @@ export function scoreEvalCase(project, { words = null, loudness = null, expect =
   if (finite(expect.min_duration_sec)) add(`at least ${expect.min_duration_sec} s`, duration >= expect.min_duration_sec, r1(duration));
   if (finite(expect.max_duration_sec)) add(`at most ${expect.max_duration_sec} s`, duration <= expect.max_duration_sec, r1(duration));
   if (expect.captions) add('captions present', (project.textClips || []).some(c => c.caption && !c.disabled));
-  if (expect.hook_title) add('hook title in the first 3 s', (project.textClips || []).some(c => !c.caption && !c.disabled && c.start < 3));
-  if (expect.music) {
-    const tts = new Set((project.media || []).filter(m => m.origin === 'tts').map(m => m.id));
-    add('music bed present', (project.audioClips || []).some(c => !c.disabled && !tts.has(c.mediaId)));
-  }
+  if (expect.hook_title) add('hook title in the first 3 s', critique.metrics.opening_title);
+  if (expect.music) add('music bed present', audibleAudioRows(project).some(({ role }) => role === 'music'));
   if (finite(expect.max_fillers)) add(`at most ${expect.max_fillers} fillers`, Array.isArray(words) && findFillers(words).length <= expect.max_fillers, Array.isArray(words) ? findFillers(words).length : 'no transcript');
   if (finite(expect.max_retakes)) add(`at most ${expect.max_retakes} retakes`, Array.isArray(words) && findRetakes(words).filter(r => r.kind !== 'stutter').length <= expect.max_retakes, Array.isArray(words) ? findRetakes(words).filter(r => r.kind !== 'stutter').length : 'no transcript');
   if (finite(expect.min_score)) add(`critique score ≥ ${expect.min_score}`, critique.score >= expect.min_score, critique.score);

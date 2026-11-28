@@ -16,7 +16,7 @@ function registerSourceDiscovery({ ipcMain, root, withAgentJob, agentFrames, tra
       case 'transcript': return service.transcript(media, req.index_id, req.options);
       case 'find': return service.find(media, req.index_id, req.options);
       case 'review': return service.review(media, req, { owner, signal });
-      case 'propose': return service.propose(media, req, { owner, evidence: ids => agentFrames.evidence(event.sender.id, ids, scope) });
+      case 'propose': return service.propose(media, req, { owner, evidence: ids => agentFrames.sourceEvidence(event.sender.id, ids, scope) });
       case 'pick': return service.pick(media, req.index_id, req.pick_id);
       default: throw Error('Unknown source discovery action.');
     }

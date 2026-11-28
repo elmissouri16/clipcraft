@@ -5,7 +5,9 @@
 import { cutRanges, exportDuration, renderable } from '../../state/store.js';
 import { audioRevision } from './context.js';
 import { transcriptWords, sentences, findFillers, findRetakes, wordCuts, remapWords, hookCandidates, critiqueProject } from './editorial.js';
+import { audibleAudioRows, speechAudioRows } from './audioRoles.js';
 import { EDIT_GUIDE, EDIT_WORKFLOW, GUIDE_TOPICS } from './editGuide.js';
+import { CHAPTER_STATUSES, chapterRoughCuts, editorialPlanView, normalizePlan, updateChapterCheckpoint, validPlan } from '../../../shared/editorialPlan.mjs';
 
 const S = { type: 'STRING' }, N = { type: 'NUMBER' }, B = { type: 'BOOLEAN' }, I = { type: 'INTEGER' };
 const SPEECH = { language: { ...S, description: 'en, ar, fr, es...; default auto' }, source: { ...S, enum: ['all', 'video', 'overlay', 'audio'] }, clip_ids: { type: 'ARRAY', items: S } };
@@ -29,7 +31,7 @@ function retakeIds(list, words) {
 export const EDITORIAL_DECLARATIONS = [
   { name: 'edit_guide', description: `Editor playbook. topic: workflow (the step-by-step editing process), principles, or a genre recipe: ${GUIDE_TOPICS.filter(t => t !== 'principles').join(', ')}. Read workflow + the matching genre before any full edit or restructure.`,
     parameters: { type: 'OBJECT', properties: { topic: { ...S, enum: ['workflow', ...GUIDE_TOPICS] } }, required: ['topic'] } },
-  { name: 'log_footage', description: 'Log the footage like an assistant editor: transcribes once (cached), splits speech into timed sentences, links each to its visual shot, and flags filler words, retakes/false starts and hook candidates. Start every substantial edit here. Paginated sentences (offset/limit).',
+  { name: 'log_footage', description: 'Log timed sentences, shots, fillers, retakes and potential hooks using cached transcription. Start substantial edits here. Page sentences with offset/limit.',
     parameters: { type: 'OBJECT', properties: { ...SPEECH, include_scenes: B, offset: I, limit: I }, required: [] } },
   { name: 'remove_fillers', description: 'Cut filler words (um, uh, euh, امم…) between the real pauses around them (audio-checked edges), rippling all tracks. Fillers spoken together with a word are skipped with a reason. discourse true also removes discourse markers (you know, I mean, like, يعني…) — only when the user wants a tight edit. Words with estimated timing are skipped unless allow_estimated. dry_run lists cuts without editing.',
     parameters: { type: 'OBJECT', properties: { ...SPEECH, ...RANGE, discourse: B, allow_estimated: B, handle_sec: N, dry_run: B }, required: [] } },
@@ -37,35 +39,30 @@ export const EDITORIAL_DECLARATIONS = [
     parameters: { type: 'OBJECT', properties: { ...SPEECH, kinds: { type: 'ARRAY', items: { ...S, enum: ['restart', 'restart_cue', 'stutter'] } }, retake_ids: { type: 'ARRAY', items: S }, allow_estimated: B, dry_run: B }, required: [] } },
   { name: 'find_highlights', description: 'Rank sentences that could open the video or stand alone as a short (question, numbers, strong words, clean start). With clip_length_sec, also returns ready keep_ranges windows that start on a candidate and end on a sentence boundary. Heuristic candidates: read their text and judge them before using.',
     parameters: { type: 'OBJECT', properties: { ...SPEECH, limit: I, clip_length_sec: N }, required: [] } },
-  { name: 'propose_edit_plan', description: 'Show the user an edit plan card before a substantial edit. After calling it, stop and ask the user to approve or change the plan; do not edit until they approve. Skip it for small fixes, when the user said to go ahead, or when continuing an approved plan.',
+  { name: 'propose_edit_plan', description: 'Save an edit brief. Follow the approval status returned. Skip for small fixes or when the user already approved the brief.',
     parameters: { type: 'OBJECT', properties: {
-      goal: S, platform: { ...S, enum: PLATFORMS }, target_duration_sec: N, hook: S,
-      story: { type: 'ARRAY', maxItems: 20, items: { type: 'OBJECT', properties: { start_sec: N, end_sec: N, note: S }, required: ['note'] } },
+      goal: S, audience: S, promise: S, platform: { ...S, enum: PLATFORMS }, target_duration_sec: N, hook: S,
+      story: { type: 'ARRAY', maxItems: 20, items: { type: 'OBJECT', properties: { title: S,
+        start_sec: { ...N, description: 'Proposed position in the edited timeline' }, end_sec: N, note: S,
+        evidence: { type: 'ARRAY', maxItems: 8, items: { type: 'OBJECT', properties: { media_id: S, ...RANGE, note: S }, required: ['media_id', 'start_sec', 'end_sec'] } },
+      }, required: ['note'] } },
       cuts: { type: 'ARRAY', maxItems: 12, items: S }, visuals: { type: 'ARRAY', maxItems: 12, items: S },
       audio: { type: 'ARRAY', maxItems: 8, items: S }, captions: S, questions: { type: 'ARRAY', maxItems: 4, items: S },
     }, required: ['goal', 'hook', 'story'] } },
-  { name: 'critique_edit', description: 'Review the current edit like a senior editor: black gaps, pacing (time without visual change), hook in the first 3 s, remaining fillers/retakes/dead air, caption reading speed and safe area, title readability, music level under speech, loudness and true peak, transitions and target duration. Returns a 0–100 score and issues with time and fix. Fix high/medium issues before finishing.',
+  { name: 'get_edit_plan', description: 'Read the saved brief, approval and chapter progress. Use chapter_id for one chapter’s details and optionally plan_id to select a pending or approved plan. Source evidence times refer to the original media.',
+    parameters: { type: 'OBJECT', properties: { chapter_id: S, plan_id: S } } },
+  { name: 'update_chapter_checkpoint', description: 'Save one chapter’s progress against the approved plan. For ready_for_review or reviewed supply the current timeline range. Use reviewed only after inspecting the chapter and include what was actually reviewed. Use missing to record footage, decisions or review still needed.',
+    parameters: { type: 'OBJECT', properties: { plan_id: S, chapter_id: S, status: { ...S, enum: CHAPTER_STATUSES },
+      ...RANGE, note: S, missing: { type: 'ARRAY', maxItems: 8, items: S },
+    }, required: ['plan_id', 'chapter_id', 'status'] } },
+  { name: 'critique_edit', description: 'Score the timeline for gaps, pacing, hook, fillers, retakes, silence, text legibility, speech/music balance, loudness, transitions and duration. Issues include times and fixes. Address high/medium issues.',
     parameters: { type: 'OBJECT', properties: { platform: { ...S, enum: PLATFORMS }, target_duration_sec: N, measure_loudness: B, speech: { ...S, enum: ['cached', 'transcribe', 'none'], description: 'cached (default) reuses this request’s transcript; transcribe refreshes it' } }, required: [] } },
-  { name: 'get_beats', description: 'Beat grid of the music (or selected sources) in timeline seconds: bpm, beats, downbeats (bar starts), accents (strong hits). Cut, zoom or pop text on the beat; select music with clip_ids and source audio.',
+  { name: 'get_beats', description: 'Music BPM, beats, bar starts and accents in timeline seconds. Select music with clip_ids and source audio.',
     parameters: { type: 'OBJECT', properties: { clip_ids: { type: 'ARRAY', items: S }, source: { ...S, enum: ['all', 'video', 'overlay', 'audio'] }, ...RANGE }, required: [] } },
 ];
 export const EDITORIAL_TOOL_NAMES = EDITORIAL_DECLARATIONS.map(t => t.name);
 
-const clean = (value, max = 400) => typeof value === 'string' ? value.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '';
-const list = (value, max, len = 200) => Array.isArray(value) ? value.map(v => clean(v, len)).filter(Boolean).slice(0, max) : [];
-
-// A sanitized, display-safe plan for the chat card.
-export function normalizePlan(a = {}) {
-  const num = v => Number.isFinite(v) && v >= 0 ? r2(v) : undefined;
-  return {
-    goal: clean(a.goal, 300), platform: PLATFORMS.includes(a.platform) ? a.platform : undefined, target_duration_sec: num(a.target_duration_sec),
-    hook: clean(a.hook, 300),
-    story: (Array.isArray(a.story) ? a.story : []).slice(0, 20).map(s => ({ start_sec: num(s?.start_sec), end_sec: num(s?.end_sec), note: clean(s?.note, 240) })).filter(s => s.note),
-    cuts: list(a.cuts, 12), visuals: list(a.visuals, 12), audio: list(a.audio, 8), captions: clean(a.captions, 240), questions: list(a.questions, 4, 240),
-  };
-}
-
-export function createEditorialTools({ project, dispatch, after, api, requestId, speech, sceneData, settle, isCanceled }) {
+export function createEditorialTools({ project, dispatch, after, api, requestId, speech, sceneData, settle, isCanceled, savePlan, externalEditor, getEditorialMode }) {
   // The words this request knows for the current audible timeline. After our
   // own cuts they are remapped instead of transcribing again.
   let known = null;
@@ -100,12 +97,10 @@ export function createEditorialTools({ project, dispatch, after, api, requestId,
     const eligible = spans.filter(s => allow_estimated || !s.estimated);
     if (!eligible.length) return { cuts: [], skipped, boundaries: 'audio' };
     // Snap edges on the speech itself: a music bed fills the pauses between words.
-    // Without an explicit selection, use the picture tracks and generated narration.
+    // Without an explicit selection, prefer identified narration.
     let sel = known ? { source: known.source, clip_ids: known.clip_ids } : selection(a);
     if (sel.source === 'all' && !sel.clip_ids?.length) {
-      const p = project(), media = id => p.media.find(m => m.id === id);
-      const speech = [...p.videoClips.filter(c => !c.gap && (media(c.mediaId)?.hasAudio || media(c.mediaId)?.type === 'audio')), ...(p.overlayClips || []).filter(c => media(c.mediaId)?.hasAudio),
-        ...(p.audioClips || []).filter(c => media(c.mediaId)?.origin === 'tts')].filter(c => !c.muted && !c.disabled).map(c => c.id);
+      const speech = speechAudioRows(audibleAudioRows(project())).map(({ clip }) => clip.id);
       if (speech.length) sel = { source: 'all', clip_ids: speech };
     }
     const res = await api.agentRefineCuts(renderable(project()), { requestId, ...sel, language: known?.language, spans: eligible.map(s => ({ start: s.start, end: s.end,
@@ -227,9 +222,66 @@ export function createEditorialTools({ project, dispatch, after, api, requestId,
 
     async propose_edit_plan(a = {}) {
       const plan = normalizePlan(a);
-      if (!plan.goal || !plan.hook || !plan.story.length) return { error: 'A plan needs goal, hook and at least one story step.' };
-      return { ok: true, status: 'awaiting_approval', plan,
-        note: 'The plan is shown to the user with Approve and Change buttons. End this turn now: summarize it in 1–2 sentences and ask for approval. Do not edit until the user approves.' };
+      if (!validPlan(plan)) return { error: 'A plan needs goal, hook and at least one story step.' };
+      if (!savePlan) return { ok: true, status: 'awaiting_approval', plan,
+        note: 'Review the proposed plan with the user before editing.' };
+      const p = project(), sources = new Map(p.media.map(m => [m.id, m]));
+      for (const chapter of plan.story) for (const source of chapter.evidence) {
+        const item = sources.get(source.media_id);
+        if (!item || item.type !== 'image' && Number.isFinite(item.duration) && source.end_sec > item.duration + 1e-6) {
+          return { error: 'Use project media IDs and source times inside the original media for chapter evidence.' };
+        }
+      }
+      const existing = p.editorialPlan?.approved;
+      if (existing && JSON.stringify(existing.plan) === JSON.stringify(plan) && !p.editorialPlan.proposal) {
+        return { ok: true, status: 'approved', plan_id: existing.id, plan, approved_by: existing.approved_by || 'user' };
+      }
+      const id = crypto.randomUUID(), protectedBrief = existing && existing.approved_by !== 'autonomous';
+      let autonomous = false;
+      await savePlan(p, base_signature => {
+        autonomous = getEditorialMode?.() === 'autonomous' && !protectedBrief;
+        const proposal = { id, base_signature, plan, source: externalEditor ? 'external' : 'craftai' };
+        return autonomous ? { version: 1, approved: { ...proposal, approved_by: 'autonomous' }, proposal: null, checkpoints: {} }
+          : { ...p.editorialPlan, version: 1, proposal };
+      });
+      if (autonomous) return { ok: true, status: 'approved', approved_by: 'autonomous', plan_id: id, plan,
+        note: 'The user enabled Autonomous editing. Follow the saved brief and continue through chapter edits and review.' };
+      return { ok: true, status: 'awaiting_approval', plan_id: id, plan,
+        note: protectedBrief
+          ? 'The current brief was approved by the user. Ask them to approve this replacement in the Agent panel before editing.'
+          : 'The proposal is saved. Ask the user to approve it in the Agent panel before editing.' };
+    },
+
+    get_edit_plan({ plan_id, chapter_id }) {
+      const p = project(), { approved, proposal, chapters } = editorialPlanView(p);
+      const withCuts = (chapter, detailed) => {
+        const cuts = p.editorialPlan?.rough_cuts?.[chapter.chapter_id];
+        if (!cuts) return chapter;
+        const selection = cuts.selection?.variant;
+        return { ...chapter, rough_cut: detailed ? chapterRoughCuts(p, chapter.chapter_id) : {
+          comparison_id: cuts.comparison?.id, ...(selection ? { selected_title: selection.title } : {}),
+        } };
+      };
+      if (plan_id || chapter_id) {
+        const entry = plan_id ? [approved, proposal].find(item => item?.id === plan_id) : approved || proposal;
+        if (!entry) return { error: 'No matching saved edit plan.' };
+        const story = entry === approved ? chapters.map(chapter => withCuts(chapter, chapter.chapter_id === chapter_id)) : entry.plan.story;
+        const chapter = story.find(item => item.chapter_id === chapter_id);
+        if (chapter_id && !chapter) return { error: 'No matching chapter in this plan.' };
+        const { story: _story, ...brief } = entry.plan;
+        return { ok: true, plan_id: entry.id, approval: entry === approved ? 'approved' : 'pending',
+          ...(entry === approved ? { approved_by: entry.approved_by || 'user' } : {}),
+          ...(entry === proposal ? { stale: entry.stale } : {}), ...brief, ...(chapter ? { chapter } : { story }) };
+      }
+      return { ok: true, editing_mode: getEditorialMode?.() || 'review', ...(approved ? { approved: { plan_id: approved.id, approved_by: approved.approved_by || 'user', ...approved.plan, story: chapters.map(chapter => withCuts(chapter, false)) } } : {}),
+        ...(proposal ? { pending: { plan_id: proposal.id, stale: proposal.stale, ...proposal.plan } } : {}) };
+    },
+
+    async update_chapter_checkpoint(args) {
+      const p = project();
+      const next = updateChapterCheckpoint(p, args);
+      await savePlan(p, () => next);
+      return { ok: true, plan_id: args.plan_id, chapter: editorialPlanView(project()).chapters.find(c => c.chapter_id === args.chapter_id) };
     },
 
     async critique_edit(a = {}) {

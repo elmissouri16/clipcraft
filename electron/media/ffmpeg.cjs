@@ -77,7 +77,7 @@ function lastPacketEnd(file, startTime) {
   });
 }
 
-function probe(file) {
+function probe(file, { includeVideoLength = false } = {}) {
   const ext = path.extname(file).slice(1).toLowerCase();
   return new Promise((resolve, reject) => {
     // A picture is decoded while it is probed (-count_frames costs nothing for one frame). A damaged
@@ -121,6 +121,10 @@ function probe(file) {
         container:info.format?.format_name??'',
         type: isImage ? 'image' : v ? 'video' : 'audio',
         duration,
+        ...(includeVideoLength && v ? {
+          videoFrameCount: Number(v.nb_frames) || null,
+          videoDuration: seconds(v.duration) || seconds(v.tags?.DURATION || v.tags?.duration) || null,
+        } : {}),
         hasVideo: !!v,
         hasAudio: !!a,
         // Frame rate from the stream's average (or nominal) rate, rounded (29.97 -> 30).

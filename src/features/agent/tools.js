@@ -12,14 +12,15 @@ import { BLEND_MODES, cropOf, frameCrop, framingPatch, transformOf, opacityOf } 
 import { MOTION_GUIDE, MOTION_TOPICS } from './motionGuide.js';
 import { defaultSpeech, engineVoices, extensionEnginesOf, resolveSpeechEngine, engineProblem, usableEngines, voiceEngineName } from '../audio/voiceDefault.js';
 import { projectRevision, audioRevision } from './context.js';
-import { regroupSegments } from "../text/subtitles.js";
+import { prepareCaptionSegments } from "../text/subtitles.js";
 import { newValidationIssues, validateAgentProject, verifyActionResults } from './validation.js';
 import { projectScenes, filterScenes, storyboardSamples } from './sceneMap.js';
-import { cropWordTiming } from '../text/timing.js';
+import { captionPlayback, cropWordTiming } from '../text/timing.js';
 import { EDITING_DECLARATIONS, createEditingTools } from './editingTools.js';
 import { FILE_DECLARATIONS, createFileTools } from './fileTools.js';
 import { CAPTION_DECLARATIONS, createCaptionTools } from './captionTools.js';
 import { AUDIO_DECLARATIONS, createAudioTools } from './audioTools.js';
+import { AUDIO_ROLE_PARAM, audioRole } from './audioRoles.js';
 import { TRACKING_DECLARATIONS, createTrackingTools } from './trackingTools.js';
 import { REVIEW_DECLARATIONS, createReviewTools } from './reviewTools.js';
 import { EDITORIAL_DECLARATIONS, createEditorialTools } from './editorialTools.js';
@@ -29,6 +30,8 @@ import { GRAPHICS_DECLARATIONS, createGraphicsTools } from './graphicsTools.js';
 import { DISCOVERY_DECLARATIONS, DISCOVERY_READS, createDiscoveryTools } from './discoveryTools.js';
 import { PLUGIN_DECLARATIONS, createPluginTools } from './pluginTools.js';
 import { TEMPLATE_DECLARATIONS, createTemplateTools } from './templateTools.js';
+import { editorialTimelineSignature, normalizeEditorialPlan } from '../../../shared/editorialPlan.mjs';
+import { ROUGH_CUT_ACTIONS, ROUGH_CUT_DECLARATION, createRoughCutTools } from './roughCutTools.js';
 
 const r2 = (n) => Math.round(n * 100) / 100;
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -55,12 +58,18 @@ const B = { type: 'BOOLEAN' };
 const SPEECH = { language: { ...S, description: 'en, ar, fr, es...; default auto' }, source: { ...S, enum: ['all', 'video', 'overlay', 'audio'], description: 'Audible mix by default. Select a track family or clip_ids to isolate speech from music.' },
   clip_ids: { type: 'ARRAY', items: S }, engine: { ...S, enum: ['local', 'cloud'] }, provider: { ...S, description: 'Cloud transcription: groq, openai, deepgram, elevenlabs' }, model: S };
 const NON_MUTATING = new Set(['list_project_templates', 'list_template_fields', 'create_project_from_template', 'list_plugin_commands', ...DISCOVERY_READS, 'delegate_video_analysis', 'analyze_reference', 'graphics_guide', 'analyze_scenes', 'get_storyboard', 'annotate_scene', 'inspect_frames', 'get_project', 'list_options',
-  'motion_guide', 'transcribe', 'search_sounds', 'list_voices', 'search_stock', 'export_video', 'export_project_folder', 'save_project', 'review_section', 'list_local_media', 'export_subtitles', 'load_tools', 'recall_context',
-  'edit_guide', 'log_footage', 'find_highlights', 'propose_edit_plan', 'critique_edit', 'get_beats']);
+  'motion_guide', 'transcribe', 'search_sounds', 'list_voices', 'search_stock', 'export_video', 'export_project_folder', 'save_project', 'review_section', 'record_narration_review', 'list_local_media', 'export_subtitles', 'load_tools', 'recall_context',
+  'edit_guide', 'log_footage', 'find_highlights', 'get_edit_plan', 'propose_edit_plan', 'update_chapter_checkpoint', 'propose_chapter_rough_cuts',
+  'choose_chapter_rough_cut', 'review_chapter_join', 'critique_edit', 'get_beats']);
 // Our own audio planner's message (electron/media/ffmpeg.cjs analysisAudioPlan) when nothing is audible.
 const NOTHING_AUDIBLE = /^No audible clips in the selected \w+ source\./;
-const REQUIRED_PROOF = new Set([...DISCOVERY_READS, 'inspect_frames', 'get_storyboard', 'analyze_scenes', 'annotate_scene', 'transcribe', 'export_video', 'export_project_folder', 'export_subtitles', 'review_section', 'log_footage', 'get_beats']);
-const EXPORT_OPTIONS = { name: S, quality: S, codec: S, resolution: N, fps: N, crf: N, encoder_preset: S, audio_kbps: N };
+const REQUIRED_PROOF = new Set([...DISCOVERY_READS, 'inspect_frames', 'get_storyboard', 'analyze_scenes', 'annotate_scene', 'transcribe', 'export_video', 'export_project_folder', 'export_subtitles', 'review_section', 'review_chapter_join', 'log_footage', 'get_beats']);
+const PIXELS = { type: 'INTEGER', minimum: 2 };
+const EXPORT_OPTIONS = { name: S, quality: S, codec: S,
+  resolution: { ...N, description: 'Longest-side cap. 0 uses the project size.' },
+  dimensions: { type: 'OBJECT', description: 'Exact requested output size, such as 1080 × 1920. Use in place of resolution.',
+    properties: { width: PIXELS, height: PIXELS }, required: ['width', 'height'] },
+  fps: N, crf: N, encoder_preset: S, audio_kbps: N };
 
 // Look of a text (edit_text). Ids come from list_options, so the declarations stay short: every step sends them,
 // and some free plans (Groq: 8K tokens a minute) count every token.
@@ -83,6 +92,8 @@ export const TOOL_DECLARATIONS = [
   ...TRACKING_DECLARATIONS,
   ...REVIEW_DECLARATIONS,
   ...EDITORIAL_DECLARATIONS,
+  ROUGH_CUT_DECLARATION,
+  ...ROUGH_CUT_ACTIONS,
   ...REFERENCE_DECLARATIONS,
   ...PATH_DECLARATIONS,
   ...GRAPHICS_DECLARATIONS,
@@ -145,8 +156,10 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'edit_text',
-    description: 'Change a text (or all automatic captions with clip_id "captions"): words, timing, look. Only given fields change. x / y 0-1, size in px, colors #rrggbb, align left / center / right, background_color "none" removes the box, other ids from list_options.',
-    parameters: { type: 'OBJECT', properties: { clip_id: S, text: S, start_sec: N, duration_sec: N, ...TEXT_LOOK }, required: ['clip_id'] },
+    description: 'Change one text clip. With clip_id "captions", change only appearance: omit range for all captions, or set range to style cues starting in [start_sec, end_sec) together. x/y 0–1, size in px, colors #rrggbb. background_color "none" removes the box. Other IDs from list_options.',
+    parameters: { type: 'OBJECT', properties: { clip_id: S, text: S, start_sec: N, duration_sec: N,
+      range: { type: 'OBJECT', properties: { start_sec: N, end_sec: N }, required: ['start_sec', 'end_sec'] },
+      ...TEXT_LOOK }, required: ['clip_id'] },
   },
   {
     name: 'delete_clip',
@@ -214,8 +227,8 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'add_media',
-    description: 'Add library media by exact media_id (preferred) or unambiguous media_name: main at main_index (default end), overlay/audio at start_sec. New scene pictures always fill the canvas.',
-    parameters: { type: 'OBJECT', properties: { media_id: S, media_name: S, as: S, start_sec: N, main_index: N } },
+    description: 'Add library media by exact media_id (preferred) or unambiguous media_name: main at main_index (default end), overlay/audio at start_sec. For audio files, set audio_role to narration, music or other if known. New scene pictures always fill the canvas.',
+    parameters: { type: 'OBJECT', properties: { media_id: S, media_name: S, as: S, start_sec: N, main_index: N, audio_role: AUDIO_ROLE_PARAM } },
   },
   {
     name: 'generate_image',
@@ -314,12 +327,12 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'export_video',
-    description: 'Export only when requested. Await encoding; return actual file/metadata plus local decoded diagnostics and sampled images of its first 30 seconds (explicitly partial for longer files). No semantic audio listening. Optional file_path (.mp4); otherwise unique Downloads filename. overwrite only if requested. quality low/medium/high/ultra; codec h264/h265, resolution cap 0/480/720/1080/1440/2160, fps 0/24/25/30/50/60, crf 0–51, encoder_preset, audio_kbps 96/128/192/256/320. Settings apply to this export only. Stop cancels processing.',
+    description: 'Export only when requested. Return verified file metadata, local diagnostics and sampled images. Use dimensions for an exact width and height, or resolution as a longest-side cap (0/480/720/1080/1440/2160). Optional file_path (.mp4); otherwise unique Downloads filename. overwrite only if requested. quality low/medium/high/ultra, codec h264/h265, fps 0/24/25/30/50/60, crf 0–51, audio_kbps 96/128/192/256/320. Settings apply to this export only.',
     parameters: { type: 'OBJECT', properties: { file_path: S, overwrite: B, ...EXPORT_OPTIONS } },
   },
   {
     name: 'export_project_folder',
-    description: 'Only when requested, export the open edit as a portable folder with a rendered video, editable .clipcraft.json file, copies of the media it uses, and LICENSES.txt with recorded credits and licenses. Waits for completion and returns the local paths. Creates a fresh folder under Downloads or the requested existing destination. CraftAI chat is excluded. The open project keeps its current file and settings.',
+    description: 'Only when requested, export a portable folder with verified video dimensions, an editable .clipcraft.json, used media and LICENSES.txt. For a requested width and height use dimensions, as for export_video. Creates a fresh folder under Downloads or the requested parent. The live project keeps its current file and settings.',
     parameters: { type: 'OBJECT', additionalProperties: false, properties: {
       ...EXPORT_OPTIONS, format: { ...S, enum: ['mp4', 'mov', 'mkv', 'webm'] },
       destination_folder: { ...S, description: 'Existing absolute local parent folder provided by the user. Defaults to Downloads.' },
@@ -376,7 +389,8 @@ function captionInfo(caps) {
 }
 
 // Compact description of the project for the model.
-const soundInfo = c => ({ volume: c.volume ?? 1,
+const soundInfo = (c, m) => ({ volume: c.volume ?? 1,
+  ...(m?.hasAudio || m?.type === 'audio' ? { audio_role: audioRole(c, m) } : {}),
   ...(c.volumeKeys?.length ? { volume_automation: { time_basis: 'source_seconds', points: c.volumeKeys } } : {}),
   ...(c.audioFx ? { audio_effects: c.audioFx } : {}),
   ...Object.fromEntries([['fadeIn','fade_in'],['fadeOut','fade_out'],['fadeInOffset','fade_in_offset'],['fadeOutOffset','fade_out_offset']]
@@ -401,13 +415,13 @@ export function summarizeProject(p) {
         source_in: r2(l.clip.in), source_out: r2(l.clip.out), speed: l.clip.speed || 1, volume: l.clip.volume ?? 1,
         muted: !!l.clip.muted, filter: l.clip.filter || 'none', effects: l.clip.effects || [],
         transition_in: l.clip.transition ? l.clip.transition.type : null, transition: l.clip.transition || null,
-        ...soundInfo(l.clip),
+        ...soundInfo(l.clip, mediaById[l.clip.mediaId]),
         ...motionInfo(l.clip, mediaById[l.clip.mediaId], p),
       })),
-    overlay_track: (p.overlayClips || []).map((c) => ({ id: c.id, media_id: c.mediaId, layer: c.layer || 0, disabled: !!c.disabled, link_id: c.linkId || null, link_offset_sec: c.linkOff || 0, link_source_offset_sec: c.linkInOff || 0, source_in: c.in, source_out: c.out, speed: c.speed || 1, muted: !!c.muted, media: label(c), start: r2(c.start), end: r2(c.start + clipLen(c)), ...motionInfo(c, mediaById[c.mediaId], p), ...soundInfo(c) })),
+    overlay_track: (p.overlayClips || []).map((c) => ({ id: c.id, media_id: c.mediaId, layer: c.layer || 0, disabled: !!c.disabled, link_id: c.linkId || null, link_offset_sec: c.linkOff || 0, link_source_offset_sec: c.linkInOff || 0, source_in: c.in, source_out: c.out, speed: c.speed || 1, muted: !!c.muted, media: label(c), start: r2(c.start), end: r2(c.start + clipLen(c)), ...motionInfo(c, mediaById[c.mediaId], p), ...soundInfo(c, mediaById[c.mediaId]) })),
     audio_track: p.audioClips.map((c) => ({
       id: c.id, media_id: c.mediaId, layer: c.layer || 0, disabled: !!c.disabled, link_id: c.linkId || null, link_offset_sec: c.linkOff || 0, link_source_offset_sec: c.linkInOff || 0, source_in: c.in, source_out: c.out, speed: c.speed || 1, muted: !!c.muted, media: label(c), start: r2(c.start), end: r2(c.start + (c.out - c.in) / (c.speed || 1)), volume: c.volume ?? 1,
-      ...soundInfo(c),
+      ...soundInfo(c, mediaById[c.mediaId]),
     })),
     // Captions are many: listed by count and time span, their look once.
     text_track: p.textClips.filter((c) => !c.caption).map((c) => ({ id: c.id, layer: c.layer || 0, disabled: !!c.disabled, text: c.text, start: r2(c.start), end: r2(c.start + c.duration), ...textInfo(c) })),
@@ -454,6 +468,21 @@ export function createToolRunner(ctx) {
     } : value;
   } });
   let operation = null;
+  const planApprovalBlock = () => {
+    if (ctx.projectEditorial !== false && ctx.getProject().editorialPlan?.proposal) {
+      return { error: 'An edit plan is awaiting approval in ClipCraft’s Agent panel. Ask the user to approve or dismiss it before editing.', approval_required: true, not_applicable: true };
+    }
+    return null;
+  };
+  const saveEditorialPlan = async (p, build) => {
+    if (ctx.isCanceled?.() || ctx.editActive?.() === false) throw Error('Editing stopped.');
+    const timeline = editorialTimelineSignature(p), value = normalizeEditorialPlan(build(timeline));
+    if (JSON.stringify(value) === JSON.stringify(p.editorialPlan)) return;
+    ctx.authorizeWrite?.();
+    ctx.dispatch({ type: 'setEditorialPlan', projectId: p.id, expected: p.editorialPlan, timeline, value });
+    await ctx.settle();
+    if (JSON.stringify(ctx.getProject().editorialPlan) !== JSON.stringify(value)) throw Error('The plan or timeline changed. Read get_edit_plan and retry.');
+  };
   const validate = p => {
     if (operation?.validation?.has(p)) return operation.validation.get(p);
     const result = validateAgentProject(p);
@@ -562,14 +591,14 @@ export function createToolRunner(ctx) {
   // the current canvas. Whole-source fit is a separate framing edit, never an
   // accidental insertion default (legacy fit arguments are intentionally ignored).
   // Returns { clip_id, track } or { error }.
-  const place = async (m, { as = 'main', start_sec = 0, main_index, name, source_in, source_out } = {}) => {
+  const place = async (m, { as = 'main', start_sec = 0, main_index, name, source_in, source_out, audio_role } = {}) => {
     if (!m) return { error: 'Could not add the file to the project.' };
     const clipId = uid();
     const at = Math.max(0, Number(start_sec) || 0);
     let track;
     if (m.type === 'audio') {
       track = 'audio';
-      dispatch({ type: 'addToTimeline', mediaId: m.id, clipId, at });
+      dispatch({ type: 'addToTimeline', mediaId: m.id, clipId, at, audioRole: audio_role });
     } else if (as === 'overlay') {
       track = 'overlay';
       dispatch({ type: 'addOverlayClip', mediaId: m.id, clipId, at });
@@ -584,8 +613,9 @@ export function createToolRunner(ctx) {
       transform: transformOf({}),
     } });
     await ctx.settle();
-    if (!findClip(clipId)) return { error: `Could not put "${name || m.name}" on the timeline.` };
-    return { clip_id: clipId, track, added: name || m.name };
+    const placed = findClip(clipId);
+    if (!placed) return { error: `Could not put "${name || m.name}" on the timeline.` };
+    return { clip_id: clipId, track, added: name || m.name, ...(track === 'audio' ? { audio_role: audioRole(placed.clip, m) } : {}) };
   };
 
   // Prepare native jobs from one snapshot. Stream completed results, importing
@@ -624,6 +654,8 @@ export function createToolRunner(ctx) {
   }
   async function runImages(scenes) {
     if (!Array.isArray(scenes) || !scenes.length || scenes.length > 12) throw new Error('Use 1–12 image scenes per batch.');
+    const blocked = planApprovalBlock();
+    if (blocked) return scenes.map(() => ({ ...blocked }));
     ctx.markCall?.(); // where this batch's steps begin, for undo (as run() marks every other edit)
     let expectedRevision = projectRevision(project()), stale = false;
     const prepared = scenes.map(args => {
@@ -708,11 +740,28 @@ export function createToolRunner(ctx) {
     return after({ ...extra, length_sec: r2(now.out - now.in) });
   };
 
-  // edit_text with clip_id "captions": the look of every automatic caption (their words and timing stay).
+  // Caption styling leaves cue content and timing intact.
   const restyleCaptions = (a) => {
-    const caps = project().textClips.filter((c) => c.caption);
-    if (!caps.length) return { error: 'There are no automatic captions; use add_captions first.' };
     if (a.text !== undefined || a.start_sec !== undefined || a.duration_sec !== undefined) return { error: 'For "captions" only the look can change, not the words or timing.' };
+    const { range } = a;
+    const caps = project().textClips.filter((c) => c.caption);
+    if (range !== undefined) {
+      const { start_sec, end_sec } = range || {};
+      if (!Number.isFinite(start_sec) || !Number.isFinite(end_sec) || start_sec < 0 || end_sec <= start_sec) {
+        return { error: 'Caption range needs nonnegative start_sec and a later end_sec.' };
+      }
+      const selected = caps.filter(c => c.start >= start_sec && c.start < end_sec);
+      if (!selected.length) return { error: 'No caption starts in this range. Check the caption times or widen the range.' };
+      const updates = [];
+      for (const cue of selected) {
+        const look = textLook(a, cue);
+        if (look.error) return look;
+        updates.push({ track: 'text', id: cue.id, patch: look.patch });
+      }
+      dispatch({ type: 'updateMany', updates }, { coverExport: false });
+      return after({ captions: selected.length, range: { start_sec, end_sec } });
+    }
+    if (!caps.length) return { error: 'There are no automatic captions; use add_captions first.' };
     const look = textLook(a, caps[0]);
     if (look.error) return look;
     dispatch({ type: 'styleCaptions', patch: look.patch });
@@ -727,6 +776,7 @@ export function createToolRunner(ctx) {
       const tpl = TEXT_TEMPLATES.find((t) => t.id === a.template_id);
       if (!tpl) return { error: `Unknown template_id "${a.template_id}". Use one of: ${ids(TEXT_TEMPLATES)}.` };
       Object.assign(patch, tpl.patch, { template: tpl.id });
+      if (a.clip_id === 'captions') delete patch.text;
     }
     const cur = { ...clip, ...patch };
     const bad = (msg) => ({ error: msg });
@@ -878,7 +928,9 @@ export function createToolRunner(ctx) {
   const audioTools = createAudioTools({ project, dispatch, after, findClip, api, requestId: ctx.requestId });
   const trackingTools = createTrackingTools({ project, dispatch, after, findClip, api, requestId: ctx.requestId, evidenceId: ctx.evidenceId });
   const reviewTools = createReviewTools({ project, revision: projectRevision, startExport: ctx.startExport, api, requestId: ctx.requestId, isCanceled: ctx.isCanceled, editActive: ctx.editActive, onProgress:ctx.onToolProgress });
-  const editorialTools = createEditorialTools({ project, dispatch, after, api, requestId: ctx.requestId, speech, sceneData, settle: ctx.settle, isCanceled: ctx.isCanceled });
+  const editorialTools = createEditorialTools({ project, dispatch, after, api, requestId: ctx.requestId, speech, sceneData, settle: ctx.settle, isCanceled: ctx.isCanceled,
+    savePlan: ctx.projectEditorial === false ? null : saveEditorialPlan, externalEditor: ctx.externalEditor, getEditorialMode: ctx.getEditorialMode });
+  const roughCutTools = createRoughCutTools({ ctx: { ...ctx, api }, project, savePlan: saveEditorialPlan, dispatch });
   const pathTools = createPathTools({ project, dispatch, after, needPicture });
   const graphicsTools = createGraphicsTools({ project, dispatch, after, api, requestId: ctx.requestId, isCanceled: ctx.isCanceled, settle: ctx.settle });
   const templateTools = createTemplateTools({ project, dispatch, after, api, requestId: ctx.requestId, createProject: ctx.createProjectFromTemplate });
@@ -902,6 +954,9 @@ export function createToolRunner(ctx) {
     if (!result?.ok || !result.file || !result.size || !result.metadata || (bundle && (!result.folder || !result.project_file || !result.media_folder || !result.licenses_file))) {
       return { error: result?.error || (bundle ? 'Export did not return a verified project folder.' : 'Export did not return a verified output file.') };
     }
+    if (options.dimensions && (result.metadata.width !== options.dimensions.width || result.metadata.height !== options.dimensions.height)) {
+      return { ...result, ok: false, error: `The file measures ${result.metadata.width} × ${result.metadata.height}. The requested size was ${options.dimensions.width} × ${options.dimensions.height}.` };
+    }
     if (stopped()) {
       const { file, size, metadata, folder, project_file, media_folder, licenses_file } = result;
       return { error: bundle ? 'The folder was saved before the request stopped. The completed output was kept.' : 'The file was saved, but this request stopped before delivery. The completed output was kept.',
@@ -915,10 +970,11 @@ export function createToolRunner(ctx) {
     ...pluginTools,
     ...discoveryTools,
     ...editorialTools,
+    ...roughCutTools,
     ...referenceTools,
     ...pathTools,
     ...graphicsTools,
-    ...reviewTools,
+    ...reviewTools.tools,
     ...trackingTools,
     ...audioTools,
     ...fileTools,
@@ -1063,9 +1119,12 @@ export function createToolRunner(ctx) {
       if (res.error) return res;
       const query = String(a.query || '').toLocaleLowerCase();
       const segments = res.segments.filter(s => s.end > start && s.start < end && (!query || s.text.toLocaleLowerCase().includes(query)));
+      const page = segments.slice(offset, offset + limit), frame = 1 / (project().fps || 30);
+      const subframe = page.reduce((count, s) => count + (s.words || []).filter(word => word.end - word.start < frame - 1e-7).length, 0);
       return { audio_revision: res.audio_revision, source: a.source || 'all', cached: res.cached, total_segments: res.segments.length,
         matched_segments: segments.length, offset, next_offset: offset + limit < segments.length ? offset + limit : null,
-        segments: segments.slice(offset, offset + limit), word_timing: res.segments.some(s => s.words?.length) ? 'See words timing fields; estimated timings are marked.' : 'unavailable' };
+        segments: page, word_timing: res.segments.some(s => s.words?.length) ? 'See words timing fields; estimated timings are marked.' : 'unavailable',
+        ...(subframe ? { subframe_words_on_page: subframe, timing_note: 'These recognizer intervals are shorter than a video frame. Verify against the audio before changing speech timestamps.' } : {}) };
     },
 
     async add_captions(a = {}) {
@@ -1075,9 +1134,21 @@ export function createToolRunner(ctx) {
       if (!Number.isInteger(words_per_caption) || words_per_caption < 1 || words_per_caption > 20) return { error: 'words_per_caption must be from 1 to 20.' };
       const res = await speech(a);
       if (res.error) return res;
-      const segments = regroupSegments(res.segments, words_per_caption);
-      dispatch({ type: 'setCaptions', style: { ...tpl.patch, template: tpl.id }, segments: segments.map(s => ({ ...s, id: uid() })) });
-      return after({ captions: segments.length, style: tpl.id, audio_revision: res.audio_revision, cached_transcript: res.cached });
+      const p = project();
+      const segments = prepareCaptionSegments(res.segments, words_per_caption, tpl.patch, { fps: p.fps, duration: exportDuration(p) });
+      const cues = segments.map(s => ({ ...s, id: uid() }));
+      dispatch({ type: 'setCaptions', style: { ...tpl.patch, template: tpl.id }, segments: cues });
+      await ctx.settle();
+      const ids = new Set(cues.map(c => c.id));
+      const saved = project().textClips.filter(c => ids.has(c.id));
+      const timing = tpl.patch.highlight?.mode === 'single' ? saved.reduce((out, cue) => {
+        const plan = captionPlayback(cue, p.fps);
+        out.adjusted_word_changes += plan.adjusted;
+        out.phrase_fallback_cues += Number(plan.grouped);
+        return out;
+      }, { adjusted_word_changes: 0, phrase_fallback_cues: 0 }) : undefined;
+      return after({ captions: saved.length, style: tpl.id, audio_revision: res.audio_revision, cached_transcript: res.cached,
+        ...(timing ? { display_timing: timing } : {}) });
     },
 
     async add_text(a) {
@@ -1306,7 +1377,7 @@ export function createToolRunner(ctx) {
       return after({ animation: Object.fromEntries(Object.entries(anim).map(([k, v]) => [k, v.type])) });
     },
 
-    async add_media({ media_id, media_name, as = 'main', start_sec = 0, main_index }) {
+    async add_media({ media_id, media_name, as = 'main', start_sec = 0, main_index, audio_role }) {
       const p = project();
       if (!media_id && !String(media_name || '').trim()) return { error: 'Provide media_id or an unambiguous media_name.' };
       const q = String(media_name || '').toLowerCase();
@@ -1315,7 +1386,8 @@ export function createToolRunner(ctx) {
       if (matches.length !== 1) return { error: matches.length ? `Media name is ambiguous. Use media_id: ${matches.map(m => `${m.id} (${m.name})`).join(', ')}.` : 'No matching library media. Read get_project scope media for exact IDs.' };
       const m = matches[0];
       if (!['main','overlay','audio'].includes(as) || (as === 'audio' && m.type !== 'audio')) return { error: 'Use main/overlay for pictures, or audio for audio sources.' };
-      return place(m, { as, start_sec, main_index, name: m.name });
+      if (audio_role !== undefined && (m.type !== 'audio' || !AUDIO_ROLE_PARAM.enum.includes(audio_role))) return { error: 'For audio files, audio_role must be narration, music or other.' };
+      return place(m, { as, start_sec, main_index, name: m.name, audio_role });
     },
 
     async search_sounds({ kind, query, provider, licenses = 'cc0' }) {
@@ -1324,18 +1396,18 @@ export function createToolRunner(ctx) {
       const res = await api.mediaSearch({ requestId: ctx.requestId, kind: lib, provider, licenses, q: String(query || ''), category: '', page: 1 });
       if (res.error) return { error: res.error };
       const sounds = (res.results || []).slice(0, 12).map((it) => ({
-        sound_id: keep('s', it), title: it.title, duration_sec: it.duration ? r2(it.duration) : undefined, by: it.creator,
+        sound_id: keep('s', { item: it, role: lib === 'music' ? 'music' : 'other' }), title: it.title, duration_sec: it.duration ? r2(it.duration) : undefined, by: it.creator,
         license: it.licenseName || it.license, source: it.landing, ...(it.license === 'by' ? { needs_credit: true } : {}),
       }));
       return sounds.length ? { sounds } : { sounds, note: 'Nothing found; try other or simpler English words.' };
     },
 
     async add_sound({ sound_id, start_sec = 0, duration_sec, volume = 1, fade_in_sec = 0, fade_out_sec = 0 }) {
-      const item = found.get(sound_id);
+      const { item, role } = found.get(sound_id) || {};
       if (!item || !String(sound_id).startsWith('s')) return { error: `Unknown sound_id "${sound_id}". Use an id from search_sounds.` };
       const res = await api.mediaSourceAdd(item, { requestId: ctx.requestId });
       if (res.error) return { error: res.error };
-      const added = await place(addProbed(res), { start_sec, name: item.title });
+      const added = await place(addProbed(res), { start_sec, name: item.title, audio_role: role });
       if (added.error) return added;
       return shapeAudio(added.clip_id, { duration_sec, volume, fade_in_sec, fade_out_sec }, { ...added, ...(res.credit?.license === 'by' ? { publication_credit: res.credit.line } : {}) });
     },
@@ -1477,6 +1549,7 @@ export function createToolRunner(ctx) {
 
     async edit_text(a) {
       if (a.clip_id === 'captions') return restyleCaptions(a);
+      if (a.range !== undefined) return { error: 'range applies only with clip_id "captions".' };
       const f = findClip(a.clip_id);
       if (!f || f.track !== 'text') return { error: `No text clip with id "${a.clip_id}". Call get_project to see the real ids.` };
       const look = textLook(a, f.clip);
@@ -1709,11 +1782,14 @@ export function createToolRunner(ctx) {
   return {
     runImages,
     lastActions: () => lastActions,
+    pendingNarrationReview: reviewTools.pendingNarrationReview,
     async run(name, args) {
       const fn = Object.hasOwn(tools, name) ? tools[name] : null;
       if (!fn) return { error: `Unknown tool "${name}".` };
       const before = project(), revision = projectRevision(before);
       const edits = !NON_MUTATING.has(name);
+      const blocked = (edits || name === 'create_project_from_template') && planApprovalBlock();
+      if (blocked) { lastActions = []; return blocked; }
       const active = { revision, actions: [], wrote: false, validation: new WeakMap() };
       operation = edits ? active : null;
       if (edits && name !== 'undo') ctx.markCall?.(); // where this call's steps begin, for undo

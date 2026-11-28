@@ -26,7 +26,11 @@ Tools report `applied`, `unchanged`, or `blocked` from the resulting project and
 
 `get_project` distinguishes main-track export duration from total timeline extent. It exposes layers, locks/visibility/mute/solo, links, markers, source ranges, effects, and animation data. Use `clip_ids` or `details:true` for exact clip fields; keyframe `t` values are source seconds, while editing tools accept timeline seconds. Live playhead/selection are returned even for an unchanged document revision. Library insertion accepts exact `media_id`; ambiguous names are rejected.
 
+Use `dimensions: { width: 1080, height: 1920 }` on `export_video` and `export_project_folder` when a delivery specifies that exact portrait size. The request can select the current project size or one of its proportional export sizes. `resolution` is a longest-side limit, and `resolution: 0` uses the project size. The editor probes the encoded video and verifies its dimensions before publishing a project folder.
+
 CraftAI and external agents can use `save_project` to save the editable project. Omit `path` to save to the open project's file. Pass an absolute `.clipcraft.json` path in an existing folder on the first save or to bind the open project to a new file. An existing unrelated project or chat file is protected. Use `export_project_folder` for a portable copy with media.
+
+When `track_subject` fails, read `tracking_failure` for the affected source and timeline times. Pass `retry_inspection` to `inspect_frames` for the exact raw start of the clip. Pick a clearer patch and pass the returned `failed_operation_id` as `retry_of`. If the shot needs a shorter segment, inspect that segment's own starting frame.
 
 ## Smooth motion
 
@@ -72,6 +76,8 @@ measurements: [motion graphics](../design/motion-graphics.md).
     components (a chart, a call-to-action button, a lower third, a photo card) to learn from. The
     toolkit answer also lists the library's pictures by media id.
   - `add_graphic` renders the agent's component and places it as a full-frame transparent overlay.
+    Set `graphic_role` to `title` for readable opening titles or `decorative` for logos and accents.
+    `edit_graphic` can change the role on its own.
   - `edit_graphic` re-renders it with merged inputs, new code, fonts or duration. The clip keeps
     its position, keyframes and effects; the old render leaves the library.
 - **Rendering** (`electron/graphics/`):
@@ -145,6 +151,8 @@ Silence analysis defaults to the audible full mix, including detached and overla
 
 Transcription supports local or configured cloud engines, source selection, time bounds, search, and pagination. Word timings and their measured/estimated provenance survive retrieval and caption generation. Caption regrouping uses supplied word boundaries; inferred boundaries are labelled estimated. Creating captions reuses the transcript rather than running inference again.
 
+Use `edit_text` with `clip_id: "captions"` and `range: { start_sec, end_sec }` to change caption position or appearance for one shot. This styles every caption whose cue starts at or after the range start and before its end. Words, cue lengths and word timings stay intact. Omitting the range styles all captions.
+
 A bounded local cache fingerprints audible edits, source files, and engine options. Title, crop, and color changes reuse speech work. Audio edits or replaced files invalidate it. Stop cancels decoding, inference, downloads, and cloud requests; incomplete results are not cached as success.
 
 ## Narration and speech limits
@@ -188,7 +196,81 @@ At most six bounded JPEG frames are attached to a model step. Tool results and s
 
 After visual edits, completion requires structural validation and current-revision composed samples sent through another model step.
 
-Overview checks send a **contact sheet**: the completion check and storyboards tile 2–6 captured frames into one numbered image (at most 1024 px, three cells per row for vertical video, two for horizontal) with each cell's time in the image label. Measured on the configured Codex model, six 576×1024 frames cost about 4,500 image tokens and one sheet about 1,100, with caption-sized text still read correctly. Cells keep their own frame IDs and times, so visual coverage is unchanged. A frame seen only in a sheet counts as evidence for scene notes but not for subject tracking, which needs the starting frame inspected on its own. Explicit `inspect_frames`, section reviews and export inspection keep separate full-size frames. If a sheet cannot be built, the separate frames are sent. Native Codex replies show the token usage the provider reports for that reply. Failed mutations or failed captures cannot become a successful final claim. Sampling is evidence about the selected moments, not continuous playback validation.
+Changed main-track video shots get separate samples near the beginning, middle, and end when the shot contains enough frames. This includes footage whose motion was baked into the source. Inspect coverage across the shot before calling it ready.
+
+For narrated edits, plan the important lines around something the viewer can see, such as an action, a step, a comparison, or a specific detail. Pass up to two timed lines and their expected picture in `review_section.narration_beats`. The rendered samples are tied to each cue. Use `record_narration_review` to describe the evidence and record a direct match, a mismatch, or intentional supporting footage. A mismatch keeps completion pending in that request. Repair the shot and reuse the same beat ID when reviewing it again. A change to the picture or audio in that beat's range requires fresh samples. The agent judges the samples and can use context, reaction, or illustration where those serve the line.
+
+`review_section` reports encoded softness candidates and large source enlargements. Softness is a sampled edge signal and can reflect intentional focus or motion. Compare it with the original subject. Source enlargement uses the current crop and transform at the project size, so re-importing an upscaled file loses that part of the evidence. Use shorter sections to see more than one sample per shot.
+
+For `track_subject`, pass `subject_bounds` from the inspected raw start to distinguish the visible subject from the texture patch that the tracker follows. The tool refuses a fill reframe whose tracked subject bounds cannot fit. Trim the shot, choose a different source, or frame it more widely, then check the composed result.
+
+Overview checks tile 2–6 captured frames into numbered **contact sheets** of up to 1024 px, with three cells per row for vertical video and two for horizontal. The completion check can attach up to four sheets per pass while storyboards use one. Each cell keeps its frame ID and exact timestamp. Measured on the configured Codex model, six 576×1024 frames cost about 4,500 image tokens and one sheet about 1,100, with caption-sized text still read correctly. A frame seen only in a sheet counts as evidence for scene notes. Subject tracking needs a full-size inspection of its starting frame. Explicit `inspect_frames`, section reviews and export inspection also send full-size frames. When a sheet cannot be built, completion returns the separate frames that fit within the six-image attachment limit and queues any remaining timestamps for the next pass. Native Codex replies show the token usage the provider reports for that reply. Failed mutations or failed captures cannot become a successful final claim. Sampling is evidence about the selected moments, not continuous playback validation.
+
+## Resume a long edit
+
+Use **Editing approvals** in the Agent panel. **Review** pauses for the brief
+and rough-cut choice. **Autonomous** lets the agent take those decisions and
+continue working on the open project. It still pauses before replacing a
+brief you approved or changing a cut you chose. Opening a project starts in
+Review mode. The setting applies to CraftAI and external MCP sessions.
+
+For a substantial edit, the agent can save a proposed brief with the audience,
+opening, recurring visual and audio choices, and chapters tied to original
+media ranges. Choose **Approve plan** in the Agent panel to make that brief
+current. A pending proposal pauses agent edits until it is approved or
+dismissed. Manual editing stays available. If it changes the proposed
+timeline, ask the agent to refresh the proposal before approving.
+
+CraftAI and external MCP share the approved brief and chapter progress. After
+reopening the project or changing agents, `get_edit_plan` returns that state.
+Pass a `chapter_id` to read a single chapter's evidence and notes.
+`update_chapter_checkpoint` records progress and outstanding work against the
+current approved plan ID. Ready and reviewed checkpoints include a live
+timeline range. A composition change in that range marks the chapter as
+**Needs review**. The chapter read includes changed clip IDs when known,
+and its notes describe what the agent inspected.
+Checkpoints are saved with the project and survive timeline Undo. Approving a
+replacement brief starts its chapters with fresh checkpoints.
+
+### Compare two rough cuts
+
+After a brief is approved, CraftAI and external agents are instructed to
+compare two cuts before placing picture for a new narrated opening whose
+visual reveal has two credible options. You can also ask for a comparison
+for a specific chapter. Each preview can use 1–8 shots from the project
+library for a total of 1–30 seconds. Each shot has an original source range
+and a reason. A shared narration range starts both previews with the same
+audio and lets you compare the timing of the reveal.
+
+For shared narration, the agent can give `beats` for the hook and key lines.
+Set `at_sec` relative to the start of the narration trim and set
+`min_hold_sec` to the time the visual needs to read. Each alternative's
+`reveals` mark where that visual appears using a zero-based `shot_index`
+and `start_sec` and `end_sec` in original media time. The **Narration and
+reveals** section shows cue timing and hold for both cuts. The agent receives
+encoded frames from both previews and can request up to three specific
+`focus_beat_ids` when proposing or refreshing a comparison. Timings come
+from the declared ranges, and sampled frames let the agent check visual fit
+at specific times.
+
+Open **Compare cuts** in the Agent panel, play both previews, and choose the
+one you want to keep. The project saves the choice and ordered source ranges.
+In Autonomous mode, the agent can choose and save its reason. Either agent
+can read the selected cut using `get_edit_plan` with `chapter_id`.
+Preview videos are kept in a bounded local cache. If the preview is missing
+or its source changes, the agent can re-render the comparison using its
+saved ID.
+
+Use **Apply chosen cut at playhead** for an empty gap or the end of Main.
+ClipCraft inserts editable clips with the saved trims and narration as one
+Undo step. Existing picture stays in place. Agents use
+`apply_chapter_rough_cut` with the exact timeline start, which returns any
+beat timing on the project clock.
+
+After the next chapter is on the timeline, `review_chapter_join`
+renders a short local section on both sides of the boundary, with sampled
+frames and audio diagnostics. Agents can use that evidence and timed dialogue
+to record follow-ups at specific times in the chapter checkpoints.
 
 ## Verification
 

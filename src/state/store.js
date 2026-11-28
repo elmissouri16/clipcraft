@@ -4,6 +4,7 @@ import {effectParameters} from '../../shared/pluginEffects.mjs';
 import {PROPERTY_OPERATIONS} from '../../shared/pluginProperties.mjs';
 import {resolveStyle} from '../features/text/style.js';
 import {LIFECYCLE_OPERATIONS} from '../../shared/pluginLifecycle.mjs';
+import { chapterRoughCuts, editorialTimelineSignature, normalizeEditorialPlan, resolveEditorialPlan, roughCutBeatTiming, selectChapterRoughCut } from '../../shared/editorialPlan.mjs';
 import {
   newGap, clipLen, authoredClipTime, clipEffectTime, layerOf, LAYER_STATE_DEFAULTS, layerKey, layerStateOf,
   isLayerLocked, AUDIO_LANES, anySolo, layerSounds, transitionDur, videoLayout,
@@ -158,6 +159,7 @@ export function normalizeProject(p) {
     markers: p.markers || [],
     snapping: p.snapping ?? true,
     craftAI: normalizeChatSessions(p.craftAI),
+    ...(Object.hasOwn(p, 'editorialPlan') ? { editorialPlan: normalizeEditorialPlan(p.editorialPlan) } : {}),
   };
   return restoreLegacyLinkedAudio(normalized);
 }
@@ -371,6 +373,80 @@ export function newVideoClip(id, m) {
   };
 }
 
+export function roughCutClips(project, recipe, narration, prefix) {
+  const fps = project.fps || 30;
+  const library = new Map(project.media.map(item => [item.id, item])), used = new Map();
+  const mediaFor = (range, forAudio) => {
+    const item = library.get(range.media_id);
+    const usable = item?.path && !item.missing && !item.graphic && (forAudio
+      ? item.type === 'audio' || item.type === 'video' && item.hasAudio
+      : item.type === 'image' || item.type === 'video');
+    if (!usable) throw Error(`Choose an available ${forAudio ? 'narration' : 'picture'} source. Media ${range.media_id} cannot be used.`);
+    if (item.type === 'image' ? range.start_sec !== 0 : !Number.isFinite(item.duration) || range.end_sec > item.duration + 1e-6) {
+      throw Error(`The range is outside the original media for ${item.name || item.id}.`);
+    }
+    if (range.end_sec - range.start_sec < 1 / fps - 1e-6) throw Error('Use at least one project frame per source range.');
+    used.set(item.id, item);
+    return item;
+  };
+  const videoClips = recipe.shots.map((shot, index) => ({
+    ...newVideoClip(`${prefix}-shot-${index + 1}`, mediaFor(shot, false)), in: shot.start_sec, out: shot.end_sec,
+    muted: shot.mute_source ?? !!narration,
+  }));
+  const audioClips = [];
+  if (narration) {
+    const item = mediaFor(narration, true);
+    if (narration.end_sec - narration.start_sec > recipe.duration_sec + 1e-6) throw Error('The shared narration must fit inside both cuts.');
+    audioClips.push({ id: `${prefix}-narration`, mediaId: item.id, start: 0, in: narration.start_sec, out: narration.end_sec,
+      speed: 1, volume: 1, layer: 0, audioRole: 'narration' });
+  }
+  return { media: [...used.values()], videoClips, audioClips };
+}
+
+export function planChapterCutPlacement(p, { chapterId, planId, variantId, at, id }) {
+  const selection = chapterRoughCuts(p, chapterId)?.selection;
+  if (p.editorialPlan?.approved?.id !== planId || p.editorialPlan?.proposal || selection?.variant.id !== variantId || !selection) {
+    throw Error('Choose a cut for the current approved chapter first.');
+  }
+  if (selection.variant.stale) throw Error('The source or canvas changed. Re-render and choose the cut again.');
+  if (!Number.isFinite(at) || at < 0 || at > projectDuration(p) + 1e-6 || typeof id !== 'string' || !id) {
+    throw Error('Choose a start time inside the current timeline or at its end.');
+  }
+  if (layerStateOf(p, 'video', 0).hidden || isLayerLocked(p, 'video', 0)) throw Error('Show and unlock the main track before applying the cut.');
+  const draft = roughCutClips(p, selection.variant, selection.narration, id);
+  const layout = videoLayout(p.videoClips), tail = layout.at(-1)?.end || 0, tolerance = 1e-6;
+  const exact = layout.find(row => Math.abs(row.start - at) < tolerance)?.start ?? (Math.abs(tail - at) < tolerance ? tail : at);
+  const end = exact + draft.videoClips.reduce((total, clip) => total + clipLen(clip), 0);
+  let videoClips = [...p.videoClips];
+  if (exact >= tail) {
+    if (exact - tail > tolerance) videoClips.push(newGap(`${id}-before`, exact - tail));
+    videoClips.push(...draft.videoClips);
+  } else {
+    const gap = layout.find(row => row.clip.gap && exact >= row.start - tolerance && end <= row.end + tolerance);
+    if (!gap) throw Error('This cut overlaps existing picture. Choose a gap large enough or the end of Main.');
+    videoClips.splice(gap.index, 1,
+      ...(exact - gap.start > tolerance ? [{ ...gap.clip, out: gap.clip.in + exact - gap.start }] : []),
+      ...draft.videoClips,
+      ...(gap.end - end > tolerance ? [newGap(`${id}-after`, gap.end - end)] : []));
+  }
+  const positions = new Map(videoLayout(videoClips).map(row => [row.clip.id, row]));
+  if (layout.some(row => !row.clip.gap && Math.abs(positions.get(row.clip.id).start - row.start) > tolerance) ||
+    Math.abs(positions.get(draft.videoClips[0].id).start - exact) > tolerance ||
+    Math.abs(positions.get(draft.videoClips.at(-1).id).end - end) > tolerance) {
+    throw Error('A neighboring transition would shift the edit. Choose another placement.');
+  }
+  const [audio] = draft.audioClips;
+  let audioClips = p.audioClips;
+  if (audio) {
+    const layer = openLayer(p, 'audio', exact, clipLen(audio));
+    if (!layerSounds(p, 'audio', layer)) throw Error('Turn off soloed audio before applying the shared narration.');
+    audioClips = [...audioClips, { ...audio, start: exact, layer }];
+  }
+  return { project: { ...p, videoClips, audioClips }, start_sec: exact, end_sec: end,
+    clip_ids: draft.videoClips.map(clip => clip.id), ...(audio ? { narration_clip_id: audio.id } : {}),
+    ...(selection.beats?.length ? { beat_timing: roughCutBeatTiming(selection.variant, selection.beats, exact) } : {}) };
+}
+
 // The "Original" format: the first picture on an empty main track sets the canvas shape (a tall phone
 // video makes a 9:16 project), unless a format was picked by hand. The canvas fields that change, or {}.
 export function canvasFor(p, m) {
@@ -387,6 +463,11 @@ const CAPTIONS_KEPT = new Set(['srt', 'plugin-translation', 'extension']);
 // language. Not the layer: placement spreads overlapping cues of one track over several layers.
 export function captionGroup(c) {
   return CAPTIONS_KEPT.has(c.source) ? JSON.stringify([c.source, c.extensionId || '', c.language || '']) : 'auto';
+}
+
+function trailingCoverage(project) {
+  const tail = project.videoClips.at(-1);
+  return tail?.gap && tail.agentCoverage === true ? tail : null;
 }
 
 function reduceProjectInner(p, a) {
@@ -410,6 +491,8 @@ function reduceProjectInner(p, a) {
       return { ...p, extensionSettings: a.settings };
     case 'setProject':
       return Object.entries(a.patch || {}).every(([key,value]) => JSON.stringify(p[key]) === JSON.stringify(value)) ? p : { ...p, ...a.patch };
+    case 'applyChapterCut':
+      try { return planChapterCutPlacement(p, a).project; } catch { return p; }
     case 'addMedia':
       return a.items.length ? { ...p, media: [...p.media, ...a.items] } : p;
     case 'relinkMedia': {
@@ -448,13 +531,23 @@ function reduceProjectInner(p, a) {
         if (selectedRange && (m.type !== 'video' || !Number.isFinite(a.sourceIn) || !Number.isFinite(a.sourceOut)
           || a.sourceIn < 0 || a.sourceOut <= a.sourceIn || a.sourceOut > m.duration)) return p;
         const clip = newVideoClip(a.clipId, m);
+        const picture = selectedRange ? { ...clip, in: a.sourceIn, out: a.sourceOut } : clip;
         const list = [...p.videoClips];
-        list.splice(a.index ?? list.length, 0, selectedRange ? { ...clip, in: a.sourceIn, out: a.sourceOut } : clip);
+        const coverage = a.index == null ? trailingCoverage(p) : null;
+        if (coverage) {
+          // Free-track content can leave temporary picture coverage at the end.
+          // A default append lays picture over that time.
+          const remaining = clipLen(coverage) - clipLen(picture);
+          list.pop();
+          list.push(picture);
+          if (remaining > 1e-7) list.push({ ...newGap(coverage.id, remaining), agentCoverage: true });
+        } else list.splice(a.index ?? list.length, 0, picture);
         return { ...p, videoClips: list, ...(a.preserveCanvas ? {} : canvasFor(p, m)) };
       }
       return {
         ...p,
-        audioClips: [...p.audioClips, { id: a.clipId, mediaId: m.id, start: a.at, in: 0, out: m.duration, volume: 1, fadeIn: 0, fadeOut: 0, ...(a.layer != null && { layer: a.layer }) }],
+        audioClips: [...p.audioClips, { id: a.clipId, mediaId: m.id, start: a.at, in: 0, out: m.duration, volume: 1, fadeIn: 0, fadeOut: 0,
+          ...(a.layer != null && { layer: a.layer }), ...(a.audioRole && { audioRole: a.audioRole }) }],
       };
     }
     case 'addOverlayClip': {
@@ -464,7 +557,8 @@ function reduceProjectInner(p, a) {
       const m = p.media.find((x) => x.id === a.mediaId);
       if (!m || m.type === 'audio') return p;
       // A motion graphic is drawn at canvas size: it covers the whole frame.
-      const clip = { ...newVideoClip(a.clipId, m), start: Math.max(0, a.at), transform: { scale: m.graphic ? 1 : 0.5, x: 0, y: 0 }, ...(a.layer != null && { layer: a.layer }) };
+      const clip = { ...newVideoClip(a.clipId, m), start: Math.max(0, a.at), transform: { scale: m.graphic ? 1 : 0.5, x: 0, y: 0 },
+        ...(a.layer != null && { layer: a.layer }), ...(m.graphic && a.graphicRole && { graphicRole: a.graphicRole }) };
       return { ...p, overlayClips: [...p.overlayClips, clip] };
     }
     case 'extendVideoTo': {
@@ -992,6 +1086,9 @@ function ripplesMain(action) {
 
 function rippleWithMain(before, after, action) {
   if (before.videoClips === after.videoClips || !Object.values(before.layerState || {}).some(state => state?.ripple)) return null;
+  // Filling automatic coverage keeps the time of every existing picture and
+  // free-track clip. The synthetic tail's new start is not a sync anchor.
+  if (action.type === 'addToTimeline' && action.index == null && trailingCoverage(before)) return null;
   const previous = videoLayout(before.videoClips);
   if (!previous.length) return null;
   const layout = videoLayout(after.videoClips);
@@ -2214,7 +2311,7 @@ function preparePluginProperties(project,context,bindings,operations){
   const assign=(field,value,effective=clip[field])=>{if(!equal(value,effective))patch[field]=value;};
   const rejectKeys=fields=>{if(fields.some(k=>clip.keyframes?.[k]?.length))throw Error('A static property edit cannot override existing keyframes.');};
   if(op.type==='set-text'){
-   if(op.text!==clip.text){if(clip.words?.length&&op.measuredWords==='reject')throw Error('Changing measured caption text requires explicit invalidation.');Object.assign(patch,editWordTiming(clip,{text:op.text}));}
+   if(op.text!==clip.text){if(clip.words?.length&&op.measuredWords==='reject')throw Error('Changing measured caption text requires explicit invalidation.');Object.assign(patch,{text:op.text,...(clip.words?.length?{words:undefined,word_timing:'estimated'}:{})});}
   }else if(op.type==='set-text-style'){
    const style=resolveStyle(clip);
    for(const [field,value] of Object.entries(op.style)){
@@ -2877,6 +2974,29 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
       future: state.future.map(patch), gestureStart: patch(state.gestureStart),
       ...(state.agentEdit ? { agentEdit: { ...state.agentEdit, base: patch(state.agentEdit.base), steps: state.agentEdit.steps.map(patch), future: state.agentEdit.future.map(patch) } } : {}) };
   }
+  if (['setEditorialPlan', 'resolveEditorialPlan', 'selectChapterRoughCut'].includes(a.type)) {
+    const p = state.present;
+    if (a.projectId !== p.id || a.expected !== p.editorialPlan) return state;
+    let value;
+    if (a.type !== 'setEditorialPlan') {
+      if (state.agentEdit || state.gestureStart || a.agentToken) return state;
+      try {
+        value = a.type === 'selectChapterRoughCut' ? selectChapterRoughCut(p, a) : resolveEditorialPlan(p, a.planId, a.approve);
+      } catch { return state; }
+    } else {
+      if (a.agentToken ? state.agentEdit?.token !== a.agentToken : state.agentEdit) return state;
+      if (a.timeline !== editorialTimelineSignature(p)) return state;
+      value = a.value;
+    }
+    const editorialPlan = normalizeEditorialPlan(value);
+    // Editorial decisions survive timeline Undo. The restored content is
+    // compared with each checkpoint when the plan is next read.
+    const patch = snapshot => snapshot && ({ ...snapshot, editorialPlan });
+    return { ...state, present: patch(p), past: state.past.map(patch), future: state.future.map(patch),
+      gestureStart: patch(state.gestureStart), gestureNestBase: patch(state.gestureNestBase),
+      ...(state.agentEdit ? { agentEdit: { ...state.agentEdit, base: patch(state.agentEdit.base),
+        steps: state.agentEdit.steps.map(patch), future: state.agentEdit.future.map(patch) } } : {}) };
+  }
   if (a.type === 'projectVisuals') {
     // Rendered cover files are derived presentation data, like mediaVisuals.
     // They must neither revoke an editor transaction nor enter timeline Undo.
@@ -2991,8 +3111,8 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     // This tail is coverage for free-track content, not a user-authored gap.
     // Recompute it after intermediate insert/trim actions so importing a whole
     // song and then choosing a short range cannot leave an unwanted long tail.
-    const tail = reduced.videoClips.at(-1);
-    const covered = tail?.agentCoverage === true;
+    const tail = trailingCoverage(reduced);
+    const covered = tail !== null;
     const base = covered ? { ...reduced, videoClips: reduced.videoClips.slice(0, -1) } : reduced;
     const endOfMain = exportDuration(base);
     // Coverage is for content the action added, or content that played inside the old export and

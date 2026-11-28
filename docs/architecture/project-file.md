@@ -4,7 +4,7 @@ A project is saved as two files next to each other:
 
 | File | Holds | Written when |
 |---|---|---|
-| `<name>.clipcraft.json` | the document: name, format, media list, every track and clip, markers, layer state, export settings | the timeline or settings change |
+| `<name>.clipcraft.json` | the document: name, format, media list, every track and clip, markers, layer state, export settings, approved editorial brief and chapter checkpoints | the document changes |
 | `<name>.clipcraft.chat.json` | the CraftAI conversations (`project.craftAI`): sessions, messages, tool activity and the saved model context | the chat changes |
 
 The per-project autosave slots under `<userData>/autosave/` follow the same split:

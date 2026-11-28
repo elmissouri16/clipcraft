@@ -65,12 +65,14 @@ export function ToolRender({ render, onCancel, review=false }) {
     {onCancel&&render.phase!=='verify'&&!render.done&&<button type="button" className="pilot-export-cancel" onClick={onCancel} disabled={render.stopping}>{render.stopping?t('pilot.stopping_ellipsis'):indexing?t('discovery.stop_indexing'):review?t('activity.cancel_preview'):t('activity.cancel_export')}</button>}
   </div>;
 }
-export function ToolOutput({ artifact }) {
+export function ToolOutput({ artifact, compact = false, label }) {
   const [unavailable,setUnavailable]=useState(false),file=safeLocalPath(artifact?.file),player=usePreviewListening();
   if(!file||!/\.(mp4|mov|mkv|webm)$/i.test(file))return null;
   return <div className="pilot-output" aria-label={artifact.review?t('activity.rendered_section'):t('activity.exported_video')}>
-    {!unavailable?<video ref={player} className={artifact.review?'review-video':undefined} src={toFileUrl(file)} preload="metadata" controls controlsList="nodownload noplaybackrate noremoteplayback" disablePictureInPicture playsInline aria-label={t('activity.exported_video_preview')} onError={()=>setUnavailable(true)} />:<div className="pilot-output-unavailable">{t('activity.video_preview_unavailable')}</div>}
-    <div className="pilot-output-info"><strong>{artifact.review?t('activity.section_preview'):artifact.name||file.split(/[\\/]/).at(-1)}</strong><span>{[Number.isFinite(artifact.duration_sec)?`${formatElapsed(artifact.duration_sec)}`:'',artifact.width&&artifact.height?`${artifact.width} × ${artifact.height}`:'',artifact.bytes?`${(artifact.bytes/1048576).toFixed(1)} MB`:''].filter(Boolean).join(' · ')}</span></div>
-    <div className="pilot-output-actions"><button type="button" onClick={()=>window.api.openFile(file)}>{artifact.review?t('activity.open_preview'):t('activity.open_video')}</button>{!artifact.review&&<button type="button" onClick={()=>window.api.showInFolder(file)}>{t('activity.show_in_folder')}</button>}</div>
+    {!unavailable?<video ref={player} className={artifact.review?'review-video':undefined} src={toFileUrl(file)} preload="metadata" controls controlsList="nodownload noplaybackrate noremoteplayback" disablePictureInPicture playsInline aria-label={label || t('activity.exported_video_preview')} onError={()=>setUnavailable(true)} />:<div className="pilot-output-unavailable">{t('activity.video_preview_unavailable')}</div>}
+    {!compact && <>
+      <div className="pilot-output-info"><strong>{artifact.review?t('activity.section_preview'):artifact.name||file.split(/[\\/]/).at(-1)}</strong><span>{[Number.isFinite(artifact.duration_sec)?`${formatElapsed(artifact.duration_sec)}`:'',artifact.width&&artifact.height?`${artifact.width} × ${artifact.height}`:'',artifact.bytes?`${(artifact.bytes/1048576).toFixed(1)} MB`:''].filter(Boolean).join(' · ')}</span></div>
+      <div className="pilot-output-actions"><button type="button" onClick={()=>window.api.openFile(file)}>{artifact.review?t('activity.open_preview'):t('activity.open_video')}</button>{!artifact.review&&<button type="button" onClick={()=>window.api.showInFolder(file)}>{t('activity.show_in_folder')}</button>}</div>
+    </>}
   </div>;
 }

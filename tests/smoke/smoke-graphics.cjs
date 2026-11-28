@@ -42,10 +42,31 @@ module.exports = async (win, app, dir) => {
     const guide = await tool('graphics_guide', { topic: 'toolkit' });
     check('the agent can read the graphics toolkit', /export default function render/.test(guide.text));
     const t0 = Date.now();
-    const added = await tool('add_graphic', { code: examples.button, inputs: { label: 'SUBSCRIBE', pressAt: 1.5 }, fonts: ['Montserrat 900'], start_sec: 0.5, duration_sec: 3, name: 'Subscribe button' });
+    const { AgentFrames } = require('../../electron/agents/agentFrames.cjs');
+    const { nativeImage } = require('electron');
+    const addRendered = AgentFrames.prototype.addRendered, samples = new Map();
+    AgentFrames.prototype.addRendered = function (owner, bytes, meta) {
+      const frame = addRendered.call(this, owner, bytes, meta);
+      samples.set(frame.id, nativeImage.createFromBuffer(bytes));
+      return frame;
+    };
+    let added;
+    try {
+      added = await tool('add_graphic', { code: examples.button, inputs: { label: 'SUBSCRIBE', pressAt: 1.5 }, fonts: ['Montserrat 900'], start_sec: 0.5, duration_sec: 3, name: 'Subscribe button' });
+    } finally { AgentFrames.prototype.addRendered = addRendered; }
     result.add = { ...added, frames: added.frames?.length, ms: Date.now() - t0 };
     check('add_graphic renders the component in the sandbox and places it as an overlay', added.ok && !!added.clip_id && !added.font_warning);
     check('the agent gets sample frames of what it drew, as one contact sheet', added.frames?.length >= 3 && !!added.sheet_id);
+    const sample = samples.get(added.frames.find(frame => frame.render_time_sec === .9)?.id);
+    assert.ok(sample, 'the agent receives the .9 s sample');
+    const samplePixel = (x, y) => {
+      const { width, height } = sample.getSize();
+      const [b, g, r] = sample.crop({ x: Math.round(width * x), y: Math.round(height * y), width: 1, height: 1 }).toBitmap();
+      return [r, g, b];
+    };
+    result.agentSample = { button: samplePixel(.5, .597), corner: samplePixel(.15, .2) };
+    const red = ([r, g, b]) => r > g + 80 && r > b + 80;
+    check('the .9 s agent sample shows the animated graphic over neutral grey', red(result.agentSample.button) && near(result.agentSample.corner, [58, 58, 58], 6));
     const media = await q(`(()=>{const p=window.__fve.rawProject(),c=p.overlayClips.find(x=>x.id===${JSON.stringify(added.clip_id)}),m=p.media.find(x=>x.id===c.mediaId);return {clip:c,media:m}})()`);
     result.media = { path: media.media.path, proxy: media.media.proxy, vcodec: media.media.vcodec, fonts: media.media.graphic?.fonts };
     check('the graphic is transparent media: an RLE file for export and a VP9 copy for the preview', fs.existsSync(media.media.path) && /\.mov$/.test(media.media.path) && /\.webm$/.test(media.media.proxy) && fs.existsSync(media.media.proxy) && !!media.media.graphic?.code);
@@ -59,7 +80,7 @@ module.exports = async (win, app, dir) => {
     const sampleAt = (fx, fy) => { const img = shot.crop({ x: Math.round((stage.x + stage.w * fx) * scale), y: Math.round((stage.y + stage.h * fy) * scale), width: 1, height: 1 }).toBitmap(); return [img[2], img[1], img[0]]; };
     result.preview = { corner: sampleAt(0.15, 0.2), button: sampleAt(0.5, 0.597) };
     // The player's colours are display-managed, so compare by dominant channel, not exact values.
-    const green = ([r, g, b]) => g > r + 40 && g > b + 30, red = ([r, g, b]) => r > g + 80 && r > b + 80;
+    const green = ([r, g, b]) => g > r + 40 && g > b + 30;
     check('the preview shows the video through the transparent parts', green(result.preview.corner));
     check('the preview shows the drawn button', red(result.preview.button));
 
@@ -362,6 +383,12 @@ module.exports = async (win, app, dir) => {
     await until(`(()=>{const p=window.__fve.rawProject(),c=p.overlayClips.find(c=>c.id===${JSON.stringify(nested.clip_id)});return p.media.find(m=>m.id===c.mediaId)?.graphic?.inputs?.scene?.people?.[0]?.portrait==='';})()`,60000);
     const nestedPath = await q(`(()=>{const p=window.__fve.rawProject(),c=p.overlayClips.find(c=>c.id===${JSON.stringify(nested.clip_id)});return p.media.find(m=>m.id===c.mediaId).path})()`);
     check('a nested thumbnail edit reaches the full-quality render',near(pixel(nestedPath,.5,px,py),[51,65,85],12));
+    const openingCode = "export default function render({width,height,kit}){return kit.svg`<svg viewBox=\"0 0 ${width} ${height}\"><text x=\"50\" y=\"180\" fill=\"white\" font-size=\"80\">A clearer opening</text></svg>`;}";
+    const title = await tool('add_graphic', { code: openingCode, name: 'Opening graphic', duration_sec: 1, graphic_role: 'title' });
+    const critique = () => tool('critique_edit', { speech: 'none', measure_loudness: false });
+    check('critique recognizes the rendered opening graphic title', title.ok && (await critique()).metrics.opening_title?.clip_id === title.clip_id);
+    const relabel = await tool('edit_graphic', { clip_id: title.clip_id, graphic_role: 'decorative' });
+    check('a decorative role clears title recognition without rendering new samples', relabel.ok && !relabel.frames && !(await critique()).metrics.opening_title);
     await wait(200);
     check('live graphics sandboxes are released after editing', require('electron').BrowserWindow.getAllWindows().length === 1);
     check('no renderer exceptions', !result.errors.length);

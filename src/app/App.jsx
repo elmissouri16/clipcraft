@@ -49,7 +49,7 @@ import { clipStartTl, frozenAppearance, motionDataPinned, trackedClips } from ".
 import { CROP_ASPECTS, aspectRatioOf, cropForAspect } from "../features/preview/cropMath.js";
 import { chromaOf, cropOf, transformOf } from "../features/preview/visual.js";
 import { isLookPatch, lookAction, selectedPictures } from "../features/effects/look.js";
-import { regroupSegments } from "../features/text/subtitles.js";
+import { prepareCaptionSegments } from "../features/text/subtitles.js";
 import { loadProjectLuts, onLutLoaded } from "../features/effects/lut.js";
 import LeftPanel from "../features/library/components/LeftPanel.jsx";
 import Preview from "../features/preview/components/Preview.jsx";
@@ -109,6 +109,13 @@ export default function App() {
   }, []);
   const loadVersionRef = useRef(projectLoadVersion);
   loadVersionRef.current = projectLoadVersion;
+  const [editorialMode, setEditorialModeView] = useState('review');
+  const editorialModeRef = useRef('review');
+  const setEditorialMode = useCallback(mode => {
+    const chosen = mode === 'autonomous' ? 'autonomous' : 'review';
+    editorialModeRef.current = chosen;
+    setEditorialModeView(chosen);
+  }, []);
   const dispatch = useCallback((action) => {
     // Opening a saved file can replace the same project id. Remount its chat too,
     // so the file's conversations win over the previous in-memory copy.
@@ -116,10 +123,11 @@ export default function App() {
       closeAnnotation();
       setProjectLoadVersion((n) => n + 1);
       setCraftMountKey(action.craftMountKey ?? null);
+      setEditorialMode('review');
       setPlaying(false);setTime(0);clockRef.current.playing = false;
     }
     reduceDispatch(action);
-  }, [closeAnnotation]);
+  }, [closeAnnotation, setEditorialMode]);
   const project = state.present;
   const [time, setEditorTime] = useState(0);
   // Shared playback clock: Preview (writer) publishes { time, stamp, playing, rate } every
@@ -612,7 +620,8 @@ export default function App() {
         return;
       }
       // Words-per-line (when set) regroups the segments here, once, for every engine.
-      dispatch({ type: 'setCaptions', style, segments: regroupSegments(res.segments, wordsPerLine).map((s) => ({ ...s, id: uid() })) });
+      const segments = prepareCaptionSegments(res.segments, wordsPerLine, style, { fps: source.fps, duration: exportDuration(source) });
+      dispatch({ type: 'setCaptions', style, segments: segments.map((s) => ({ ...s, id: uid() })) });
       if (engine === 'cloud') {
         setCaptions((c) => ({ ...c, busy: false }));
       } else {
@@ -2090,7 +2099,8 @@ export default function App() {
     if (!templateAuthor?.still() || slots.length !== template.fields.length || slots.some(slot => slot.unavailable || slot.locked)) {
       throw Error(t('templates.fields_changed'));
     }
-    const snapshot = { ...projectDoc(source), template, media: [...source.media] };
+    const { editorialPlan, ...document } = projectDoc(source);
+    const snapshot = { ...document, template, media: [...source.media] };
     for (const key of ['videoClips', 'overlayClips', 'textClips']) {
       snapshot[key] = snapshot[key].map(clip => {
         const { slot, filled, filledGraphicPhotos, ...rest } = clip;
@@ -2526,7 +2536,7 @@ export default function App() {
     exportReporter.current = publish;
     const stopIfCanceled = () => { if (exportCanceled.current) throw new Error('Export canceled'); };
     try {
-      documentId=readPluginContext().documentId;
+      if (!presentation.detachedPreview) documentId=readPluginContext().documentId;
       await refreshPluginEffects();
       assertPluginEffects(project);
       const { bundle, bundleParent } = presentation;
@@ -2535,7 +2545,8 @@ export default function App() {
         : await window.api.exportBegin(name, eff.format));
       if (target.canceled) return { canceled: true };
       stopIfCanceled();publishExport('preparing',{progress:0,review:!!review});preparation=new AbortController();exportPreparation.current=preparation;
-      const prepared=await extensionHost.before('export',{source:presentation.source||projectRef.current,signal:preparation.signal,operationId,destination:{path:target.destination||target.file,review:!!review},allowAgent:presentation.allowAgent===true,agentToken:presentation.agentToken,agentSession:presentation.agentSession});
+      const prepared = presentation.detachedPreview ? presentation.source
+        : await extensionHost.before('export',{source:presentation.source||projectRef.current,signal:preparation.signal,operationId,destination:{path:target.destination||target.file,review:!!review},allowAgent:presentation.allowAgent===true,agentToken:presentation.agentToken,agentSession:presentation.agentSession});
       retrySource = prepared;
       stopIfCanceled();const preparedPlan=presentation.plan?.(prepared);project=preparedPlan?preparedPlan.project:renderable(prepared);if(preparedPlan)eff=preparedPlan.effective;assertPluginEffects(project);
       if (presentation.includeTail) project = includeTimelineTail(project);
@@ -2667,25 +2678,28 @@ export default function App() {
   const startAgentExport = async (options = {}, request = {}) => {
     if (exportRunning.current || exporting?.ready) return { error: 'Finish or close the existing export first.' };
     if (request.isCanceled?.()) return { canceled: true };
+    const detachedPreview = !!request.previewProject;
+    if (detachedPreview && (!options.review || options.bundle)) return { error: 'A draft cut can only render to the review cache.' };
     let target, watch;
     setAgentRendering(true);
     try {
-      await graphicEdits.flush();
+      if (!detachedPreview) await graphicEdits.flush();
       const caps = await window.api.exportCaps();
-      const source=projectRef.current;
+      const source = request.previewProject || projectRef.current;
       const bundle = options.bundle === true;
       if (bundle && (options.review || options.range)) return { error: 'Project folder export requires a full timeline render.' };
       const { project: snapshot, effective } = agentExportPlan(source, options, caps);
       if (request.isCanceled?.()) return { canceled: true };
       const destination = bundle ? { kind: 'bundle', destination_folder: options.destination_folder, format: effective.format }
-        : { kind: options.review ? 'review' : 'export', start_sec: options.start_sec, file_path: options.file_path, overwrite: options.overwrite };
+        : { kind: options.review ? 'review' : 'export', start_sec: options.start_sec, file_path: options.file_path, overwrite: options.overwrite,
+          ...(detachedPreview ? { chapter_preview: true } : {}) };
       target = await window.api.agentExportBegin({ requestId: request.requestId, revision: request.revision, name: options.name || snapshot.name, ...destination });
       if (target.error) return target;
       if (request.isCanceled?.()) return { canceled: true };
-      setPlaying(false);
+      if (!detachedPreview) setPlaying(false);
       watch = setInterval(() => { if (request.isCanceled?.() && !exportCanceled.current) cancelExport(); }, 100);
       const result = await runExportFlow(snapshot, effective, target, options.name || snapshot.name, !!options.review, {
-        inline: true, onProgress: request.onProgress, source, bundle, includeTail: bundle && options.include_timeline_tail,
+        inline: true, detachedPreview, onProgress: request.onProgress, source, bundle, includeTail: bundle && options.include_timeline_tail,
         plan: draft => agentExportPlan(draft, options, caps), allowAgent: true, agentToken: historyRef.current.agentEdit?.token,
       });
       return { ...result, settings: result.settings??effective };
@@ -2770,6 +2784,9 @@ export default function App() {
   const editorRef = useRef(null);
   editorRef.current = { playhead_sec: readTime(), selection, playing };
   const pilotApp = {
+    editorialMode,
+    getEditorialMode: () => editorialModeRef.current,
+    setEditorialMode,
     seekTimeline: seek,
     getEditorState: () => ({ ...editorRef.current, playhead_sec: readTime() }),
     getAgentEdit: () => historyRef.current.agentEdit,

@@ -15,16 +15,41 @@ prompt directs the agent to:
    and `principles`).
 2. Call `log_footage`: one cached transcription split into timed sentences,
    linked to visual shots, with filler, false-start and hook-candidate flags.
-3. Decide the story and call `propose_edit_plan`. The chat shows an **Edit
-   plan** card (goal, hook, timed story, cuts, visuals, audio, captions,
-   questions) with **Approve plan** and **Change…**. The agent ends its turn and
-   waits. Small, specific requests and already-approved plans skip this step.
-4. Execute in order: format → `remove_retakes` (dry run first) →
+3. Decide the story and call `propose_edit_plan`. In **Review** mode, the
+   agent waits on the **Edit plan** card. In **Autonomous** mode it can approve
+   a new brief and continue. The user still decides when to replace a brief
+   or rough cut they chose. Small requests and work within an already-approved
+   brief skip the proposal.
+4. When introducing a recurring visual style, finish a representative opening
+   first. Use `review_section` to check up to 30 seconds of encoded output.
+   Sample a reveal once its title has settled and check the subject throughout
+   the portrait crop. Fix framing and readability before repeating the design.
+   The agent reviews its own work in Autonomous mode.
+5. Execute the remaining edit in order: format → `remove_retakes` (dry run first) →
    `remove_fillers` → `remove_silences` → story cuts → speed/zooms → b-roll →
    captions → titles → music (`get_beats` for music-driven cuts) → audio
    finishing and ducking.
-5. Call `critique_edit`, fix high/medium issues (or explain why they are
-   intentional), inspect frames, then finish.
+6. Call `critique_edit`, fix high/medium issues (or explain why they are
+   intentional), and inspect distinct title layouts, transitions and the ending.
+   Export inspection samples pictures across the delivered file. Continuous
+   local picture and audio diagnostics still cover the first 30 seconds.
+
+### Automatic layout and subject checks
+
+`review_section` reports timestamped overlaps among native titles, captions,
+transparent stills and motion graphics. It decodes the alpha of the motion
+graphic used in the export and measures each reviewed frame. Unavailable
+graphics are listed separately. Use separate editable elements for labels and
+progress indicators. Inspect the encoded images for intentional stacking and
+elements baked together inside a single graphic.
+
+For framing, inspect the raw starting frame and call `track_subject` with
+`reframe: false` to record the patch while keeping the current crop. Review
+reports when a saved patch is partly clipped, when its center goes outside the
+picture, when a caption or graphic covers it, and when the track is too
+uncertain to judge. These measurements follow the crop, placement and timing of
+the clip. `tracking_candidates` prioritizes untracked shots that share time with
+foreground layers. Recheck the same section after making a change.
 
 Approving sends a normal chat message ("Approved. Carry out this edit plan…"),
 so the queue, history and Undo behave as for any other request. Change… fills
@@ -43,14 +68,25 @@ actionable, and only when nothing is running or queued.
 | `propose_edit_plan` | editorial | no | Shows the plan card and waits for approval. |
 | `critique_edit` | editorial | no | Score 0–100 and issues with time and fix. |
 | `get_beats` | audio | no | BPM, beats, estimated downbeats and accents in timeline seconds. |
+| `set_audio_role` | audio | yes | Label timeline clips as narration, music or other for editorial review. Use auto to clear the label. |
+
+Set `audio_role` when placing audio with `import_media` or `add_media` if you know its role.
+Mix review uses the labels to identify narration and check music over speech.
+
+For caption spelling and punctuation, use `edit_caption_words` with
+`replacements` and zero-based word indexes. Speech timestamps and neighboring
+words keep their timing. Verify against the audio before supplying new times.
+One Word playback gives short words more display time in preview and export.
+When a cue is too dense, it shows the phrase together. `critique_edit` reports
+these cases and cues that miss the project's frame grid.
 
 ### Transcript-driven cuts
 
 Whisper's word times drift by roughly ±0.3 s between runs, so a cut placed
 from the transcript alone can clip the neighbouring word and leave the filler.
 Cuts are therefore checked against the audio (`electron/audio/speechCuts.cjs`,
-IPC `agent:refineCuts`) on the speech tracks only (main/overlay clips and
-generated narration; a music bed would fill the pauses):
+IPC `agent:refineCuts`) on the selected speech sources. With no selection,
+ClipCraft prefers identified narration and falls back to picture clips with audio.
 
 - **Single-word fillers**: the short sounds between pauses within ±0.7 s of the
   transcript time are each recognized on their own (one batched whisper-cli

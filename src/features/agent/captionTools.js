@@ -1,10 +1,13 @@
 import { exportDuration, isLayerLocked, layerOf, renderable, uid } from '../../state/store.js';
 import { parseSRT } from '../text/subtitles.js';
 import { TEXT_TEMPLATES } from '../text/catalog.js';
+import { validWordTiming } from '../text/timing.js';
 const S = { type: 'STRING' }, N = { type: 'NUMBER' }, I = { type: 'INTEGER' }, B = { type: 'BOOLEAN' };
 export const CAPTION_DECLARATIONS = [
-  { name: 'edit_caption_words', description: 'Replace one caption’s word timing explicitly. words are the complete wording, with absolute timeline start_sec/end_sec inside that caption. Timings are labelled edited, never measured. For cue-level text/timing use edit_text.',
-    parameters: { type: 'OBJECT', properties: { clip_id: S, words: { type: 'ARRAY', items: { type: 'OBJECT', properties: { text: S, start_sec: N, end_sec: N }, required: ['text', 'start_sec', 'end_sec'] } } }, required: ['clip_id', 'words'] } },
+  { name: 'edit_caption_words', description: 'For spelling or punctuation use replacements with zero-based word_index; stored times are preserved. For realignment give words with the complete cue and absolute timeline times, labelled edited. Supply one mode.',
+    parameters: { type: 'OBJECT', properties: { clip_id: S,
+      replacements: { type: 'ARRAY', maxItems: 128, items: { type: 'OBJECT', properties: { word_index: I, text: S }, required: ['word_index', 'text'] } },
+      words: { type: 'ARRAY', items: { type: 'OBJECT', properties: { text: S, start_sec: N, end_sec: N }, required: ['text', 'start_sec', 'end_sec'] } } }, required: ['clip_id'] } },
   { name: 'caption_tools', description: 'Caption split (clip_id, time_sec; word_index required when words lack timestamps), merge (clip_ids on the same layer/source; keeps first look and exact word times), or import_srt (srt_text or file_path). Imports keep cue timings; overlaps use free unlocked layers. replace_source none/srt/all controls prior captions. Source must fit the current video.',
     parameters: { type: 'OBJECT', properties: { action: { ...S, enum: ['split', 'merge', 'import_srt'] }, clip_id: S,
       clip_ids: { type: 'ARRAY', items: S }, time_sec: N, word_index: I, srt_text: S, file_path: S, style_id: S, layer: I,
@@ -46,8 +49,36 @@ export function createCaptionTools(env) {
     return result;
   };
   return {
-    async edit_caption_words({ clip_id, words }) {
+    async edit_caption_words({ clip_id, words, replacements }) {
       const cue = caption(clip_id);
+      if (replacements !== undefined) {
+        if (words !== undefined || !Array.isArray(replacements) || !replacements.length || replacements.length > 128) throw Error('Provide 1–128 replacements or the complete timed words.');
+        const unmatched = () => Error('Word replacements require existing matching word times. Use edit_text for untimed text.');
+        if (!cue.words?.length || !validWordTiming(cue.words, cue.duration)) throw unmatched();
+        let offset = 0;
+        const starts = cue.words.map(word => {
+          const start = cue.text.indexOf(word.text, offset);
+          if (!word.text || start < 0 || cue.text.slice(offset, start).trim()) throw unmatched();
+          offset = start + word.text.length;
+          return start;
+        });
+        if (cue.text.slice(offset).trim()) throw unmatched();
+        const edits = new Map();
+        for (const replacement of replacements) {
+          const index = replacement?.word_index, text = typeof replacement?.text === 'string' ? replacement.text.trim() : '';
+          if (!Number.isInteger(index) || index < 0 || index >= cue.words.length || edits.has(index) || !text || text.length > 256 || /\s/u.test(text)) {
+            throw Error('Each replacement needs a unique zero-based word_index and one nonempty word.');
+          }
+          edits.set(index, text);
+        }
+        const updated = cue.words.map((word, i) => edits.has(i) ? { ...word, text: edits.get(i) } : word);
+        let text = cue.text;
+        for (const i of [...edits.keys()].sort((a, b) => b - a)) {
+          text = text.slice(0, starts[i]) + edits.get(i) + text.slice(starts[i] + cue.words[i].text.length);
+        }
+        dispatch({ type: 'update', track: 'text', id: clip_id, patch: { text, words: updated } });
+        return after({ clip_id, words: edits.size, preserved_timing: true, word_timing: cue.word_timing });
+      }
       if (!Array.isArray(words) || !words.length || words.length > 128) throw Error('Provide from one to 128 timed words.');
       let previous = -Infinity;
       const edited = words.map(word => {

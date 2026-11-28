@@ -20,6 +20,57 @@ const makeContext = (step) => {
 const toolTurn = { ok: true, provider: 'codex-sdk', text: '', calls: [{ name: 'set_project', args: { name: 'SDK edit' } }],
   content: { role: 'model', parts: [{ functionCall: { name: 'set_project', args: { name: 'SDK edit' } } }] } };
 const conversation = () => [{ role: 'user', parts: [{ text: 'Rename my project' }] }];
+
+{
+  const cue = { id: 'cutting', start_sec: .4, end_sec: 1.4, line: 'Cut along the marked line.',
+    visual: 'The blade follows the mark.' };
+  const f = makeContext((step, request) => {
+    const calls = step === 1 ? [{ name: 'load_tools', args: { groups: ['export'] } }] :
+      step === 2 ? [{ name: 'review_section', args: { start_sec: 0, end_sec: 2, narration_beats: [cue] } }] : [];
+    if (step === 4) {
+      assert.match(request.contents.at(-1).parts[0].text, /awaiting_verdict/);
+      const review = request.contents.flatMap(turn => turn.parts).find(part => part.functionResponse?.name === 'review_section')
+        .functionResponse.response.result.narration_review;
+      assert.equal(review.beats[0].samples.length, 3);
+      calls.push({ name: 'record_narration_review', args: { review_id: review.review_id,
+        verdicts: [{ id: cue.id, verdict: 'supporting', observed: 'An unbroken view of the marked guide establishes the next cut.' }] } });
+    }
+    return { ok: true, provider: 'openai', calls, text: calls.length ? '' : 'Done.',
+      content: { role: 'model', parts: calls.length ? calls.map(functionCall => ({ functionCall })) : [{ text: 'Done.' }] } };
+  });
+  const p = f.state().present;
+  p.media = [{ id: 'picture', type: 'video', duration: 2, width: 1920, height: 1080 }];
+  p.videoClips = [{ id: 'main', mediaId: 'picture', in: 0, out: 2, speed: 1 }];
+  f.ctx.startExport = async () => ({ ok: true, file: '/tmp/fixture.mp4', metadata: { duration_sec: 2, fps: 30 } });
+  f.ctx.api.agentReviewRendered = async ({ sample_times }) => ({ video: {}, audio: {}, frames:
+    sample_times.map((time_sec, i) => ({ id: `reviewed-${i}`, source: 'rendered', time_sec, render_time_sec: time_sec })) });
+  const result = await runAgent({ contents: [{ role: 'user', parts: [{ text: 'Review the supplied tutorial.' }] }],
+    ctx: f.ctx, onEvent: () => {}, isCanceled: () => false });
+  assert.equal(result.text, 'Done.', result.error?.error);
+  assert.equal(f.calls.length, 5, 'the first final reply is returned to the API model for a verdict');
+}
+
+{
+  const samples = [], attachments = [];
+  const f = makeContext((n, req) => {
+    if (req.frameIds?.length) attachments.push(req.frameIds);
+    const calls = n === 1 ? [{ name: 'load_tools', args: { groups: ['text'] } }] : n === 2 ? [{ name: 'edit_text', args: { clip_id: 'captions', y: .72 } }] : [];
+    return { ok: true, provider: 'openai', calls, text: calls.length ? '' : 'Done.', content: { role: 'model', parts: calls.map(functionCall => ({ functionCall })) } };
+  });
+  f.state().present.media = [{ id: 'picture', type: 'video', duration: 4 }];
+  f.state().present.videoClips = [{ id: 'main', mediaId: 'picture', in: 0, out: 4, speed: 1 }];
+  f.state().present.textClips = Array.from({ length: 13 }, (_, i) => ({ id: `cue-${i}`, caption: true, text: 'Word', start: i * .3, duration: .15, y: .74 }));
+  f.ctx.api.agentInspectFrames = async ({ times_sec, revision }) => {
+    samples.push(times_sec);
+    return { revision, frames: times_sec.map(time_sec => ({ id: `frame-${time_sec}`, time_sec, source: 'timeline' })) };
+  };
+  f.ctx.api.agentFrameSheet = async ({ frame_ids }) => ({ id: `sheet-${frame_ids[0]}`, cells: frame_ids.map((id, i) => ({ id, cell: i + 1, time_sec: Number(id.slice(6)) })) });
+  const batch = await runAgent({ contents: conversation(), ctx: f.ctx, onEvent: () => {}, isCanceled: () => false });
+  assert.equal(batch.verification?.visual_samples_checked, true, batch.error?.error);
+  assert.deepEqual(samples.map(group => group.length), [6, 6, 1]);
+  assert.deepEqual(attachments, [[`sheet-frame-${samples[0][0]}`, `sheet-frame-${samples[1][0]}`, `frame-${samples[2][0]}`]]);
+}
+
 const first = makeContext((n) => n === 1 ? toolTurn : { ok: true, provider: 'codex-sdk', text: 'Done.', calls: [], content: { role: 'model', parts: [{ text: 'Done.' }] } });
 let result = await runAgent({ contents: conversation(), ctx: first.ctx, onEvent: (e) => first.events.push(e), isCanceled: () => false, requestId: 'one-run' });
 assert.equal(result.changed, true);
@@ -51,12 +102,15 @@ console.log('agent runner ok (shared tool results, provider continuity, Undo, pa
 // successful reducer dispatch. The images remain outside saved conversation.
 {
   let stage = 0, captures = 0;
+  let capturedIds;
   const visual = makeContext((_n, req) => {
     const calls = stage++ === 0 ? [{name:'load_tools',args:{groups:['text']}}] : stage === 2 ? [{name:'add_text',args:{text:'Check me',duration_sec:2}}] : [];
-    if(stage===4) assert.deepEqual(req.frameIds,['verified-frame']);
+    if(stage===4) assert.deepEqual(req.frameIds,capturedIds);
     return {ok:true,provider:'openai',text:calls.length?'':'Done.',calls,content:{role:'model',parts:calls.map(functionCall=>({functionCall}))}};
   });
-  visual.ctx.api.agentInspectFrames=async req=>{captures++;assert.ok(req.times_sec.length>0);return {frames:req.times_sec.map(time_sec=>({id:'verified-frame',source:'timeline',time_sec})),revision:req.revision};};
+  visual.ctx.api.agentInspectFrames=async req=>{captures++;assert.ok(req.times_sec.length>0);
+    const frames=req.times_sec.map(time_sec=>({id:`verified-frame-${time_sec}`,source:'timeline',time_sec}));
+    capturedIds=frames.map(frame=>frame.id);return {frames,revision:req.revision};};
   const result=await runAgent({contents:conversation(),ctx:visual.ctx,onEvent:()=>{},isCanceled:()=>false});
   assert.equal(captures,1);assert.equal(result.verification.visual_samples_checked,true);assert.equal(result.changed,true);assert.ok(!JSON.stringify(visual.calls).includes('base64'));
 }

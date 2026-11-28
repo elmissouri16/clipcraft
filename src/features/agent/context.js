@@ -3,7 +3,7 @@
 import { snapshotRevision } from '../../state/projectIdentity.js';
 export function projectRevision(project) {
   return snapshotRevision(project, () => {
-  const { craftAI, posterImage, posterImageAt, ...editor } = project;
+  const { craftAI, editorialPlan, posterImage, posterImageAt, ...editor } = project;
   editor.media = (project.media || []).map(({ thumb, thumbCount, thumbInterval, thumbW, thumbH, wave, poster,
     proxy, proxies, lightProxy, optimizing, proxyRequired, proxyFailed, ...media }) => media);
   const json = JSON.stringify(editor);
@@ -194,12 +194,13 @@ export function latestEditorRevision(contents) {
   return null;
 }
 
-// The plan an interrupted request proposed (propose_edit_plan), as a line for the recovery
-// checkpoint. The user saw it with Approve/Change buttons and may approve it next, so it must
-// survive when the request's own turns are dropped.
+// Recover the saved plan ID after an interrupted request drops its tool turns.
+// Older chat records predate project-level plans and only have the original text.
 export function proposedPlanNote(entries = []) {
   for (const entry of [...entries].reverse()) for (const part of entry?.parts || []) {
-    const plan = part.functionResponse?.name === 'propose_edit_plan' && part.functionResponse.response?.result?.plan;
+    if (part.functionResponse?.name !== 'propose_edit_plan') continue;
+    const { plan, plan_id } = part.functionResponse.response?.result || {};
+    if (plan_id) return `\nPlan proposed to the user in this request (${plan_id}). Read get_edit_plan to confirm its current saved approval and scope before proceeding.`;
     if (plan) return `\nPlan proposed to the user in this request (shown with Approve/Change buttons; if they approve, carry out exactly this plan): ${JSON.stringify(plan)}`;
   }
   return '';
