@@ -2766,6 +2766,7 @@
   "preview.play": "Reproducir",
   "preview.play_space": "Reproducir (Space)",
   "preview.playback_quality_lower_levels_play_a_scale": "Calidad de reproducción: los niveles más bajos reproducen una copia reducida para que la edición sea fluida. La exportación siempre usa los videos originales.",
+  "preview.playback_speed": "Velocidad de reproducción de la vista previa",
   "preview.player": "Reproductor",
   "preview.preview_zoom": "Zoom de la vista previa",
   "preview.previous_frame": "Fotograma anterior (←)",

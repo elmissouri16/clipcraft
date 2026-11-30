@@ -162,6 +162,7 @@ function drawKeyed(cv, src, w, h, chroma, passes = [], opts = {}) {
 // The main track uses two "slots" (clip index % 2) so that during a transition the outgoing
 // and incoming clips are both on screen, mirroring FFmpeg's xfade at export.
 const DRIFT = 0.25;
+const PREVIEW_SPEEDS = [1, 1.25, 1.5, 2];
 
 // Seamless source swaps (playback-quality copies landing, quality level switched): when the
 // element's file changes, the element reloads and would restart at frame 0 — the playhead
@@ -197,8 +198,10 @@ function syncMedia(el, url, localTime, playing, volume, rate = 1, graphic) {
   // A media element refuses (throws on) a rate outside 1/16..16x; a project saved with a slower
   // clip plays at the floor instead of blanking the editor.
   const playRate = Number.isFinite(rate) ? Math.min(16, Math.max(0.0625, rate)) : 1;
+  // A source load resets the element to its default playback rate.
+  if (el.defaultPlaybackRate !== playRate) el.defaultPlaybackRate = playRate;
   if (el.playbackRate !== playRate) el.playbackRate = playRate;
-  if (el.readyState >= 1 && Math.abs(el.currentTime - localTime) > (playing ? DRIFT * rate : 0.01)) el.currentTime = localTime;
+  if (el.readyState >= 1 && Math.abs(el.currentTime - localTime) > (playing ? DRIFT * playRate : 0.01)) el.currentTime = localTime;
   if (playing && el.paused && !el.dataset.swap) el.play().catch(() => {});
   if (!playing && !el.paused) el.pause();
 }
@@ -243,6 +246,7 @@ export default function Preview({
   frameAnnotation, onStartAnnotation, onCloseAnnotation, onCaptureAnnotation, onAttachAnnotation,
 }) {
   const [dropOver, setDropOver] = useState(false);
+  const [previewSpeed, setPreviewSpeed] = useState(1);
   const slots = [useRef(null), useRef(null)];
   const vids = [useRef(null), useRef(null)];
   const decos = [useRef(null), useRef(null)]; // mask outline / glow above each clip
@@ -413,19 +417,20 @@ export default function Preview({
         v.style.display = 'block';
         v.style.transform = flip;
         const speed = c.speed || 1;
+        const rate = speed * previewSpeed;
         // Voice Enhancer: the video element goes silent and a hidden audio element plays the
         // enhanced file (which starts at the clip's in-point, so its time is the local time).
         const ep = enhPath(c);
         const localTime = t - item.start;
         const weight = audioMix === null ? 1 : item === here[1] ? audioMix : 1 - audioMix;
         const gain = c.muted ? 0 : audioGain(c, localTime, item.end - item.start) * weight;
-        syncMedia(v, toFileUrl(previewPath(m)), c.in + localTime * speed, isPlaying, ep ? 0 : gain, speed, m.graphic);
+        syncMedia(v, toFileUrl(previewPath(m)), c.in + localTime * speed, isPlaying, ep ? 0 : gain, rate, m.graphic);
         if (ep && enhEls.current[c.id]) {
           enhSounding.add(c.id);
-          syncMedia(enhEls.current[c.id], toFileUrl(ep), localTime * speed, isPlaying, gain, speed);
+          syncMedia(enhEls.current[c.id], toFileUrl(ep), localTime * speed, isPlaying, gain, rate);
         }
         // The playback clock anchors to the lead (non-incoming) clip's element.
-        if (item !== incoming || !leadRef.current) leadRef.current = { el: v, item, clip: c };
+        if (item !== incoming || !leadRef.current) leadRef.current = { el: v, item, clip: c, rate };
       }
       // Chroma key: the media element stays (it plays the sound and decodes), the keyed canvas is what shows.
       const src = m.type === 'image' ? img : v;
@@ -529,11 +534,12 @@ export default function Preview({
         if (el.img.dataset.src !== url) { el.img.dataset.src = url; el.img.src = url; }
       } else {
         const speed = c.speed || 1;
+        const rate = speed * previewSpeed;
         const ep = enhPath(c);
-        syncMedia(el.v, toFileUrl(previewPath(m)), c.in + lt * speed, isPlaying, ep || c.muted ? 0 : audioGain(c, lt, clipLen(c)), speed, m.graphic);
+        syncMedia(el.v, toFileUrl(previewPath(m)), c.in + lt * speed, isPlaying, ep || c.muted ? 0 : audioGain(c, lt, clipLen(c)), rate, m.graphic);
         if (ep && enhEls.current[c.id]) {
           enhSounding.add(c.id);
-          syncMedia(enhEls.current[c.id], toFileUrl(ep), lt * speed, isPlaying, c.muted ? 0 : audioGain(c, lt, clipLen(c)), speed);
+          syncMedia(enhEls.current[c.id], toFileUrl(ep), lt * speed, isPlaying, c.muted ? 0 : audioGain(c, lt, clipLen(c)), rate);
         }
       }
       const pfx = pixelPasses(project, c, c.start, lt);
@@ -562,7 +568,8 @@ export default function Preview({
       if (activeAudioIds.has(c.id)) {
         const g = c.muted ? 0 : audioGain(c, lt, len);
         const ep = enhPath(c);
-        syncMedia(el, toFileUrl(ep || m.path), ep ? lt * (c.speed || 1) : c.in + lt * (c.speed || 1), isPlaying, g, c.speed || 1);
+        const speed = c.speed || 1;
+        syncMedia(el, toFileUrl(ep || m.path), (ep ? 0 : c.in) + lt * speed, isPlaying, g, speed * previewSpeed);
       } else if (!el.paused) el.pause();
     });
 
@@ -597,7 +604,7 @@ export default function Preview({
   // Read live edits without canceling the next playback frame. Chat persistence
   // also replaces the project object, often several times between two frames.
   const playbackFrame = useRef(null);
-  playbackFrame.current = { apply, duration, onTime, onEnd };
+  playbackFrame.current = { apply, duration, onTime, onEnd, rate: previewSpeed };
 
   // Playing: a media-anchored clock. The position interpolates from the last anchor at
   // display rate; whenever the lead video element disagrees by more than 50 ms the anchor
@@ -610,7 +617,7 @@ export default function Preview({
     if (!playing) return;
     // Position the decoders at the requested frame before consulting the media clock.
     playbackFrame.current.apply(time, false);
-    const master = { time, stamp: performance.now() };
+    const master = { time, stamp: performance.now(), rate: playbackFrame.current.rate };
     const controlVersion = clockRef?.current.controlVersion;
     let raf;
     const tick = () => {
@@ -618,12 +625,20 @@ export default function Preview({
       // cleanup. The previous playback loop must never overwrite that command.
       if (clockRef && clockRef.current.controlVersion !== controlVersion) return;
       const frame = playbackFrame.current;
-      let t = interpolateTime(master.time, master.stamp, performance.now(), 1);
+      const stamp = performance.now();
+      let t = interpolateTime(master.time, master.stamp, stamp, master.rate);
       const lead = leadRef.current;
-      if (lead?.el && lead.el.readyState >= 2 && !lead.el.seeking && !lead.el.dataset.swap && !lead.el.paused && t >= lead.item.start && t < lead.item.end) {
+      // A decoder running at a clamped rate can't be the reference for timeline time.
+      if (lead?.el && lead.el.playbackRate === lead.rate && lead.el.readyState >= 2 && !lead.el.seeking && !lead.el.dataset.swap && !lead.el.paused && t >= lead.item.start && t < lead.item.end) {
         const mt = lead.item.start + (lead.el.currentTime - lead.clip.in) / (lead.clip.speed || 1);
         const fix = Number.isFinite(mt) ? anchorCorrection(mt, t) : null;
-        if (fix) { master.time = fix.time; master.stamp = performance.now(); t = fix.time; }
+        if (fix) { master.time = fix.time; master.stamp = stamp; t = fix.time; }
+      }
+      if (master.rate !== frame.rate) {
+        // Finish the elapsed interval at the old rate, then change slope at t.
+        master.time = t;
+        master.stamp = stamp;
+        master.rate = frame.rate;
       }
       if (t >= frame.duration) {
         frame.onTime(frame.duration);
@@ -633,7 +648,7 @@ export default function Preview({
         return;
       }
       frame.apply(t, true);
-      if (clockRef) clockRef.current = { ...clockRef.current, time: t, stamp: performance.now(), playing: true, rate: 1 };
+      if (clockRef) clockRef.current = { ...clockRef.current, time: t, stamp, playing: true, rate: master.rate };
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -818,6 +833,14 @@ export default function Preview({
             <Pen size={16} />
           </button>}
           <PreviewVolume onOpen={() => setMenu(null)} />
+          <span className="preview-speed">
+            <select className={`proxy-btn${previewSpeed !== 1 ? ' on' : ''}`} value={previewSpeed}
+              aria-label={t('preview.playback_speed')} title={t('preview.playback_speed')}
+              onFocus={() => setMenu(null)} onChange={event => setPreviewSpeed(Number(event.target.value))}>
+              {PREVIEW_SPEEDS.map(rate => <option key={rate} value={rate}>{rate}×</option>)}
+            </select>
+            <ChevronUp size={11} aria-hidden="true" />
+          </span>
           {onQualityChange && (
             <span className="transport-menu-wrap">
               <button className={`proxy-btn quality-btn ${quality !== 'full' ? 'on' : ''}`} onClick={() => setMenu(menu === 'quality' ? null : 'quality')}

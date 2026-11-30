@@ -1226,8 +1226,11 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; user-sel
 .proxy-btn:hover { color: var(--text); }
 .proxy-btn.on { color: #86efac; background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.45); }
 /* Playback-quality and zoom menus in the transport bar (ClipCraft dark/violet language). */
-.quality-btn.on { color: #c4b5fd; background: rgba(130, 92, 251, 0.14); border-color: rgba(130, 92, 251, 0.5); }
+.quality-btn.on, .preview-speed .proxy-btn.on { color: #c4b5fd; background: rgba(130, 92, 251, 0.14); border-color: rgba(130, 92, 251, 0.5); }
 .quality-btn, .zoom-btn { display: inline-flex; align-items: center; gap: 4px; }
+.preview-speed { position: relative; display: inline-flex; align-items: center; }
+.preview-speed select { appearance: none; padding-inline-end: 22px; }
+.preview-speed svg { position: absolute; inset-inline-end: 7px; color: var(--text-3); pointer-events: none; }
 .transport-menu-wrap { position: relative; display: inline-flex; }
 .transport-menu {
   position: absolute; bottom: calc(100% + 8px); right: 0; z-index: 50; min-width: 240px; padding: 5px;

@@ -128,6 +128,9 @@ module.exports = async function smoke(win, app, dir) {
   if (process.env.FVE_SMOKE_MODE === 'preview-volume') {
     return require('./smoke-preview-volume.cjs')(win, app, dir);
   }
+  if (process.env.FVE_SMOKE_MODE === 'preview-speed') {
+    return require('./smoke-preview-speed.cjs')(win, app, dir);
+  }
   if (process.env.FVE_SMOKE_MODE === 'chat-sessions') {
     return require('./smoke-chat-sessions.cjs')(win, app, dir);
   }

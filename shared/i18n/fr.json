@@ -2766,6 +2766,7 @@
   "preview.play": "Lire",
   "preview.play_space": "Lire (Space)",
   "preview.playback_quality_lower_levels_play_a_scale": "Qualité de lecture : les niveaux inférieurs lisent une copie réduite pour garder un montage fluide. L’exportation utilise toujours les vidéos d’origine.",
+  "preview.playback_speed": "Vitesse de lecture de l’aperçu",
   "preview.player": "Lecteur",
   "preview.preview_zoom": "Zoom de l’aperçu",
   "preview.previous_frame": "Image précédente (←)",

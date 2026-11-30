@@ -2766,6 +2766,7 @@
   "preview.play": "Play",
   "preview.play_space": "Play (Space)",
   "preview.playback_quality_lower_levels_play_a_scale": "Playback quality: lower levels play a scaled copy so editing stays smooth. Export always uses the original videos.",
+  "preview.playback_speed": "Preview playback speed",
   "preview.player": "Player",
   "preview.preview_zoom": "Preview zoom",
   "preview.previous_frame": "Previous frame (←)",
