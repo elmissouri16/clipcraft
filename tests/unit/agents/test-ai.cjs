@@ -42,6 +42,12 @@ const server = http.createServer((req, res) => {
     }
     if (req.url === '/api/tags') return send(200, { models: [{ name: 'qwen2.5:7b' }, { name: 'llama3.2:3b' }] });
     if (req.url === '/v1/models') return send(200, { data: [{ id: 'gpt-x' }, { id: 'gpt-a' }] });
+    if (req.url === '/redirect-local/models' || req.url === '/redirect-other-origin/models') {
+      const location = req.url.includes('other-origin') ? `http://localhost:${server.address().port}/v1/models` : '/v1/models';
+      res.writeHead(307, { location });
+      res.end();
+      return;
+    }
     if (req.url.includes('/retired/')) return send(404, { error: { message: 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.8-flash for the latest features and improvements.' } });
     if (req.url.includes('/denied/')) return send(403, { error: { message: `API key ${FAKE} is not valid`, status: 'PERMISSION_DENIED' } });
     if (req.url.includes('/disabled/')) {
@@ -134,6 +140,11 @@ const server = http.createServer((req, res) => {
   assert.deepEqual(list.models, ['llama3.2:3b', 'qwen2.5:7b']);
   list = await listModels({ provider: 'openai', baseUrl: `${base}/v1`, apiKey: FAKE });
   assert.deepEqual(list.models, ['gpt-a', 'gpt-x']);
+  list = await listModels({ provider: 'openai', baseUrl: `${base}/redirect-local`, apiKey: FAKE });
+  assert.deepEqual(list.models, ['gpt-a', 'gpt-x'], 'the key still works across a same-origin redirect');
+  list = await listModels({ provider: 'openai', baseUrl: `${base}/redirect-other-origin`, apiKey: FAKE });
+  assert.equal(list.ok, false);
+  assert.match(list.error, /different origin/);
   list = await listModels({ provider: 'claude', apiKey: '' });
   assert.equal(list.ok, false);
 

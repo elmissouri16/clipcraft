@@ -24,7 +24,7 @@ async function dialogs(main, answers) {
     const dialog = process.mainModule.require('electron').dialog;
     if (!globalThis.__packagedDialogs) {
       const state = globalThis.__packagedDialogs = {dialog, original: {}, queue: [], seen: []};
-      for (const method of ['showOpenDialog', 'showMessageBox']) {
+      for (const method of ['showOpenDialog', 'showSaveDialog', 'showMessageBox']) {
         state.original[method] = dialog[method];
         dialog[method] = async (...args) => {
           const next = state.queue.shift();
@@ -57,7 +57,8 @@ async function exercise({page, main, fixture, check, reopen = false}) {
   if (!reopen) {
     await dialogs(main, [{method: 'showOpenDialog', value: {canceled: false, filePaths: [fixture.archive]}}]);
     const installed = await q('window.api.pluginsInstall()');
-    check(installed?.length === 1 && installed[0].key === fixture.key, 'the running app installs the SDK-built extension archive', installed);
+    check(Array.isArray(installed) && installed.some(row => row.manifest.id === ID && row.key === fixture.key),
+      'the running app installs the SDK-built extension archive', installed);
     check(!(await q(running)), 'installing the archive does not execute it');
     const refused = await q(`window.api.pluginsExtensionExecute(${literal(ID + '.proof')}, {}, ${literal(fixture.key)}).then(() => null, error => error.message)`);
     check(typeof refused === 'string' && /trust/i.test(refused), 'an untrusted installed command is refused', refused);
@@ -78,7 +79,12 @@ async function exercise({page, main, fixture, check, reopen = false}) {
   check(proof.capabilities.features['ui.actions.state'] === 1 && proof.capabilities.features['ui.inspector'] === 1,
     'the installed worker discovers current native-control features', proof.capabilities);
   check(proof.host.appVersion === fixture.appVersion, 'the installed worker reads the native host', proof.host);
-  const action = `[data-extension-action="${ID}.mark"]`;
+  const openActions = () => q(`(() => {
+    const trigger = document.querySelector('[data-extension-action-overflow]');
+    if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+  })()`);
+  const action = `[id="extension-action-menu-${ID}.mark"]`;
+  await openActions();
   check(await page.until(`!!document.querySelector(${literal(action)}) && !document.querySelector(${literal(action)}).disabled`, 30000), 'the enabled extension toolbar action renders');
   check(await q(`!!document.querySelector(${literal(action + ' [data-extension-action-icon]')})`), 'the toolbar renders the extension vector icon');
 
@@ -121,6 +127,7 @@ async function exercise({page, main, fixture, check, reopen = false}) {
 
   if (!reopen) {
     await q(`window.api.pluginsExtensionStop(${literal(fixture.key)})`);
+    await openActions();
     check(await page.until(`!document.querySelector(${literal(action)})`, 10000) && !(await q(running)), 'Stop removes the installed extension registrations');
     const stopped = await q(`window.api.pluginsExtensionExecute(${literal(ID + '.proof')}, {}).then(() => null, error => error.message)`);
     check(typeof stopped === 'string', 'automatic command dispatch cannot undo an explicit Stop', stopped);
@@ -131,10 +138,11 @@ async function exercise({page, main, fixture, check, reopen = false}) {
     return {proof, view, nativeView, dialogs: answered};
   }
   await q(`window.api.pluginsRemove(${literal(fixture.key)})`);
+  await openActions();
   check(await page.until(`!document.querySelector(${literal(action)})`, 10000) && !(await q(running)), 'removal stops the worker and removes its UI');
   const inventory = await q('window.api.pluginsList()');
   check(!inventory.some(row => row.key === fixture.key), 'the extension is absent from installed inventory after removal');
   return {proof, view, nativeView};
 }
 
-module.exports = {prepare, exercise, restoreDialogs};
+module.exports = {prepare, exercise, dialogs, restoreDialogs};

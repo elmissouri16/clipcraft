@@ -10,8 +10,10 @@
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const { app, BrowserWindow, ipcMain, session } = require('electron');
 const { TextStream } = require('../export/textstream.cjs');
+const { trustRenderer } = require('../system/windowSecurity.cjs');
 
 const DIR = __dirname, PARTITION = 'graphics-sandbox';
+const sandboxURL = require('node:url').pathToFileURL(path.join(DIR, 'sandbox.html')).href;
 // The sandbox folder's URL as Chromium spells requests for it: percent-encoded (spaces, accents) and file:///C:/…
 // on Windows. options: url.pathToFileURL's (tests pass { windows }).
 function ownPrefix(dir = DIR, options) {
@@ -45,8 +47,7 @@ function sandboxWindow(width, height) {
     webPreferences: { preload: path.join(DIR, 'sandboxPreload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, partition: PARTITION,
       // The display's scale, as offscreen windows had before Electron 42 made 1.0 the default: the sandbox page sees the same devicePixelRatio as before.
       offscreen: { deviceScaleFactor: require('electron').screen.getPrimaryDisplay().scaleFactor }, backgroundThrottling: false, spellcheck: false, webgl: false, devTools: false, navigateOnDragDrop: false } });
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  trustRenderer(win.webContents, sandboxURL, ['graphics:job', 'graphics:frame', 'graphics:done', 'graphics:liveReady', 'graphics:liveResult']);
   return win;
 }
 
@@ -135,8 +136,6 @@ async function renderGraphic({ ffmpegPath, code, inputs = {}, fonts = [], images
   const started = Date.now();
   const win = sandboxWindow(width, height);
   const wc = win.webContents, id = wc.id;
-  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
-  wc.on('will-navigate', (e) => e.preventDefault());
   const stream = new TextStream(ffmpegPath, dir, width, height, fps);
   const stats = { frames: 0, load_ms: 0, encode_wait_ms: 0, peak_memory_mb: 0 };
   let timer = null, memoryTimer = null, loaded = 0;

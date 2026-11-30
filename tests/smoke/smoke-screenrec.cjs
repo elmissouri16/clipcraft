@@ -18,6 +18,11 @@ module.exports = async function screenrecSmoke(win, dir, result) {
     const i = l.querySelector('input'); if (i.checked !== ${on}) i.click(); })()`);
 
   await wait(800);
+  const enterEditor = await q('!!document.querySelector(".home-frame-card")');
+  if (enterEditor) {
+    await q('document.querySelector(".home-frame-card").click()');
+    if (!await until(() => q('!!document.querySelector(".topbar")'))) throw Error('The editor did not open.');
+  }
   await q(`window.__fve.load(${fs.readFileSync(path.join(dir, 'project.json'), 'utf8')})`);
   await wait(600);
   await q(`window.__fve.tab('media')`);

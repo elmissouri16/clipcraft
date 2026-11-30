@@ -390,7 +390,10 @@ module.exports = async (win, app, dir) => {
     const relabel = await tool('edit_graphic', { clip_id: title.clip_id, graphic_role: 'decorative' });
     check('a decorative role clears title recognition without rendering new samples', relabel.ok && !relabel.frames && !(await critique()).metrics.opening_title);
     await wait(200);
-    check('live graphics sandboxes are released after editing', require('electron').BrowserWindow.getAllWindows().length === 1);
+    const { BrowserWindow, session } = require('electron');
+    const graphicsSession = session.fromPartition('graphics-sandbox');
+    check('live graphics sandboxes are released after editing',
+      BrowserWindow.getAllWindows().every(window => window.webContents.session !== graphicsSession));
     check('no renderer exceptions', !result.errors.length);
   } catch (error) { result.error = error.stack; try { fs.writeFileSync(path.join(dir, 'failure.png'), (await win.capturePage()).toPNG()); } catch {} }
   fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 2)); app.exit(result.error ? 1 : 0);

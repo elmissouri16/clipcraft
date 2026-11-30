@@ -196,6 +196,23 @@ try {
   encryptionAvailable = true;
   settings.clearKey('groq');
   assert.equal(settings.getActive().provider, beforeCredential.ai.provider);
+  const { resolveDraft } = localRequire('../agents/ai.cjs');
+  const originalOpenAi = settings.getActive('openai');
+  assert.ok(originalOpenAi.apiKey, 'legacy credentials continue working at their saved address');
+  assert.equal(resolveDraft(originalOpenAi, { baseUrl: 'https://api.openai.com/other' }).apiKey, originalOpenAi.apiKey);
+  assert.equal(resolveDraft(originalOpenAi, { baseUrl: 'https://replacement.example/v1' }).apiKey, '');
+  assert.equal(resolveDraft(originalOpenAi, { baseUrl: 'http://api.openai.com/v1' }).apiKey, '');
+  assert.equal(resolveDraft(originalOpenAi, { baseUrl: 'https://replacement.example/v1', apiKey: 'synthetic-draft-key' }).apiKey, 'synthetic-draft-key');
+  settings.save({ provider: 'openai', baseUrl: 'https://replacement.example/v1' });
+  assert.equal(settings.getActive('openai').apiKey, '', 'saving another origin cannot rebind a legacy key');
+  assert.equal(settings.getPublic().keys.openai, undefined);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).ai.keys.openai.origin, 'https://api.openai.com');
+  settings.save({ provider: 'openai', baseUrl: '' });
+  assert.equal(settings.getActive('openai').apiKey, originalOpenAi.apiKey, 'returning to the original origin restores its key');
+  settings.save({ provider: 'openai', baseUrl: 'https://replacement.example/v1' });
+  settings.saveProviderKey('openai', 'synthetic-replacement-key');
+  assert.equal(settings.getActive('openai').apiKey, 'synthetic-replacement-key');
+  assert.throws(() => settings.saveProviderKey('custom', 'unbound-test-key'), /Save a valid provider address/);
   // A settings.json that exists but does not parse is moved aside (settings.json.bad-<time>) before any
   // setter writes, so a hand-edit typo never wipes the saved keys; an earlier copy is never replaced.
   const dir = path.dirname(file), badCopies = () => fs.readdirSync(dir).filter((n) => n.startsWith('settings.json.bad-')).sort();

@@ -19,13 +19,16 @@ const capabilityCache = new Map();
 function resolveDraft(saved, draft = {}) {
   const model = localAgents.isProvider(saved.provider) && draft.model !== undefined
     ? String(draft.model || '').trim() : (draft.model || '').trim() || saved.model;
+  const baseUrl = typeof draft.baseUrl === 'string' ? draft.baseUrl.trim().replace(/\/+$/, '') : saved.baseUrl;
+  const origin = providers.credentialOrigin(saved.provider, baseUrl);
+  const sameOrigin = origin !== null && origin === providers.credentialOrigin(saved.provider, saved.baseUrl);
   return {
     provider: saved.provider,
     model,
     reasoningEffort: model === saved.model ? saved.reasoningEffort || ''
       : typeof saved.reasoningEfforts?.[model] === 'string' ? saved.reasoningEfforts[model] : '',
-    baseUrl:draft.baseUrl!==undefined?draft.baseUrl.trim().replace(/\/+$/,''):saved.baseUrl,
-    apiKey: (draft.apiKey || '').trim() || saved.apiKey,
+    baseUrl,
+    apiKey: (typeof draft.apiKey === 'string' ? draft.apiKey.trim() : '') || (sameOrigin ? saved.apiKey : ''),
     executablePath: draft.executablePath !== undefined ? String(draft.executablePath).trim() : saved.executablePath,
     webResearch: typeof draft.webResearch === 'boolean' ? draft.webResearch : saved.webResearch,
   };
@@ -69,17 +72,39 @@ function normalizeModel(provider, model) {
   return m.replace(/^models\//i, '').toLowerCase().replace(/\s+/g, '-');
 }
 
+async function fetchWithProviderKey(url, options) {
+  let target = new URL(url);
+  const origin = target.origin;
+  const redirects = new Set([301, 302, 303, 307, 308]);
+  for (let hops = 0; ; hops++) {
+    const response = await fetch(target.href, { ...options, redirect: 'manual' });
+    const location = redirects.has(response.status) && response.headers?.get('location');
+    if (!location) return response;
+    await response.body?.cancel();
+    const next = new URL(location, target);
+    if (next.origin !== origin || next.username || next.password) throw Error('The provider redirected the request to a different origin.');
+    if (hops >= 4) throw Error('The provider returned too many redirects.');
+    if (options.method === 'POST' && [301, 302, 303].includes(response.status)) {
+      const headers = new Headers(options.headers);
+      headers.delete('content-type');
+      options = { ...options, method: 'GET', body: undefined, headers };
+    }
+    target = next;
+  }
+}
+
 async function http(url, { headers, body, timeoutMs = 45000, signal }, key) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   let res, raw;
   try {
-    res = await fetch(url, {
+    const request = {
       method: body ? 'POST' : 'GET',
       headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
       body: body ? JSON.stringify(body) : undefined,
       signal: signal ? AbortSignal.any([ctl.signal, signal]) : ctl.signal,
-    });
+    };
+    res = await (key ? fetchWithProviderKey(url, request) : fetch(url, request));
     raw = await res.text();
   } catch (e) {
     if (signal?.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });

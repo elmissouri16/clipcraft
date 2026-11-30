@@ -119,6 +119,13 @@ const encryptEntry = (key) => {
   decrypted.set(enc, key);
   return { enc, hint: `…${key.slice(-4)}` };
 };
+const providerOrigin = (ai, provider) => providerPresets.credentialOrigin(provider, ai.baseUrls?.[provider]);
+function activeProviderKey(ai, provider) {
+  const entry = ai.keys?.[provider];
+  const origin = providerOrigin(ai, provider);
+  // Legacy keys were configured against the address originally stored alongside them.
+  return origin && entry && (!Object.hasOwn(entry, 'origin') || entry.origin === origin) ? entry : undefined;
+}
 const storedEntries = (data) => [...Object.values(data.ai?.keys || {}), ...Object.values(data.services || {})].filter((e) => e?.enc);
 let warming = null;
 // Decrypts every stored key in the background so the first agent request finds them ready.
@@ -163,7 +170,11 @@ function pluginProviderPublic(ai){
 function getPublic() {
   const ai = read().ai || {};
   const keys = {};
-  for (const p of [...providerIds(),...Object.keys(ai.keys||{}).filter(providerPresets.isRetired)]) if (ai.keys && ai.keys[p]) keys[p] = ai.keys[p].hint;
+  const retired = Object.keys(ai.keys || {}).filter(providerPresets.isRetired);
+  for (const p of [...providerIds(), ...retired]) {
+    const entry = providerPresets.isRetired(p) ? ai.keys[p] : activeProviderKey(ai, p);
+    if (entry) keys[p] = entry.hint;
+  }
   return {
     provider: providerIds().includes(ai.provider)||providerPresets.isRetired(ai.provider)||providerPresets.isExtension(ai.provider) ? ai.provider : 'gemini',
     models: { ...defaultModels(), ...(ai.models || {}) },
@@ -324,9 +335,11 @@ function saveProviderKey(provider, value) {
   if(providerPresets.isRetired(provider))assertRetiredProvider(provider);
   const key = String(value || '').trim();
   if (!key) throw new Error(t('main.paste_a_key_first'));
-  if (!encryptionAvailable()) throw new Error(t('main.secure_storage_not_available'));
   const data = read();
-  data.ai = { ...(data.ai || {}), keys: { ...(data.ai?.keys || {}), [provider]: encryptEntry(key) } };
+  const origin = providerOrigin(data.ai || {}, provider);
+  if (!origin) throw Error(t('main.save_provider_address_first'));
+  if (!encryptionAvailable()) throw new Error(t('main.secure_storage_not_available'));
+  data.ai = { ...(data.ai || {}), keys: { ...(data.ai?.keys || {}), [provider]: { ...encryptEntry(key), origin } } };
   write(data);
   return getPublic();
 }
@@ -339,7 +352,7 @@ function getActive(providerOverride) {
   const model = (ai.models && ai.models[provider]) || defaultModels()[provider];
   assertRetiredProvider(provider,model);
   const effort = ai.reasoningEfforts?.[provider]?.[model];
-  const apiKey = providerPresets.isExtension(provider)?'':decryptEntry(ai.keys && ai.keys[provider]); // '' when saved under another account or corrupted
+  const apiKey = providerPresets.isExtension(provider) ? '' : decryptEntry(activeProviderKey(ai, provider));
   return {
     provider,
     model,
@@ -366,8 +379,15 @@ function save(patch) {
   assertRetiredProvider(provider, (patch.model||'').trim()||defaultModels()[provider],patch.baseUrl);
   ai.provider = provider;
   ai.models = { ...(ai.models || {}), [provider]: (patch.model || '').trim() || defaultModels()[provider] };
-  ai.baseUrls = { ...(ai.baseUrls || {}), [provider]: providerPresets.isExtension(provider)?'':(patch.baseUrl || '').trim().replace(/\/+$/, '') };
-  if (['codex-sdk', 'claude-agent-sdk'].includes(provider) && patch.executablePath !== undefined) {
+  const nextBaseUrl = providerPresets.isExtension(provider) ? '' : (patch.baseUrl || '').trim().replace(/\/+$/, '');
+  const previousKey = ai.keys?.[provider];
+  const previousOrigin = providerOrigin(ai, provider);
+  if (previousKey?.enc && !Object.hasOwn(previousKey, 'origin') &&
+      previousOrigin !== providerPresets.credentialOrigin(provider, nextBaseUrl)) {
+    ai.keys = { ...ai.keys, [provider]: { ...previousKey, origin: previousOrigin } };
+  }
+  ai.baseUrls = { ...(ai.baseUrls || {}), [provider]: nextBaseUrl };
+  if (providerPresets.byId(provider)?.sdk && patch.executablePath !== undefined) {
     ai.executablePaths = { ...(ai.executablePaths || {}), [provider]: String(patch.executablePath || '').trim() };
   }
   if (provider in WEB_RESEARCH_DEFAULTS && typeof patch.webResearch === 'boolean') ai.webResearch = { ...(ai.webResearch || {}), [provider]: patch.webResearch };
@@ -377,10 +397,12 @@ function save(patch) {
     ai.subagentConcurrency = { ...(ai.subagentConcurrency || {}), [provider]: patch.subagentConcurrency };
   }
   if (typeof patch.apiKey === 'string' && patch.apiKey.trim()) {
+    const origin = providerOrigin(ai, provider);
+    if (!origin) throw Error(t('main.save_provider_address_first'));
     if (!encryptionAvailable()) {
       throw new Error(t('main.secure_storage_not_available'));
     }
-    ai.keys = { ...(ai.keys || {}), [provider]: encryptEntry(patch.apiKey.trim()) };
+    ai.keys = { ...(ai.keys || {}), [provider]: { ...encryptEntry(patch.apiKey.trim()), origin } };
   }
   data.ai = ai;
   write(data);

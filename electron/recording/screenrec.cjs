@@ -4,11 +4,16 @@
 // - begin / chunk / finish: the interface streams the WebM recording here; finish() converts it to MP4 in the
 //   user's Videos\ClipCraft folder.
 // - A small "Stop" bar stays on top while recording. It is hidden from screen capture, so it never shows in videos.
-const { BrowserWindow, desktopCapturer, ipcMain, screen, session } = require('electron');
+const { BrowserWindow, desktopCapturer, ipcMain, screen } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { randomUUID } = require('node:crypto');
+const { pathToFileURL } = require('node:url');
+const { spawn } = require('../system/childProcesses.cjs');
+const { hardLinkUnsupported } = require('../system/hardLinks.cjs');
+const { trustRenderer } = require('../system/windowSecurity.cjs');
 const { t } = require('../system/i18n.cjs');
+const fsp = fs.promises;
 
 // Windows can hide a window from screen capture (setContentProtection) but not a transparent one, so the Stop bar
 // and the camera bubble are opaque windows cut to their shape with setShape (a stack of 1-pixel rows).
@@ -39,14 +44,13 @@ function setStyle(o) {
   if (COLOR.test(o.strokeColor || '')) cam.strokeColor = o.strokeColor;
   if (COLOR.test(o.glowColor || '')) cam.glowColor = o.glowColor;
 }
-const files = new Map(); // recording id -> { webm, fd }
-let n = 0;
+const files = new Map();
 
-function install({ app, getWin, ffmpegPath, probeAll }) {
-  session.defaultSession.setDisplayMediaRequestHandler(async (_req, callback) => {
+function install({ app, getWin, ffmpegPath, probe, queueVisuals }) {
+  const allowDisplay = async (request, callback) => {
     const choice = pending;
+    if (!choice || request.frame !== choice.frame || Date.now() > choice.expires) return callback({});
     pending = null;
-    if (!choice) return callback({});
     try {
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
       const src = sources.find((s) => s.id === choice.id);
@@ -55,7 +59,20 @@ function install({ app, getWin, ffmpegPath, probeAll }) {
     } catch {
       callback({});
     }
-  });
+  };
+  const editor = getWin().webContents;
+  editor.session.setDisplayMediaRequestHandler(allowDisplay);
+  const releaseRecordings = () => {
+    pending = null;
+    // Preserve raw files for recovery if the renderer stops before it can finish.
+    for (const [id, recording] of files) {
+      if (recording.owner !== editor) continue;
+      files.delete(id);
+      void recording.writes.catch(() => {}).then(() => recording.file.close()).catch(() => {});
+    }
+  };
+  editor.on('render-process-gone', releaseRecordings);
+  editor.once('destroyed', releaseRecordings);
 
   ipcMain.handle('screen:sources', async () => {
     const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: true });
@@ -70,81 +87,110 @@ function install({ app, getWin, ffmpegPath, probeAll }) {
       }));
   });
 
-  ipcMain.handle('screen:choose', (_e, id, audio) => {
-    pending = { id: String(id), audio: !!audio };
+  ipcMain.handle('screen:choose', (event, id, audio) => {
+    pending = { id: String(id), audio: !!audio, frame: event.senderFrame, expires: Date.now() + 30000 };
   });
 
-  const outDir = () => {
-    const dir = process.env.FVE_SMOKE ? path.join(process.env.FVE_SMOKE, 'recordings') : path.join(app.getPath('videos'), 'ClipCraft');
-    fs.mkdirSync(dir, { recursive: true });
-    return dir;
-  };
+  const outDir = () => process.env.FVE_SMOKE
+    ? path.join(process.env.FVE_SMOKE, 'recordings')
+    : path.join(app.getPath('videos'), 'ClipCraft');
   const stamp = () => new Date().toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '-');
 
+  const encode = (input, output, args) => new Promise((resolve, reject) => {
+    const child = spawn(ffmpegPath, ['-n', '-nostdin', '-hide_banner', '-loglevel', 'error', '-i', input, ...args, output],
+      { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-1500); });
+    child.once('error', reject);
+    child.once('close', code => {
+      if (code === 0) resolve();
+      else reject(new Error(stderr.trim() || t('main.ffmpeg_exited_with', { code })));
+    });
+  });
+
+  async function publish(source, destination) {
+    try { await fsp.link(source, destination); }
+    catch (error) {
+      if (!hardLinkUnsupported(error)) throw error;
+      await fsp.copyFile(source, destination, fs.constants.COPYFILE_EXCL);
+    }
+  }
+
   // kind: 'screen' | 'camera'. Returns an id for chunk / finish.
-  ipcMain.handle('screen:begin', (_e, kind) => {
-    const id = `rec${++n}`;
-    const webm = path.join(app.getPath('temp'), `clipcraft-${id}-${Date.now()}.webm`);
-    files.set(id, { webm, fd: fs.openSync(webm, 'w'), kind: kind === 'camera' ? 'camera' : 'screen', name: stamp() });
+  ipcMain.handle('screen:begin', async (event, kind) => {
+    const id = randomUUID();
+    const name = `${kind === 'camera' ? 'Camera' : 'Screen recording'} ${stamp()} - ${id}`;
+    const webm = path.join(app.getPath('temp'), `clipcraft-${name}.webm`);
+    const file = await fsp.open(webm, 'wx', 0o600);
+    files.set(id, { owner: event.sender, webm, file, name, writes: Promise.resolve() });
     return id;
   });
-  ipcMain.handle('screen:chunk', (_e, id, bytes) => {
-    const f = files.get(id);
-    if (f) fs.writeSync(f.fd, Buffer.from(bytes));
+  ipcMain.handle('screen:chunk', (event, id, bytes) => {
+    const recording = files.get(id);
+    if (recording?.owner !== event.sender) return;
+    if (!(bytes instanceof Uint8Array)) throw Error('Invalid recording chunk.');
+    recording.writes = recording.writes.then(() => recording.file.writeFile(bytes));
+    return recording.writes;
   });
-  ipcMain.handle('screen:discard', (_e, id) => {
-    const f = files.get(id);
-    if (!f) return;
+  ipcMain.handle('screen:discard', async (event, id) => {
+    const recording = files.get(id);
+    if (recording?.owner !== event.sender) return;
     files.delete(id);
-    fs.closeSync(f.fd);
-    fs.rmSync(f.webm, { force: true });
+    await recording.writes.catch(() => {});
+    await recording.file.close();
+    await fsp.rm(recording.webm, { force: true });
   });
   // Converts to MP4 (H.264 + AAC, constant 30 fps so it edits and seeks well) and returns the media item.
-  ipcMain.handle('screen:finish', async (_e, id) => {
-    const f = files.get(id);
-    if (!f) return { error: t('main.unknown_recording') };
+  ipcMain.handle('screen:finish', async (event, id) => {
+    const recording = files.get(id);
+    if (recording?.owner !== event.sender) return { error: t('main.unknown_recording') };
     files.delete(id);
-    fs.closeSync(f.fd);
-    const out = path.join(outDir(), `${f.kind === 'camera' ? 'Camera' : 'Screen recording'} ${f.name}.mp4`);
+    const dir = outDir();
+    let staging;
+    const verify = async file => {
+      const media = await probe(file);
+      if (!media.hasVideo || !(media.duration > 0)) throw Error(t('main.unknown_recording'));
+      return media;
+    };
+    const finish = async (source, extension) => {
+      const media = await verify(source);
+      const name = recording.name + extension;
+      const destination = path.join(dir, name);
+      await publish(source, destination);
+      await fsp.rm(recording.webm, { force: true }).catch(() => {});
+      const item = { ...media, path: destination, name };
+      queueVisuals([item]);
+      return item;
+    };
     try {
-      await new Promise((resolve, reject) => {
-        const p = spawn(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-i', f.webm,
-          '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p', '-fps_mode', 'cfr', '-r', '30',
-          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out], { windowsHide: true });
-        let err = '';
-        p.stderr.on('data', (d) => (err += d));
-        p.on('error', reject);
-        p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(err.slice(-1500) || t('main.ffmpeg_exited_with', { code })))));
-      });
-    } catch (e) {
-      // Never lose a recording: when the conversion fails (often because the PC ran out of memory, e.g. a full
-      // disk C: with no room left for Windows' page file), the original WebM is kept next to where the MP4 would
-      // be and added to the project instead.
-      fs.rmSync(out, { force: true });
-      const keep = out.replace(/\.mp4$/, '.webm');
+      // A failed chunk is reported by the renderer. The earlier chunks can still
+      // form a usable recording, so run the regular conversion and verification.
+      await recording.writes.catch(() => {});
+      await recording.file.close();
+      await fsp.mkdir(dir, { recursive: true });
+      staging = await fsp.mkdtemp(path.join(dir, '.clipcraft-recording-'));
+      const mp4 = path.join(staging, 'recording.mp4');
       try {
-        // A browser WebM has no duration in its header: copied once (no re-encoding, very little memory) it gets
-        // one, so it edits like any clip. If even that fails, the raw file is kept as it is.
-        const copied = await new Promise((resolve) => {
-          const p = spawn(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-i', f.webm, '-c', 'copy', keep], { windowsHide: true });
-          p.on('error', () => resolve(false));
-          p.on('close', (code) => resolve(code === 0 && fs.existsSync(keep) && fs.statSync(keep).size > 1000));
-        });
-        if (copied) fs.rmSync(f.webm, { force: true });
-        else fs.renameSync(f.webm, keep);
-        const [kept] = await probeAll([keep]);
-        if (kept && kept.duration > 0) return kept;
-      } catch { /* fall through to the message */ }
+        await encode(recording.webm, mp4, [
+          '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p', '-fps_mode', 'cfr', '-r', '30',
+          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart',
+        ]);
+        return await finish(mp4, '.mp4');
+      } catch (conversionError) {
+        // A remux adds a duration to a browser WebM without re-encoding.
+        const webm = path.join(staging, 'recording.webm');
+        try { await encode(recording.webm, webm, ['-c', 'copy']); return await finish(webm, '.webm'); }
+        catch { /* The raw recording may be usable without a remux. */ }
+        try { return await finish(recording.webm, '.webm'); }
+        catch { throw conversionError; }
+      }
+    } catch (e) {
       const memory = /malloc|cannot allocate memory|out of memory/i.test(e.message);
-      return {
-        error: memory
-          ? `${t('main.not_enough_memory_for_recording')} ${fs.existsSync(keep) ? t('main.original_was_kept', { path: keep }) : ''}`.trim()
-          : t('main.could_not_save_recording', { reason: e.message }),
-      };
+      const message = memory ? t('main.not_enough_memory_for_recording') : t('main.could_not_save_recording', { reason: e.message });
+      return { error: `${message} ${t('main.original_was_kept', { path: recording.webm })}` };
+    } finally {
+      if (staging) await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
     }
-    fs.rmSync(f.webm, { force: true });
-    const [item] = await probeAll([out]);
-    return item;
   });
 
   // The floating bar: timer + Stop, top center of the screen being recorded (or the main one).
@@ -169,7 +215,9 @@ function install({ app, getWin, ffmpegPath, probeAll }) {
     bar.setShape(roundedRows(w, 38, 19));
     bar.setContentProtection(true); // not visible in screen captures (Windows 10 2004 and later)
     bar.setAlwaysOnTop(true, 'screen-saver');
-    bar.loadFile(path.join(__dirname, "./recbar.html"));
+    const page = path.join(__dirname, 'recbar.html');
+    trustRenderer(bar.webContents, pathToFileURL(page).href, ['recbar:stop', 'recbar:pause', 'recbar:collapse']);
+    bar.loadFile(page);
     // Set once more after showing: Windows ignores the capture exclusion for a window that was never shown.
     bar.once('ready-to-show', () => { if (!bar) return; bar.showInactive(); bar.setContentProtection(true); });
     bar.on('closed', () => { bar = null; });
@@ -234,7 +282,9 @@ function install({ app, getWin, ffmpegPath, probeAll }) {
     bubble.setAlwaysOnTop(true, 'screen-saver');
     // Like the Stop bar, the bubble stays out of the screen video: the camera is recorded as its own clip.
     bubble.setContentProtection(true);
-    bubble.loadFile(path.join(__dirname, "./cambubble.html"));
+    const page = path.join(__dirname, 'cambubble.html');
+    trustRenderer(bubble.webContents, pathToFileURL(page).href, ['cambubble:set']);
+    bubble.loadFile(page);
     bubble.webContents.once('did-finish-load', sendCam);
     bubble.once('ready-to-show', () => { if (!bubble) return; bubble.showInactive(); bubble.setContentProtection(true); });
     bubble.on('closed', () => { bubble = null; });

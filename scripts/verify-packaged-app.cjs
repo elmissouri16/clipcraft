@@ -212,18 +212,21 @@ async function stopped(child) {
       videoClips: [{ id: 'v', mediaId: 'm', in: 0, out: 3, speed: 1, volume: 1, muted: false, filter: 'none', adjust: {}, effects: [], transition: null }], overlayClips: [], audioClips: [], textClips: [], stickerClips: [], effectClips: [] };
     await page.evaluate(`window.__fve.load(${JSON.stringify(project)})`);
     check(await page.until(`window.__fve.exportData().project.videoClips.length === 1 && !!document.querySelector('.stage')`, 30000), 'the editor loads a project with the clip on the timeline');
-    receipt.extension.runs.push(await extensionAcceptance.exercise({page, main, fixture, check}));
-    await wait(2000);
-    fs.writeFileSync(path.join(output, 'editor.png'), Buffer.from((await page.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
-
-    const exported = path.join(output, 'export.mp4'), frames = path.join(output, 'export-frames');
-    fs.mkdirSync(frames);
-    const result = await within(page.evaluate(`window.api.exportRun(${JSON.stringify(project)}, ${JSON.stringify({ file: exported, frameDir: frames })}, 0)`), 240000);
+    const exported = path.join(output, 'export.mp4');
+    await extensionAcceptance.dialogs(main, [{method: 'showSaveDialog', value: {canceled: false, filePath: exported}}]);
+    const exportTarget = await page.evaluate('window.api.exportBegin("Packaged acceptance", "mp4")');
+    await extensionAcceptance.restoreDialogs(main);
+    check(exportTarget?.file === exported && fs.existsSync(exportTarget.frameDir), 'the application prepares an export target from the save dialog', exportTarget);
+    const result = await within(page.evaluate(`window.api.exportRun(${JSON.stringify(project)}, ${JSON.stringify(exportTarget)}, 0)`), 240000);
     check(result?.ok === true && result.size > 1000, 'the application exports the project to MP4', result);
     const info = JSON.parse(execFileSync(tools.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', exported], { encoding: 'utf8', windowsHide: true }));
     const video = info.streams.find((stream) => stream.codec_type === 'video'), audio = info.streams.find((stream) => stream.codec_type === 'audio');
     receipt.export = { bytes: result.size, duration: Number(info.format.duration), video: video && { codec: video.codec_name, width: video.width, height: video.height }, audio: audio && { codec: audio.codec_name } };
     check(video?.width === 640 && video.height === 360 && !!audio && Math.abs(receipt.export.duration - 3) < 0.3, 'the exported file has the expected picture, sound and length', receipt.export);
+
+    receipt.extension.runs.push(await extensionAcceptance.exercise({page, main, fixture, check}));
+    await wait(2000);
+    fs.writeFileSync(path.join(output, 'editor.png'), Buffer.from((await page.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
 
     check(!exited, 'the application is still running after the workflow', exited);
     check(page.exceptions.length === 0, 'the renderer raised no uncaught exception', page.exceptions.slice(0, 3));

@@ -19,7 +19,7 @@ module.exports=async(win,app,dir)=>{
   settings.setFirstRun({tourSeen:true,packPromptSeen:true});settings.save({provider:'codex-sdk',model:'gpt-6.1-sol'});
   win.webContents.setBackgroundThrottling(false);
   win.webContents.on('console-message',(_e,level,text)=>{if(level>=3)result.errors.push(text);});
-  let phase=0,cancel=false,created=false;
+  let phase=0,cancel=false;
   ai.agentStep=async(cfg,req)=>{
     const reply=(calls,text='')=>({calls,text,content:{role:'model',parts:[...calls.map(functionCall=>({functionCall})),...(text?[{text}]:[])]}});
     if(cancel){if(phase++===0)return reply([{name:'load_tools',args:{groups:['media']}}]);return reply([{name:'inspect_frames',args:{times_sec:[0.25]}}]);}
@@ -61,18 +61,36 @@ module.exports=async(win,app,dir)=>{
     check('inspection completed with source and composed images',result.images?.length===4&&!!result.answer);
     check('frame inspection changes neither the playhead nor media and clip edits',await q(`(()=>{const p=window.__fve.exportData();return document.querySelector('.transport .tc').textContent===${JSON.stringify(beforeTime)}&&JSON.stringify(p.project.videoClips)===${JSON.stringify(JSON.stringify(before.project.videoClips))}&&p.project.media.length===2;})()`));
     check('read-only inspection creates no Undo entry',!await q('!!document.querySelector(".pilot-undo")'));
-    check('offscreen composition windows close after capture',require('electron').BrowserWindow.getAllWindows().length===1);
+    const { BrowserWindow } = require('electron');
+    const captureWindows = () => BrowserWindow.getAllWindows().filter(window =>
+      window !== win && window.webContents.getURL() === win.webContents.getURL());
+    const [captureWindow] = captureWindows();
+    check('the composed frames share one hidden capture window', captureWindows().length === 1 && !captureWindow.isVisible());
+    const lutPath = path.join(dir, 'inspection.cube');
+    const lutText = 'TITLE "Café"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n';
+    fs.writeFileSync(lutPath, lutText);
+    const inspectionLut = await captureWindow.webContents.executeJavaScript(`window.api.readLut(${JSON.stringify({ path: lutPath })})`);
+    check('the composition window reads a user LUT through its restricted preload', inspectionLut.text === lutText);
     fs.writeFileSync(path.join(dir,'chat.png'),(await win.capturePage()).toPNG());
     cancel=true;phase=0;
-    const onCreated=(_event,window)=>{if(window!==win)created=true;};
-    app.on('browser-window-created',onCreated);
-    await draft('Inspect another frame.');await click('button[aria-label=Send]');
-    for(let i=0;!created&&i<200;i++){created=require('electron').BrowserWindow.getAllWindows().some(window=>window!==win);if(!created)await wait(10);}
-    check('Stop can reach an in-flight composition capture',created);
-    await click('button[aria-label=Stop]');await until('!document.querySelector("button[aria-label=Stop]")');
-    for(let i=0;require('electron').BrowserWindow.getAllWindows().length>1&&i<100;i++)await wait(20);
-    app.removeListener('browser-window-created',onCreated);
-    check('Stop closes the capture window and leaves the project unchanged',require('electron').BrowserWindow.getAllWindows().length===1&&(await q('window.__fve.exportData().project.media.length'))===2);
+    const contents = captureWindow.webContents, send = contents.send;
+    let dispatched = false;
+    contents.send = function(channel, ...args) {
+      // Hold the next capture before it can become ready so Stop is deterministic.
+      if (channel === 'agent:frameNext' && args[0]) { dispatched = true; return; }
+      return send.call(this, channel, ...args);
+    };
+    try {
+      await draft('Inspect another frame.');await click('button[aria-label=Send]');
+      for (let i=0; !dispatched && i<500; i++) await wait(10);
+      check('Stop can reach an in-flight composition capture', dispatched);
+      await click('button[aria-label=Stop]');await until('!document.querySelector("button[aria-label=Stop]")');
+      for (let i=0; !captureWindow.isDestroyed() && i<100; i++) await wait(20);
+      check('Stop releases the active capture window and leaves the project unchanged',
+        captureWindow.isDestroyed() && (await q('window.__fve.exportData().project.media.length')) === 2);
+    } finally {
+      if (!contents.isDestroyed()) contents.send = send;
+    }
     settings.save({provider:'ollama'});
     const unavailable=await q('window.api.agentInspectFrames({times_sec:[0],project:{}})');
     check('non-Codex providers validate frame requests instead of hiding vision support',!!unavailable.error&&!/Codex SDK/.test(unavailable.error));

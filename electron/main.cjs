@@ -1,6 +1,8 @@
 const { app, BrowserWindow, ipcMain, clipboard, dialog, shell, net, nativeImage, powerSaveBlocker, Menu, screen, protocol } = require('electron');
+const { pathToFileURL } = require('node:url');
+const { trustRenderer, allowsApplicationIpc } = require('./system/windowSecurity.cjs');
 
-require('./plugins/ipcGuard.cjs').installExtensionViewIpcGuard(ipcMain);
+require('./plugins/ipcGuard.cjs').installExtensionViewIpcGuard(ipcMain, allowsApplicationIpc);
 protocol.registerSchemesAsPrivileged([require('./plugins/extensionViewProtocol.cjs').VIEW_SCHEME]);
 
 const { scopedFetch, checkAbort, activityTimeout } = require("./system/cancel.cjs");
@@ -36,6 +38,16 @@ if (process.env.FVE_SMOKE && process.platform === 'darwin') app.commandLine.appe
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const editorFile = path.join(__dirname, '..', 'dist', 'index.html');
+function localDevURL() {
+  if (app.isPackaged || !process.env.VITE_DEV_SERVER_URL) return null;
+  const url = new URL(process.env.VITE_DEV_SERVER_URL);
+  if (!['http:', 'https:'].includes(url.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
+      url.username || url.password) throw Error('The editor development server must use a loopback address.');
+  return url.href;
+}
+const editorDevURL = localDevURL();
+const editorURL = editorDevURL || pathToFileURL(editorFile).href;
 const { FxJobs } = require("./export/fxjobs.cjs");
 const { probe, runExport, exportAudio, toM4a, renderTimelineAudio, detectSilences, makeVisuals, needsProxy, makeProxy, makeQualityProxy, hasLibx265, pickEncoder } = require("./media/ffmpeg.cjs");
 const { needsMediaCardThumbnail } = require('../shared/mediaCardThumbnail.mjs');
@@ -121,13 +133,15 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       // Dev server pages are http://localhost and must still read local media files.
-      webSecurity: !process.env.VITE_DEV_SERVER_URL,
+      webSecurity: !editorDevURL,
+      navigateOnDragDrop: false,
       // UI tests keep their local storage (the unsaved-project copy) in memory, away from the real one.
       ...(process.env.FVE_SMOKE ? { partition: 'fve-smoke' } : {}),
     },
   });
-  if (process.env.VITE_DEV_SERVER_URL) win.loadURL(process.env.VITE_DEV_SERVER_URL);
-  else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  trustRenderer(win.webContents, editorURL);
+  if (editorDevURL) win.loadURL(editorDevURL);
+  else win.loadFile(editorFile);
   // Show once painted (no blank frame), at the remembered size; first launch opens maximized.
   let shown = false;
   const showWindow = () => {
@@ -146,6 +160,7 @@ function createWindow() {
     try { settings.setWindowState({ ...win.getNormalBounds(), maximized: win.isMaximized(), fullScreen: win.isFullScreen() }); } catch {}
   };
   win.on('close', rememberPlacement);
+  win.once('closed', () => timelineCapture.close());
   // Native right-click menu for text fields and selected text (cut, copy, paste, spelling).
   win.webContents.on('context-menu', (_e, params) => {
     if (!params.isEditable && !params.selectionText) return;
@@ -179,17 +194,27 @@ function createWindow() {
     reloadSoon();
   });
   win.webContents.on('render-process-gone', (_e, d) => {
+    timelineCapture.close();
     exportActivity(false);stopExportWork();dropExportTargetsOf(win.webContents);
     if (d.reason === 'clean-exit') return;
     logCrash('interface crashed', { reason: d.reason, exitCode: d.exitCode });
     recovered = true; // the interface reloads and restores the project it autosaved
     reloadSoon();
   });
+  const exportOwner = win.webContents;
+  exportOwner.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) dropManualExportTargetsOf(exportOwner);
+  });
+  exportOwner.once('destroyed', () => dropManualExportTargetsOf(exportOwner));
   win.webContents.on('unresponsive', () => logCrash('interface not responding', {}));
   win.webContents.on('console-message', (e) => { // the event object (Electron 35+); the positional arguments are deprecated
     if (e.level === 'error') logCrash('interface error', { message: String(e.message).slice(0, 500), at: `${path.basename(e.sourceId || '')}:${e.lineNumber}` });
   });
-  win.webContents.on('did-start-loading', () => externalAgents.rendererGone());
+  win.webContents.on('did-start-loading', () => {
+    latestCoverRequests.delete(win.webContents);
+    pickedAgentExecutables.delete(win.webContents);
+    externalAgents.rendererGone();
+  });
   win.webContents.on('render-process-gone', () => externalAgents.rendererGone());
   win.webContents.on('did-finish-load', () => {
     // An empty page (index.html written but the scripts not yet): check that the interface started.
@@ -597,6 +622,15 @@ ipcMain.handle('project:autosave', async (_e, file, json, chat) => {
   }
 });
 
+async function openProjectFile(filePath, allowUnreadable = false) {
+  const result = await persistence.readProject(filePath, mediaCacheDir(), allowUnreadable);
+  if (!result) return null;
+  if (result.invalid) return { error: i18n.t('main.not_a_project_file', { name: path.basename(result.file) }) };
+  result.json = await require('./project/projectfile.cjs').refreshSizes(result.json, probe);
+  projectFiles.add(result.file);
+  return result;
+}
+
 ipcMain.handle('project:open', async () => {
   const res = await dialog.showOpenDialog(win, {
     title: i18n.t('home.open_project'),
@@ -604,30 +638,13 @@ ipcMain.handle('project:open', async () => {
     filters: [{ name: i18n.t('main.filter_project'), extensions: ['json'] }],
   });
   if (res.canceled) return null;
-  const pf = require("./project/projectfile.cjs");
-  const file = sidecar.documentFor(res.filePaths[0]); // a picked chat sidecar opens its document
-  const text = fs.readFileSync(file, 'utf8');
-  if (!pf.isProjectDocument(text)) return { error: i18n.t('main.not_a_project_file', { name: path.basename(file) }) };
-  projectFiles.add(file);
-  // Media moved along with the project folder is found again next to the project file (relocateMedia).
-  return { file, json: await pf.refreshSizes(pf.checkGenerated(pf.relocateMedia(text, file), mediaCacheDir()), probe), chat: sidecar.readChat(file, text) };
+  return openProjectFile(res.filePaths[0]);
 });
 
 // Reopen a known project file by path (Home screen recents): same refresh as project:open,
 // no dialog. Returns null when the file is gone or unreadable.
-ipcMain.handle('project:openPath', async (_e, filePath) => {
-  if (!filePath || !fs.existsSync(filePath)) return null;
-  const file = sidecar.documentFor(filePath); // a path to the chat sidecar opens its document
-  let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch { return null; }
-  const pf = require("./project/projectfile.cjs");
-  // Any other JSON file stays as it is: it never becomes an auto save target.
-  if (!pf.isProjectDocument(text)) return { error: i18n.t('main.not_a_project_file', { name: path.basename(file) }) };
-  // A held chat file throws past here on purpose: the renderer shows it instead of opening with an empty chat.
-  const result = { file, json: await pf.refreshSizes(pf.checkGenerated(pf.relocateMedia(text, file), mediaCacheDir()), probe), chat: sidecar.readChat(file, text) };
-  projectFiles.add(file);
-  return result;
-});
+ipcMain.handle('project:openPath', (_e, filePath) =>
+  typeof filePath === 'string' && filePath ? openProjectFile(filePath, true) : null);
 
 // ---- Per-project autosave slots (electron/project/autosave.cjs): one slot per project id under
 // <userData>/autosave, so Home is a switchboard — leaving a project (Home, another open,
@@ -639,21 +656,14 @@ ipcMain.handle('slots:writeChat', (_e, id, json) => persistence.writeSlotChat(au
 ipcMain.handle('slots:list', () => autosaveStore.listSlots(autosaveDir()));
 ipcMain.handle('slots:forFile', (_e, filePath) => autosaveStore.slotForFile(autosaveDir(), filePath));
 ipcMain.handle('project:rename', (_e, slotId, file, name) => persistence.renameProject(autosaveDir(), slotId, file, name));
-ipcMain.handle('slots:read', (_e, id) => {
-  let slot;
-  try { slot = autosaveStore.readSlot(autosaveDir(), id); } catch (error) { return { error: error.message }; } // a held chat file
-  if (slot?.error) return slot;
-  // The bound file changed after the slot was written: the renderer opens the file instead, and the
-  // stale slot never becomes a known target, so no auto save can write it over the newer file.
-  if (autosaveStore.fileChangedSince(slot, autosaveDir())) return { ...slot, fileChanged: true };
-  // Generated copies the slot records may be gone since (Clear proxies, a cleaned cache): the same
-  // check as a file open drops them so they are made again.
-  if (slot?.project) { const pf = require('./project/projectfile.cjs'); slot = { ...slot, project: pf.checkGeneratedProject(typeof slot.file === 'string' ? pf.relocateMediaProject(slot.project, slot.file) : slot.project, mediaCacheDir()) }; }
-  // A slot bound to a project file adopts that file as known (same trust as project:openPath),
-  // so the auto-save-to-file writes keep working for a project reopened from its slot.
-  // Only a file that is a ClipCraft project, as for project:openPath.
-  if (slot?.file && fs.existsSync(slot.file) && require('./project/projectfile.cjs').isProjectDocument((() => { try { return fs.readFileSync(slot.file, 'utf8'); } catch { return ''; } })())) projectFiles.add(slot.file);
-  return slot;
+ipcMain.handle('slots:read', async (_e, id) => {
+  try {
+    const { slot, knownFile } = await persistence.readSlot(autosaveDir(), id, mediaCacheDir());
+    if (knownFile) projectFiles.add(knownFile);
+    return slot;
+  } catch (error) {
+    return { error: error.message };
+  }
 });
 ipcMain.handle('slots:delete', (_e, id) => /^[A-Za-z0-9_-]{1,80}$/.test(id||'')?pluginManager.extensionMedia.retention.retain(null,()=>autosaveStore.deleteSlot(autosaveDir(), id),{owner:'slot:'+id,successful:()=>!fs.existsSync(autosaveStore.slotPath(autosaveDir(),id))}):false);
 
@@ -695,7 +705,9 @@ ipcMain.handle('app:closeDefer', () => { clearTimeout(closeTimer); });
 const frameDirs = new Set();
 // The file the save dialog returned for each user export (by frame folder): the only existing file a
 // user export may replace (electron/export/exportTarget.cjs).
-const confirmedExportFiles = new Map();
+const manualExportTargets = new Map();
+// A save dialog can resolve after its renderer document was replaced.
+const manualExportGenerations = new WeakMap();
 const pickedBundleFolders = new WeakMap();
 const projectExportBundles = new Map();
 const { beginProjectBundle, prepareProjectBundle, publishProjectBundle } = require('./export/projectBundle.cjs');
@@ -746,8 +758,10 @@ ipcMain.handle('agent:roughCutPreviews', (event, ids) => {
   return require('./agents/editorExport.cjs').findChapterPreviews(chapterPreviewDir(), ids);
 });
 
-ipcMain.handle('export:begin', async (_e, suggested, formatId='mp4') => {
+ipcMain.handle('export:begin', async (event, suggested, formatId='mp4') => {
   if(currentExport||agentExportTargets.size||extensionExportTargets.size||projectExportBundles.size)throw Error('Another export is already running.');
+  const sender = event.sender;
+  const generation = manualExportGenerations.get(sender);
   const {videoFormat,formatFromPath}=require('../shared/exportFormats.cjs'),format=videoFormat(formatId);
   let file = process.env.FVE_SMOKE ? path.join(process.env.FVE_SMOKE, 'ui-export.'+format.extension) : null;
   if (!file) {
@@ -760,9 +774,11 @@ ipcMain.handle('export:begin', async (_e, suggested, formatId='mp4') => {
     if (res.canceled) return { canceled: true };
     file = res.filePath;
   }
+  if (sender.isDestroyed() || manualExportGenerations.get(sender) !== generation) return { canceled: true };
   if(formatFromPath(file)?.id!==format.id)throw Error('Output path extension must match the selected export format');
   const frameDir = require('./system/workDirs.cjs').makeWorkDir('clipcraft-text-');
-  frameDirs.add(frameDir);confirmedExportFiles.set(frameDir, file);
+  frameDirs.add(frameDir);
+  manualExportTargets.set(frameDir, { file, sender });
   return { file, format:format.id, frameDir };
 });
 
@@ -871,7 +887,7 @@ const dropFrames = (dir) => {
     agentExportTargets.delete(dir);agentRequests.delete(owned.key);
     if (!owned.sender.isDestroyed()) owned.sender.removeListener('destroyed', owned.destroyed);
   }
-  frameDirs.delete(dir);confirmedExportFiles.delete(dir);
+  frameDirs.delete(dir);manualExportTargets.delete(dir);
   extensionExportTargets.delete(dir);
   const bundle = projectExportBundles.get(dir);
   if (bundle) {
@@ -883,14 +899,24 @@ const dropFrames = (dir) => {
   textStreams.get(dir)?.kill();
   textStreams.delete(dir);
   textCacheKeys.delete(dir);
-  fs.rmSync(dir, { recursive: true, force: true });
+  try { fs.rmSync(dir, { recursive: true, force: true }); }
+  catch { void require('./system/workDirs.cjs').removeWorkDir(dir); }
 };
 
 ipcMain.handle('export:abort', (_e, dir) => dropFrames(dir));
-// The interface crashed: it reloads in the same webContents, so 'destroyed' never fires for the
-// assistant and extension exports it was running. Without this every later export was refused
-// as "already running" until restart.
+function dropManualExportTargetsOf(contents) {
+  manualExportGenerations.set(contents, (manualExportGenerations.get(contents) || 0) + 1);
+  for (const [dir, target] of manualExportTargets) {
+    if (target.sender !== contents) continue;
+    // A running encoder releases its resources in export:run's finally block.
+    if (dir === currentExportFrameDir && currentExport) currentExport.cancel();
+    else dropFrames(dir);
+  }
+}
+
+// A crash reloads the same WebContents, so 'destroyed' does not fire for its exports.
 function dropExportTargetsOf(contents) {
+  dropManualExportTargetsOf(contents);
   for (const [dir, owned] of [...agentExportTargets]) if (owned.sender === contents) { owned.controller.abort(); dropFrames(dir); }
   for (const [dir, owned] of [...extensionExportTargets]) if (owned.sender === contents) dropFrames(dir);
   for (const [dir, bundle] of projectExportBundles) if (bundle.sender === contents) dropFrames(dir);
@@ -930,9 +956,13 @@ ipcMain.handle('export:run', async (event, projectIn, target, textFrames, range)
     if(author&&author.kind!=='exportPresets')throw Error('Invalid author export authorization.');
     const extensionOwned=extensionExportTargets.get(target?.frameDir);
     const owned = agentExportTargets.get(target?.frameDir)||extensionOwned;
+    const manual = manualExportTargets.get(target?.frameDir);
     if ((owned || target?.requestId) && (!owned || owned.sender.id !== event.sender.id || owned.requestId !== target.requestId || owned.file !== target.file)) throw Error('This assistant export target is not valid.');
     if (bundle && (bundle.sender !== event.sender || bundle.file !== target.file || !bundle.prepared || bundle.encoded)) throw Error('Invalid project folder export.');
+    if (manual && manual.sender !== event.sender) throw Error('This export target belongs to another window.');
+    if (currentExport && currentExportFrameDir === target?.frameDir) throw Error('Another video is already being encoded.');
     ownsFrames = frameDirs.has(target?.frameDir);
+    if (!ownsFrames) throw Error('Unknown frame folder');
     if (bundle?.controller.signal.aborted) return { canceled: true };
     if (owned?.controller.signal.aborted) return { canceled: true };
     if (currentExport) throw Error('Another video is already being encoded.');
@@ -942,7 +972,7 @@ ipcMain.handle('export:run', async (event, projectIn, target, textFrames, range)
     if(format!==selectedFormat.id)throw Error('Rendered settings do not match the host export destination format');
     // No export writes over the project's source media; a user export replaces an existing file only
     // when the save dialog returned that path for this export (a typed Name was never confirmed).
-    const targetProblem = require('./export/exportTarget.cjs').exportTargetProblem({ file: target?.file, mediaPaths: [...(projectIn?.media || []), ...(project.media || [])].map(m => m?.path), confirmed: confirmedExportFiles.get(target?.frameDir) || null, user: !owned });
+    const targetProblem = require('./export/exportTarget.cjs').exportTargetProblem({ file: target?.file, mediaPaths: [...(projectIn?.media || []), ...(project.media || [])].map(m => m?.path), confirmed: manual?.file || null, user: !owned });
     if (targetProblem) throw Error(owned ? 'Choose an output path different from source media.' : i18n.t(targetProblem.reason === 'source' ? 'main.export_target_is_source' : 'main.export_target_exists', { name: path.basename(target.file) }));
     // Media the timeline uses whose file is gone (moved, a disconnected drive): refused here, by name, instead
     // of failing inside FFmpeg.
@@ -1030,12 +1060,24 @@ ipcMain.handle('media:frame', async (_e, mediaPath, at) => {
 
 // The Export dialog's cover preview: the COMPOSITED timeline frame at `at` seconds — main track,
 // overlays, graphics and text, exactly what the export shows — rendered by the offscreen preview
-// renderer that also serves the agent's inspect_frames (captureTimelineFrame), 1024 px long edge,
-// as a JPEG in the media cache. Cached per project content + time (the newest 32 grabs are kept),
-// and the latest render is also copied to a stable per-project poster file for the home card.
-// Earlier versions grabbed a frame of the main-track SOURCE, which showed nothing of a project
-// whose content lives on overlay tracks (a flat background image with graphics over it).
-ipcMain.handle('export:coverFrame', async (_e, project, at) => {
+// renderer that also serves the agent's frame inspection. The immutable frame cache
+// is shared by duplicate requests, while only the latest selection writes the poster.
+const coverRenders = new Map();
+const latestCoverRequests = new WeakMap();
+
+async function pruneCoverFrames(dir) {
+  const files = (await fs.promises.readdir(dir)).filter(file => file.endsWith('-cover.jpg'));
+  if (files.length <= 32) return;
+  const entries = await Promise.all(files.map(async name => {
+    const file = path.join(dir, name);
+    try { return { file, time: (await fs.promises.stat(file)).mtimeMs }; }
+    catch { return null; }
+  }));
+  const oldest = entries.filter(Boolean).sort((a, b) => b.time - a.time).slice(32);
+  await Promise.all(oldest.map(({ file }) => fs.promises.rm(file, { force: true })));
+}
+
+ipcMain.handle('export:coverFrame', async (event, project, at) => {
   try {
     const { planFrames } = require("./agents/agentFrames.cjs");
     const { craftAI, posterAt, posterImage, posterImageAt, ...snapshot } = project || {};
@@ -1043,19 +1085,40 @@ ipcMain.handle('export:coverFrame', async (_e, project, at) => {
     const key = require('crypto').createHash('sha1').update(`${JSON.stringify(snapshot)}|${t.toFixed(3)}`).digest('hex').slice(0, 16);
     const dir = mediaCacheDir();
     const out = path.join(dir, `${key}-cover.jpg`);
-    if (!fs.existsSync(out)) {
-      const [plan] = await planFrames(snapshot, 'timeline', undefined, [t]);
-      const bytes = await captureTimelineFrame(plan);
-      fs.writeFileSync(out, bytes);
-      try {
-        const grabs = fs.readdirSync(dir).filter((f) => f.endsWith('-cover.jpg')).map((f) => path.join(dir, f))
-          .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-        for (const f of grabs.slice(32)) { try { fs.rmSync(f); } catch { /* in use */ } }
-      } catch { /* cache dir unavailable */ }
+    const request = Symbol();
+    const owner = event.sender;
+    latestCoverRequests.set(owner, request);
+    let rendering = coverRenders.get(out);
+    if (!rendering) {
+      rendering = (async () => {
+        try { await fs.promises.access(out); return; }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        const [plan] = await planFrames(snapshot, 'timeline', undefined, [t]);
+        const bytes = await timelineCapture.capture(plan);
+        const partial = out + '.part';
+        try {
+          await fs.promises.writeFile(partial, bytes);
+          await fs.promises.rename(partial, out);
+        } finally { await fs.promises.rm(partial, { force: true }).catch(() => {}); }
+        await pruneCoverFrames(dir).catch(() => {});
+      })().finally(() => coverRenders.delete(out));
+      coverRenders.set(out, rendering);
     }
+    await rendering;
     let poster = null;
     const id = String(snapshot.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    if (id) { poster = path.join(dir, `poster-${id}.jpg`); fs.copyFileSync(out, poster); }
+    if (id && !owner.isDestroyed() && latestCoverRequests.get(owner) === request) {
+      const destination = path.join(dir, `poster-${id}.jpg`);
+      const partial = destination + '.' + require('node:crypto').randomUUID() + '.part';
+      try {
+        await fs.promises.copyFile(out, partial);
+        // No yield between the last ownership check and replacement.
+        if (!owner.isDestroyed() && latestCoverRequests.get(owner) === request) {
+          fs.renameSync(partial, destination);
+          poster = destination;
+        }
+      } finally { await fs.promises.rm(partial, { force: true }).catch(() => {}); }
+    }
     return { ok: true, path: out, poster };
   } catch (e) {
     return { ok: false, error: e.message };
@@ -1151,6 +1214,7 @@ require('./agents/extensionAi.cjs').configure(pluginManager.extensionAi);
 new (require('./agents/extensionAiAccess.cjs').ExtensionAiAccess)({getConfig:()=>settings.getActive(),chat:(...args)=>require('./agents/ai.cjs').chat(...args),presets:require('./agents/providers.cjs'),onChanged:listener=>settings.onChanged(listener),prepare:async context=>{const providers=require('./agents/providers.cjs'),id=settings.getPublic().provider;if(providers.isExtension(id)){if(id.startsWith('extension:'+context.owner.manifest.id+'.'))throw Error('An AI service cannot recursively request its selected connection.');providers.setExtensionProviders(await pluginManager.extensionAi.catalog());}}}).register(pluginManager.extensions);
 pluginManager.refreshAiCatalog=async()=>require('./agents/providers.cjs').setExtensionProviders(await pluginManager.extensionAi.catalog());
 ipcMain.handle('settings:get',async()=>{await pluginManager.refreshAiCatalog();return settings.getPublic();});
+const isEditorFrame = event => event.sender === win?.webContents && allowsApplicationIpc(event);
 // UI language (docs/design/localization.md): settled at startup for both processes; the renderer asks
 // synchronously before React renders; a change is saved and applies after Restart.
 const i18n = require('./system/i18n.cjs');
@@ -1166,7 +1230,64 @@ const mcpRegistry = mcp.createRegistry(() => settings.getMcpServers());
 // Servers removed or edited in Settings stop at once; the rest stop when the app quits.
 settings.onChanged(({ keys }) => { if (keys?.includes('mcpServers')) mcpRegistry.prune(); });
 app.on('will-quit', () => mcpRegistry.stopAll());
-ipcMain.handle('settings:setMcpServers', (_e, list) => settings.setMcpServers(list));
+function normalizeMcpServer(server) {
+  const { name, command, args = [] } = server || {};
+  if (typeof name !== 'string' || !name.trim() || name.length > 120 ||
+      typeof command !== 'string' || !command.trim() || command.length > 4096 || command.includes('\0') ||
+      !Array.isArray(args) || args.length > 64 ||
+      args.some(argument => typeof argument !== 'string' || argument.length > 4096 || argument.includes('\0'))) {
+    throw Error(i18n.t('main.invalid_mcp_configuration'));
+  }
+  return { name: name.trim(), command: command.trim(), args };
+}
+const sameMcpServer = (left, right) => left.name === right.name && left.command === right.command &&
+  JSON.stringify(left.args) === JSON.stringify(right.args);
+
+let executableConfirmation;
+async function confirmExecutable(event, message, detail) {
+  if (!isEditorFrame(event) || executableConfirmation) return false;
+  const source = event.sender;
+  const controller = executableConfirmation = new AbortController();
+  const abort = () => controller.abort();
+  const navigating = details => { if (details.isMainFrame && !details.isSameDocument) abort(); };
+  source.on('did-start-navigation', navigating);
+  source.once('render-process-gone', abort);
+  source.once('destroyed', abort);
+  try {
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning', message, detail,
+      buttons: [i18n.t('app.cancel'), i18n.t('main.allow_local_program')],
+      defaultId: 0, cancelId: 0, noLink: true, signal: controller.signal,
+    });
+    return response === 1 && !controller.signal.aborted && isEditorFrame(event);
+  } finally {
+    executableConfirmation = null;
+    if (!source.isDestroyed()) {
+      source.removeListener('did-start-navigation', navigating);
+      source.removeListener('render-process-gone', abort);
+      source.removeListener('destroyed', abort);
+    }
+  }
+}
+
+const approveMcp = (event, server) => confirmExecutable(event, i18n.t('main.allow_mcp_command'),
+  JSON.stringify([server.command, ...server.args]));
+
+ipcMain.handle('settings:setMcpServers', async (event, list) => {
+  try {
+    if (!Array.isArray(list) || list.length > 32) throw Error(i18n.t('main.invalid_mcp_configuration'));
+    const servers = list.map(normalizeMcpServer);
+    const saved = settings.getMcpServers();
+    for (const server of servers) {
+      if (saved.some(previous => sameMcpServer(previous, server))) continue;
+      if (!await approveMcp(event, server)) return { ok: false, canceled: true };
+    }
+    if (JSON.stringify(saved) !== JSON.stringify(settings.getMcpServers())) {
+      throw Error(i18n.t('main.mcp_configuration_changed'));
+    }
+    return { ok: true, settings: settings.setMcpServers(servers) };
+  } catch (error) { return { ok: false, error: error.message }; }
+});
 ipcMain.handle('settings:setShortcuts', (_e, map) => settings.setShortcuts(map));
 ipcMain.handle('mcp:tools', (event, opts = {}) => withAgentJob(event, opts.requestId, async signal => {
   try {
@@ -1193,9 +1314,32 @@ ipcMain.handle('mcp:call', (event, { name, args, requestId, revision }) => withA
     return { ok: false, error: e.message };
   }
 }));
-ipcMain.handle('mcp:test', async (_e, server) => mcpRegistry.test(server));
+ipcMain.handle('mcp:test', async (event, draft) => {
+  try {
+    const server = normalizeMcpServer(draft);
+    if (!settings.getMcpServers().some(saved => sameMcpServer(saved, server)) && !await approveMcp(event, server)) {
+      return { ok: false, canceled: true };
+    }
+    return await mcpRegistry.test(server);
+  } catch (error) { return { ok: false, error: error.message }; }
+});
+
+const pickedAgentExecutables = new WeakMap();
+function pickedAgentExecutable(event, provider, file) {
+  const approval = pickedAgentExecutables.get(event.sender)?.get(provider);
+  return approval?.frame === event.senderFrame && approval?.file === file;
+}
+
 ipcMain.handle('settings:save', async(event, patch) => {
   try {
+    const file = typeof patch?.executablePath === 'string' ? patch.executablePath.trim() : '';
+    const knownProvider = require('./agents/providers.cjs').ids().includes(patch?.provider);
+    const provider = knownProvider ? patch.provider : settings.getPublic().provider;
+    if (file && localAgents.isProvider(provider) && file !== settings.getActive(provider).executablePath &&
+        !pickedAgentExecutable(event, provider, file) &&
+        !await confirmExecutable(event, i18n.t('main.allow_agent_executable'), JSON.stringify(file))) {
+      return { ok: false, canceled: true };
+    }
     return { ok: true, settings: settings.save(patch) };
   } catch (e) {
     return { ok: false, error: e.message };
@@ -1506,15 +1650,22 @@ ipcMain.handle('media:frameImage', async (_e, mediaPath, at) => {
 });
 
 // Tests the typed (not yet saved) values when given, otherwise the saved configuration.
-const draftConfig = (draft = {}) => {
-  return ai.resolveDraft(settings.getActive(draft.provider), draft);
+const draftConfig = (event, draft = {}) => {
+  const saved = settings.getActive(draft.provider);
+  const config = ai.resolveDraft(saved, draft);
+  const file = config.executablePath;
+  if (file && localAgents.isProvider(saved.provider) && file !== saved.executablePath &&
+      !pickedAgentExecutable(event, saved.provider, file)) throw Error(i18n.t('main.choose_or_save_agent_executable'));
+  return config;
 };
-ipcMain.handle('ai:test', async(event, draft) => {try{return await ai.testConnection(draftConfig(draft));}catch(error){return {ok:false,error:error.message};}});
-ipcMain.handle('ai:models', async(event, draft) => {try{return await ai.listModels(draftConfig(draft),{refresh:!!draft?.refresh});}catch(error){return {ok:false,error:error.message};}});
-ipcMain.handle('ai:modelCapabilities', (_e, draft) => ai.modelCapabilities(draftConfig(draft), { refresh: !!draft?.refresh }));
-ipcMain.handle('ai:sdkStatus', async (_e, draft) => {
-  const cfg = draftConfig(draft);
-  return { ...await localAgents.status(cfg), runtime: agentRuntimes.describe(cfg.provider) };
+ipcMain.handle('ai:test', async(event, draft) => {try{return await ai.testConnection(draftConfig(event, draft));}catch(error){return {ok:false,error:error.message};}});
+ipcMain.handle('ai:models', async(event, draft) => {try{return await ai.listModels(draftConfig(event, draft),{refresh:!!draft?.refresh});}catch(error){return {ok:false,error:error.message};}});
+ipcMain.handle('ai:modelCapabilities', (event, draft) => ai.modelCapabilities(draftConfig(event, draft), { refresh: !!draft?.refresh }));
+ipcMain.handle('ai:sdkStatus', async (event, draft) => {
+  try {
+    const cfg = draftConfig(event, draft);
+    return { ...await localAgents.status(cfg), runtime: agentRuntimes.describe(cfg.provider) };
+  } catch (error) { return { ok: false, error: error.message }; }
 });
 ipcMain.handle('ai:runtimeInstall', async (event, provider) => {
   if (!localAgents.isProvider(provider)) return { ok:false, error:'Unknown agent provider.' };
@@ -1525,36 +1676,79 @@ ipcMain.handle('ai:runtimeInstall', async (event, provider) => {
   finally { if (!event.sender.isDestroyed()) event.sender.removeListener('destroyed', gone); }
 });
 ipcMain.handle('ai:runtimeCancel', (event, provider) => { if (localAgents.isProvider(provider)) agentRuntimes.cancel(provider, event.sender.id); });
-ipcMain.handle('ai:pickExecutable', async (_e, provider) => {
+ipcMain.handle('ai:pickExecutable', async (event, provider) => {
   if (!localAgents.isProvider(provider)) return null;
   const res = await dialog.showOpenDialog(win, { title: i18n.t('main.choose_installed_executable', { cli: localAgents.PROVIDERS[provider].cli }), properties: ['openFile'] });
-  return res.canceled ? null : res.filePaths[0] || null;
+  const file = res.canceled ? null : res.filePaths[0];
+  if (!file || !isEditorFrame(event)) return null;
+  let approvals = pickedAgentExecutables.get(event.sender);
+  if (!approvals) pickedAgentExecutables.set(event.sender, approvals = new Map());
+  approvals.set(provider, { frame: event.senderFrame, file });
+  return file;
 });
 
 // ---- LUTs (.cube): the bundled ones in shared/luts, or a file the user picked. ----
 const LUT_DIR = path.join(__dirname, '..', 'shared', 'luts');
+const MAX_LUT_BYTES = 60 * 1024 * 1024;
+const lutReads = new Map();
+const lutStamp = stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+
+async function readUserLut(file) {
+  const stat = await fs.promises.stat(file, { bigint: true });
+  if (!stat.isFile()) throw Error('Only regular files can be used as LUTs.');
+  if (stat.size > MAX_LUT_BYTES) throw Error('This LUT file is too big.');
+  const stamp = lutStamp(stat);
+  const key = JSON.stringify([file, stamp]);
+  if (lutReads.has(key)) return lutReads.get(key);
+
+  const read = (async () => {
+    const handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+    const changed = () => Error('The LUT file changed while it was being read. Try again.');
+    try {
+      if (lutStamp(await handle.stat({ bigint: true })) !== stamp) throw changed();
+      // Read one extra byte to detect growth while keeping the allocation bounded.
+      const length = Number(stat.size);
+      const buffer = new Uint8Array(length + 1);
+      let offset = 0;
+      while (offset < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, null);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      if (offset !== length || lutStamp(await fs.promises.stat(file, { bigint: true })) !== stamp) throw changed();
+      // Decode in the renderer to keep large UTF-8 conversions off the main thread.
+      return { bytes: buffer.subarray(0, length), stamp };
+    } finally { await handle.close(); }
+  })().finally(() => lutReads.delete(key));
+  lutReads.set(key, read);
+  return read;
+}
+
 ipcMain.handle('lut:read', async (_e, ref) => {
+  let file;
   try {
     if(ref?.pluginDigest!==undefined||ref?.assetId!==undefined){await pluginManager.ready;const value=await pluginManager.contentBytes(`pack-lut:${ref.pluginDigest}:${ref.assetId}`,'lut');return {text:new TextDecoder('utf-8',{fatal:true}).decode(value.bytes)};}
-    let file;
-    if (ref && ref.bundled) {
+    if (ref?.bundled) {
       if (!/^[\w.-]+\.cube$/i.test(ref.bundled)) return { error: 'Unknown LUT' };
       file = path.join(LUT_DIR, ref.bundled);
-    } else if (ref && ref.path) {
-      if (!/\.cube$/i.test(ref.path)) return { error: 'Only .cube LUT files are supported.' };
-      file = ref.path;
-    } else return { error: 'No LUT' };
-    if (!fs.existsSync(file)) return { error: `LUT file not found: ${path.basename(file)}` };
-    if (fs.statSync(file).size > 60 * 1024 * 1024) return { error: 'This LUT file is too big.' };
-    const stamp = lutStamp(file), text = fs.readFileSync(file, 'utf8');
-    return { text, ...(ref.path ? { stamp } : {}) };
+      return { text: await fs.promises.readFile(file, 'utf8') };
+    }
+    if (!ref?.path) return { error: 'No LUT' };
+    if (typeof ref.path !== 'string' || !/\.cube$/i.test(ref.path)) return { error: 'Only .cube LUT files are supported.' };
+    file = path.resolve(ref.path);
+    return await readUserLut(file);
   } catch (e) {
-    return { error: e.message };
+    return { error: file && e.code === 'ENOENT' ? `LUT file not found: ${path.basename(file)}` : e.message };
   }
 });
-// A user LUT file's size and time: the renderer reads the file again when they changed (lut.js).
-const lutStamp = (file) => { try { const st = fs.statSync(file); return `${st.size}:${st.mtimeMs}`; } catch { return null; } };
-ipcMain.handle('lut:stamp', (_e, ref) => (ref && typeof ref.path === 'string' && /\.cube$/i.test(ref.path) ? lutStamp(ref.path) : null));
+// The renderer compares file versions to decide whether to reread a user LUT (lut.js).
+ipcMain.handle('lut:stamp', async (_e, ref) => {
+  if (typeof ref?.path !== 'string' || !/\.cube$/i.test(ref.path)) return null;
+  try {
+    const stat = await fs.promises.stat(ref.path, { bigint: true });
+    return stat.isFile() ? lutStamp(stat) : null;
+  } catch { return null; }
+});
 ipcMain.handle('lut:import', async () => {
   const res = await dialog.showOpenDialog(win, { title: i18n.t('main.import_a_lut'), properties: ['openFile'], filters: [{ name: i18n.t('main.filter_3d_lut'), extensions: ['cube'] }] });
   if (res.canceled || !res.filePaths[0]) return null;
@@ -1568,48 +1762,22 @@ ipcMain.handle('lut:import', async () => {
 const agentRequests = new Map();
 const nativeRuns = new Map();
 const nativeOwners = new Set();
-const frameRenderJobs = new Map();
-ipcMain.handle('agent:frameJob',async event=>{
-  const job=frameRenderJobs.get(event.sender.id);
-  if(!job)throw new Error('Unknown frame inspection renderer.');
-  await pluginManager.ready;
-  return {...job.plan,pluginEffects:await pluginManager.effects(),pluginTransitions:await pluginManager.transitions(),timelineTypes:await pluginManager.timelineTypes()};
+const { TimelineCapture } = require('./agents/timelineCapture.cjs');
+const timelineCapture = new TimelineCapture({
+  url: editorURL,
+  development: !!editorDevURL,
+  preload: path.join(__dirname, 'agents', 'framePreload.cjs'),
+  async prepare(plan) {
+    await pluginManager.ready;
+    const [pluginEffects, pluginTransitions, timelineTypes] = await Promise.all([
+      pluginManager.effects(), pluginManager.transitions(), pluginManager.timelineTypes(),
+    ]);
+    return { ...plan, pluginEffects, pluginTransitions, timelineTypes };
+  },
 });
-ipcMain.handle('agent:frameReady',(event,error)=>{
-  const job=frameRenderJobs.get(event.sender.id);
-  if(!job)throw new Error('Unknown frame inspection renderer.');
-  error?job.reject(new Error(String(error).slice(0,1000))):job.resolve();
-});
-async function captureTimelineFrame(plan,signal){
-  if(signal?.aborted)throw Object.assign(new Error('Frame inspection stopped.'),{name:'AbortError'});
-  const renderer=new BrowserWindow({width:plan.width,height:plan.height,useContentSize:true,show:false,frame:false,
-    webPreferences:{preload:path.join(__dirname,"./agents/framePreload.cjs"),contextIsolation:true,nodeIntegration:false,
-      // Rendered at the display's scale, as offscreen windows were before Electron 42 made 1.0 the default, so the inspected frames keep their detail.
-      webSecurity:!process.env.VITE_DEV_SERVER_URL,offscreen:{deviceScaleFactor:screen.getPrimaryDisplay().scaleFactor},backgroundThrottling:false}});
-  const id=renderer.webContents.id;
-  let timer,abort;
-  try{
-    const ready=new Promise((resolve,reject)=>{
-      frameRenderJobs.set(id,{plan,resolve,reject});
-      timer=setTimeout(()=>reject(new Error('Frame inspection renderer timed out.')),25000);
-      abort=()=>reject(Object.assign(new Error('Frame inspection stopped.'),{name:'AbortError'}));
-      signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
-      renderer.webContents.once('render-process-gone',()=>reject(new Error('Frame inspection renderer stopped.')));
-    });
-    // Start loading without leaving an unhandled rejection while the ready job waits.
-    const loading=process.env.VITE_DEV_SERVER_URL?renderer.loadURL(process.env.VITE_DEV_SERVER_URL):renderer.loadFile(path.join(__dirname,'..','dist','index.html'));
-    loading.catch(error=>frameRenderJobs.get(id)?.reject(error));
-    await ready;
-    const image=await renderer.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true});
-    if(signal?.aborted)throw Object.assign(new Error('Frame inspection stopped.'),{name:'AbortError'});
-    if(image.isEmpty())throw new Error('The preview frame was empty.');
-    const resized = image.resize({ width: plan.width, height: plan.height, quality: 'best' });
-    return plan.annotation ? resized.toPNG() : resized.toJPEG(88);
-  }finally{
-    clearTimeout(timer);signal?.removeEventListener('abort',abort);frameRenderJobs.delete(id);
-    if(!renderer.isDestroyed())renderer.destroy();
-  }
-}
+ipcMain.handle('agent:frameJob', event => timelineCapture.read(event));
+ipcMain.handle('agent:frameReady', (event, error, sequence) => timelineCapture.ready(event, error, sequence));
+app.on('will-quit', () => timelineCapture.close());
 const ANNOTATION_MAX_SIDE = 1568;
 let annotationCapture;
 ipcMain.handle('preview:captureAnnotationFrame', async (event, project, time) => {
@@ -1625,7 +1793,7 @@ ipcMain.handle('preview:captureAnnotationFrame', async (event, project, time) =>
     const scale = Math.min(1, ANNOTATION_MAX_SIDE / Math.max(project.width, project.height));
     const width = Math.max(1, Math.round(project.width * scale));
     const height = Math.max(1, Math.round(project.height * scale));
-    const bytes = await captureTimelineFrame({ ...plan, width, height, annotation: true, strict: true }, controller.signal);
+    const bytes = await timelineCapture.capture({ ...plan, width, height, annotation: true, strict: true }, controller.signal);
     return { width, height, bytes };
   } finally {
     if (annotationCapture === controller) annotationCapture = undefined;
@@ -1647,7 +1815,7 @@ ipcMain.handle('preview:copyAnnotationImage', (event, bytes) => {
   clipboard.writeImage(image);
 });
 const {AgentFrames}=require("./agents/agentFrames.cjs");
-const agentFrames=new AgentFrames(captureTimelineFrame);
+const agentFrames = new AgentFrames((plan, signal) => timelineCapture.capture(plan, signal));
 const { ChatImages, EXTENSIONS: CHAT_IMAGE_EXTENSIONS } = require('./agents/chatImages.cjs');
 const chatImages = new ChatImages(path.join(process.env.FVE_SMOKE || app.getPath('userData'), 'chat-images'), { nativeImage, BrowserWindow });
 ipcMain.handle('agent:attachImages', async (event, items) => {
@@ -2262,7 +2430,7 @@ ipcMain.handle('captions:testCloud', async (_e, provider, keyOverride) => {
 function sendCommand(command) { if (win && !win.isDestroyed()) win.webContents.send('app:command', command); }
 function installMenu() {
   if (process.platform !== 'darwin') { Menu.setApplicationMenu(null); return; }
-  const dev = !!process.env.VITE_DEV_SERVER_URL;
+  const dev = !!editorDevURL;
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: app.name, submenu: [
       { label: 'About ClipCraft', click: () => sendCommand('about') },
@@ -2319,6 +2487,6 @@ app.whenReady().then(() => {
   // Stored API keys are decrypted in the background (nothing touches the keychain when there are none).
   settings.warmKeys();
   // Screen recording (Media > Record screen).
-  require("./recording/screenrec.cjs").install({ app, getWin: () => win, ffmpegPath: require("./media/ffmpeg.cjs").ffmpegPath, probeAll });
+  require("./recording/screenrec.cjs").install({ app, getWin: () => win, ffmpegPath: require("./media/ffmpeg.cjs").ffmpegPath, probe, queueVisuals });
 });
 app.on('window-all-closed', () => app.quit());

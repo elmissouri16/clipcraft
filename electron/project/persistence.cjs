@@ -7,13 +7,44 @@ if (!isMainThread) {
   const path = require('node:path');
   const { COPYFILE_EXCL } = fs.constants;
   const slots = require('./autosave.cjs');
-  const { chatPath } = require('./sidecar.cjs');
-  const { relativizeBundleAssets } = require('./projectfile.cjs');
+  const sidecars = require('./sidecar.cjs');
+  const projectFiles = require('./projectfile.cjs');
+
+  function readProject(filePath, cacheDir, allowUnreadable) {
+    const file = sidecars.documentFor(filePath);
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); }
+    catch (error) {
+      if (allowUnreadable) return null;
+      throw error;
+    }
+    if (!projectFiles.isProjectDocument(text)) return { file, invalid: true };
+    const chat = sidecars.readChat(file, text);
+    const json = projectFiles.checkGenerated(projectFiles.relocateMedia(text, file), cacheDir);
+    return { file, json, chat };
+  }
+
+  function readSlot(root, id, cacheDir) {
+    const slot = slots.readSlot(root, id);
+    if (!slot || slot.error) return { slot };
+    if (slots.fileChangedSince(slot, root)) return { slot: { ...slot, fileChanged: true } };
+    const file = typeof slot.file === 'string' ? slot.file : null;
+    if (slot.project) {
+      const project = file ? projectFiles.relocateMediaProject(slot.project, file) : slot.project;
+      slot.project = projectFiles.checkGeneratedProject(project, cacheDir);
+    }
+    // Only valid ClipCraft documents may be adopted as an autosave target.
+    let knownFile = null;
+    try {
+      if (file && projectFiles.isProjectDocument(fs.readFileSync(file, 'utf8'))) knownFile = file;
+    } catch { /* The project can still open from the slot. */ }
+    return { slot, knownFile };
+  }
 
   // Stage complete files on the destination volume before publishing either.
   // A new project must never replace a file that appeared after preflight.
   function writeNewProject(file, json, chat) {
-    const sidecar = chatPath(file);
+    const sidecar = sidecars.chatPath(file);
     const rejectExisting = target => {
       throw Error(`${target} already exists. Choose a new file name; existing files are never overwritten.`);
     };
@@ -37,7 +68,7 @@ if (!isMainThread) {
     };
     let publishedChat;
     try {
-      fs.writeFileSync(document, relativizeBundleAssets(json, file), 'utf8');
+      fs.writeFileSync(document, projectFiles.relativizeBundleAssets(json, file), 'utf8');
       if (chat != null) {
         fs.writeFileSync(conversation, chat, 'utf8');
         publish(conversation, sidecar);
@@ -62,16 +93,18 @@ if (!isMainThread) {
       let value;
       if (kind === 'project') {
         const [file, json] = args;
-        const document = relativizeBundleAssets(json, file);
+        const document = projectFiles.relativizeBundleAssets(json, file);
         fs.writeFileSync(`${file}.part`, document, 'utf8');fs.renameSync(`${file}.part`, file);value = true;
       } else if (kind === 'newProject') value = writeNewProject(...args);
       else if (kind === 'slot') value = slots.writeSlot(...args);
       else if (kind === 'rename') value = slots.renameProject(...args);
-      else if (kind === 'chat') value = require('./sidecar.cjs').writeChat(...args);
+      else if (kind === 'chat') value = sidecars.writeChat(...args);
       else if (kind === 'slotChat') value = slots.writeSlotChat(...args);
+      else if (kind === 'readProject') value = readProject(...args);
+      else if (kind === 'readSlot') value = readSlot(...args);
       else throw new Error('Unknown persistence operation.');
       parentPort.postMessage({ id, value });
-    } catch (error) { parentPort.postMessage({ id, error: error.message }); }
+    } catch (error) { parentPort.postMessage({ id, error: error.message, code: error.code }); }
   });
 } else {
   const { t } = require('../system/i18n.cjs');
@@ -87,11 +120,12 @@ if (!isMainThread) {
           this.pending.clear();
         };
         worker.on('error', failed);
-        worker.on('exit', code => { if (code !== 0) failed(new Error(t('main.project_writer_stopped', { code }))); });
+        worker.on('exit', code => failed(new Error(t('main.project_writer_stopped', { code }))));
         worker.on('message', data => {
           const request = this.pending.get(data.id);if (!request) return;
           this.pending.delete(data.id);
-          if (data.error) request.reject(new Error(data.error));else request.resolve(data.value);
+          if (data.error) request.reject(Object.assign(new Error(data.error), { code: data.code }));
+          else request.resolve(data.value);
           if (!this.pending.size) worker.unref();
         });
       }
@@ -103,6 +137,8 @@ if (!isMainThread) {
     }
     writeProject(file, json) { return this.request('project', [file, json]); }
     writeNewProject(file, json, chat) { return this.request('newProject', [file, json, chat]); }
+    readProject(file, cacheDir, allowUnreadable = false) { return this.request('readProject', [file, cacheDir, allowUnreadable]); }
+    readSlot(root, id, cacheDir) { return this.request('readSlot', [root, id, cacheDir]); }
     writeSlot(root, record) { return this.request('slot', [root, record]); }
     renameProject(root, id, file, name) { return this.request('rename', [root, id, file, name]); }
     // The chat sidecar of a project file (null removes it), and a slot's chat on its own.

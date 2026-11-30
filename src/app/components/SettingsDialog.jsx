@@ -278,6 +278,7 @@ export default function SettingsDialog({ onClose, onProxiesCleared, onAbout, ini
     setBusy('save');
     const res = await window.api.settingsSave(draft);
     setBusy(null);
+    if (res.canceled) return;
     if (!res.ok) return setResult({ ok: false, text: res.error });
     load(res.settings, provider);
     setResult({ ok: true, text: t('settings.saved') });
@@ -558,12 +559,13 @@ function McpSettings({ saved, onSaved }) {
   const splitArgs = (s) => s.split(/\s+/).map((x) => x.trim()).filter(Boolean);
   const persist = async (list) => {
     const r = await window.api.settingsSetMcpServers(list);
-    const st = r?.settings || r;
-    if (st && Array.isArray(st.mcpServers)) onSaved(st);
+    if (r.ok) onSaved(r.settings);
+    else if (!r.canceled) setResult({ ok: false, text: r.error });
+    return r.ok;
   };
   const add = async () => {
     if (!name.trim() || !command.trim()) return;
-    await persist([...servers, { name: name.trim(), command: command.trim(), args: splitArgs(args) }]);
+    if (!await persist([...servers, { name: name.trim(), command: command.trim(), args: splitArgs(args) }])) return;
     setName(''); setCommand(''); setArgs('');
     setResult({ ok: true, text: t('settings.server_saved_craftai_will_offer_its_tools') });
   };
@@ -572,6 +574,7 @@ function McpSettings({ saved, onSaved }) {
     setBusy(server.name); setResult(null);
     const r = await window.api.mcpTest(server);
     setBusy('');
+    if (r.canceled) return;
     setResult(r.ok
       ? { ok: true, text: t('settings.server_answered_tools', { name: server.name, tools: r.tools.join(', ') || t('settings.none_in_parentheses') }) }
       : { ok: false, text: t('settings.server_failed_error', { name: server.name, error: r.error }) });

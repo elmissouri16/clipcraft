@@ -43,8 +43,8 @@ try {
 
   // export:run uses the check for every export, with the dialog's path as the confirmation.
   const main = fs.readFileSync(path.join(__dirname, '../../../electron/main.cjs'), 'utf8');
-  assert.match(main, /exportTargetProblem\(\{[^}]*confirmed: confirmedExportFiles\.get\(target\?\.frameDir\)[^}]*user: !owned \}\)/, 'export:run checks every target');
-  assert.match(main, /frameDirs\.add\(frameDir\);confirmedExportFiles\.set\(frameDir, file\);/, 'export:begin records the dialog path');
+  assert.match(main, /exportTargetProblem\(\{[^}]*confirmed: manual\?\.file \|\| null[^}]*user: !owned \}\)/, 'export:run checks every target');
+  assert.match(main, /manualExportTargets\.set\(frameDir, \{ file, sender \}\)/, 'export:begin records the dialog path and its owner');
   assert.doesNotMatch(main, /if \(owned && fs\.existsSync\(target\.file\) && project\.media\.some/, 'the source check is no longer limited to assistant exports');
   for (const lang of ['en', 'fr', 'es']) {
     const dict = JSON.parse(fs.readFileSync(path.join(__dirname, `../../../shared/i18n/${lang}.json`), 'utf8'));

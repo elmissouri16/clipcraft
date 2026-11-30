@@ -49,6 +49,39 @@ module.exports = async (win, app, dir) => {
     fs.writeFileSync(file,JSON.stringify(fixture));
     dialog.showOpenDialog = async () => ({ canceled:false,filePaths:[file] });
     await until('!!window.__fve && !!document.querySelector(".home-top")');
+
+    const lut = path.join(dir, 'fixture.cube');
+    const lutRef = JSON.stringify({ path: lut });
+    const originalLut = 'TITLE "Café"\nLUT_3D_SIZE 2\n' + '0 0 0\n'.repeat(8);
+    fs.writeFileSync(lut, originalLut);
+    const firstLut = await q(`window.api.readLut(${lutRef})`);
+    check('A user LUT keeps its UTF-8 content and a matching file stamp', firstLut.text === originalLut && firstLut.stamp === await q(`window.api.lutStamp(${lutRef})`));
+    const updatedLut = originalLut.replace('Café', 'Test');
+    fs.writeFileSync(lut, updatedLut);
+    const rereadLut = await q(`window.api.readLut(${lutRef})`);
+    check('Editing a user LUT invalidates its prior file stamp', rereadLut.text === updatedLut && rereadLut.stamp !== firstLut.stamp);
+
+    const listenerWarnings = [];
+    const collectWarnings = ({ message }) => {
+      if (message.includes('MaxListenersExceededWarning') && message.includes('plugins:extensionUiChanged')) listenerWarnings.push(message);
+    };
+    win.webContents.on('console-message', collectWarnings);
+    await q(`(() => {
+      window.extensionUpdates = 0;
+      window.removeExtensionSubscribers = Array.from({ length: 12 }, () => window.api.onExtensionUiChanged(update => {
+        if (update?.[0]?.smokeFixture) window.extensionUpdates++;
+      }));
+    })()`);
+    win.webContents.send('plugins:extensionUiChanged', [{ smokeFixture: true }]);
+    await until('window.extensionUpdates === 12');
+    await q('window.removeExtensionSubscribers.slice(0, 6).forEach(remove => remove())');
+    win.webContents.send('plugins:extensionUiChanged', [{ smokeFixture: true }]);
+    await until('window.extensionUpdates === 18');
+    await q('window.removeExtensionSubscribers.forEach(remove => remove())');
+    check('Extension UI delivers updates to each active subscriber', await q('window.extensionUpdates === 18'));
+    win.webContents.removeListener('console-message', collectWarnings);
+    check('Extension UI subscriptions avoid IPC listener warnings', listenerWarnings.length === 0);
+
     await q('window.alert = msg => {window.testAlert=msg}; window.confirm=()=>true; void 0');
     const openFile = async () => {
       await q(`[...document.querySelectorAll('.home-action')].find(b=>b.textContent.trim()==='Open project').click()`);
@@ -73,7 +106,12 @@ module.exports = async (win, app, dir) => {
       await reload;
       await until('!!document.querySelector(".recovered-note")');
     };
+    const staged = await q('window.api.exportBegin("Recovery fixture", "mp4")');
+    fs.writeFileSync(path.join(staged.frameDir, 'text.mov'), 'unfinished export');
     await recover();
+    check('Crash recovery discards incomplete manual export staging', !fs.existsSync(staged.frameDir) && !fs.existsSync(staged.file));
+    const stale = await q(`window.api.exportRun({}, ${JSON.stringify(staged)}, 0)`);
+    check('A recovered renderer cannot reuse the old export target', !stale.ok && stale.error === 'Unknown frame folder');
     await wait(1700);
     check('Crash recovery loads and autosaves the newer file', (await read()).name === newer.name && JSON.parse(fs.readFileSync(file)).name === newer.name);
 

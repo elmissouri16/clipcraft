@@ -14,6 +14,13 @@ const protocolOf = (id) => byId(id)?.protocol || null;
 // Speaks the OpenAI chat API (Custom included, whose address the user supplies).
 const openAiLike = (id) => protocolOf(id) === 'openai';
 const baseUrlOf = (id) => byId(id)?.baseUrl || '';
+function credentialOrigin(provider, baseUrl) {
+  try {
+    const url = new URL(baseUrl?.trim() || baseUrlOf(provider));
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) return url.origin;
+  } catch { /* Custom providers need a saved address before they can use a key. */ }
+  return null;
+}
 const defaultModels = () => Object.fromEntries(all().map((p) => [p.id, p.defaultModel || '']));
 // Providers that store an API key.
 const keyed = () => all().filter((p) => p.needsKey).map((p) => p.id);
@@ -24,4 +31,4 @@ const shortNames = () => Object.fromEntries(all().map((p) => [p.id, p.short || p
 const headers = (id) => ({ ...(byId(id)?.headers || {}) });
 // Where the reasoning effort goes in an OpenAI-style body: the flat field, or OpenRouter's nested one.
 const reasoningField = (id) => byId(id)?.reasoningField || 'reasoning_effort';
-module.exports = { PRESETS,all,isRetired,isExtension,setExtensionProviders, byId, ids, protocolOf, openAiLike, baseUrlOf, defaultModels, keyed, toolProviders, shortNames, headers, reasoningField };
+module.exports = { PRESETS,all,isRetired,isExtension,setExtensionProviders, byId, ids, protocolOf, openAiLike, baseUrlOf, credentialOrigin, defaultModels, keyed, toolProviders, shortNames, headers, reasoningField };

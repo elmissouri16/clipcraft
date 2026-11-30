@@ -1,5 +1,25 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+const extensionUiChannel = 'plugins:extensionUiChanged';
+const extensionUiSubscribers = new Set();
+const publishExtensionUi = (_event, value) => {
+  for (const { callback } of [...extensionUiSubscribers]) {
+    try { callback(value); }
+    catch (error) { console.error(error); }
+  }
+};
+
+function subscribeExtensionUi(callback) {
+  const subscription = { callback };
+  if (!extensionUiSubscribers.size) ipcRenderer.on(extensionUiChannel, publishExtensionUi);
+  extensionUiSubscribers.add(subscription);
+  return () => {
+    if (extensionUiSubscribers.delete(subscription) && !extensionUiSubscribers.size) {
+      ipcRenderer.removeListener(extensionUiChannel, publishExtensionUi);
+    }
+  };
+}
+
 contextBridge.exposeInMainWorld('api', {
   pluginsBeginAuthorExport:request=>ipcRenderer.invoke('plugins:beginAuthorExport',request),
   pluginsCancelAuthorTest:()=>ipcRenderer.invoke('plugins:cancelAuthorTest'),
@@ -43,7 +63,7 @@ contextBridge.exposeInMainWorld('api', {
   pluginsExtensionInputRespond:(id,value)=>ipcRenderer.invoke('plugins:extensionInputRespond',id,value),
   pluginsExtensionMessageRespond:(id,action)=>ipcRenderer.invoke('plugins:extensionMessageRespond',id,action),
   onExtensionMessagesChanged:callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('plugins:extensionMessagesChanged',listener);return ()=>ipcRenderer.removeListener('plugins:extensionMessagesChanged',listener);},
-  onExtensionUiChanged: callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('plugins:extensionUiChanged',listener);return ()=>ipcRenderer.removeListener('plugins:extensionUiChanged',listener);},
+  onExtensionUiChanged: subscribeExtensionUi,
   onExtensionState: callback => {const listener=(_event,value)=>callback(value);ipcRenderer.on('plugins:extensionState',listener);return ()=>ipcRenderer.removeListener('plugins:extensionState',listener);},
   pluginsExtensionInsertArtifact: (key,args) => ipcRenderer.invoke('plugins:extensionInsertArtifact',key,args),
   pluginsExtensionPreviewClosed: (key,id,token) => ipcRenderer.invoke('plugins:extensionPreviewClosed',key,id,token),
@@ -93,7 +113,10 @@ contextBridge.exposeInMainWorld('api', {
   importMedia: (kind) => ipcRenderer.invoke('media:import', kind),
   locateMedia: (oldPath, others) => ipcRenderer.invoke('media:locate', oldPath, others),
   wasRecovered: () => ipcRenderer.invoke('app:recovered'),
-  readLut: (ref) => ipcRenderer.invoke('lut:read', ref),
+  readLut: async ref => {
+    const { bytes, ...result } = await ipcRenderer.invoke('lut:read', ref);
+    return bytes ? { ...result, text: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) } : result;
+  },
   lutStamp: (ref) => ipcRenderer.invoke('lut:stamp', ref),
   importLut: () => ipcRenderer.invoke('lut:import'),
   openCrashLog: () => ipcRenderer.invoke('app:openCrashLog'),

@@ -12,10 +12,30 @@ const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationF
 const noop=()=>{};
 export default function FrameInspection(){
   const [job,setJob]=useState(null);
-  useEffect(()=>{const off=window.frameInspection.onFrame?.(update=>setJob(previous=>({...previous,...update})));window.frameInspection.load().then(async value=>{
-    setPluginEffects(value.pluginEffects||[]);setPluginTransitions(value.pluginTransitions||[]);setPlaybackQuality('full');if(value.strict)assertPluginEffects(value.project);await fontsReady(value.project.textClips,{strict:!!value.strict});await loadProjectLuts(value.project,{strict:!!value.strict});
-    if(value.timelineTypes)setCustomTimelineTypes(value.timelineTypes);setJob({...value,project:renderable(value.project)});
-  }).catch(error=>window.frameInspection.ready(error.message));return()=>off?.();},[]);
+  useEffect(() => {
+    let revision = 0;
+    const prepare = async value => {
+      const current = ++revision;
+      setJob(null);
+      if (!value) return;
+      try {
+        setPluginEffects(value.pluginEffects || []);
+        setPluginTransitions(value.pluginTransitions || []);
+        setPlaybackQuality('full');
+        if (value.strict) assertPluginEffects(value.project);
+        await fontsReady(value.project.textClips, { strict: !!value.strict });
+        await loadProjectLuts(value.project, { strict: !!value.strict });
+        if (current !== revision) return;
+        if (value.timelineTypes) setCustomTimelineTypes(value.timelineTypes);
+        setJob({ ...value, project: renderable(value.project) });
+      } catch (error) {
+        if (current === revision) await window.frameInspection.ready(error.message, value.sequence).catch(noop);
+      }
+    };
+    const off = window.frameInspection.onFrame(prepare);
+    window.frameInspection.load().then(prepare).catch(noop);
+    return () => { revision++; off(); };
+  }, []);
   useEffect(()=>{
     if(!job)return;let canceled=false;
     const renderError=event=>{if(job.strict&&!canceled)window.frameInspection.ready(String(event.message||'Frame composition failed.'),job.sequence);};
@@ -40,7 +60,7 @@ export default function FrameInspection(){
     })().catch(error=>!canceled&&window.frameInspection.ready(error.message,job.sequence));
     return()=>{canceled=true;window.removeEventListener('error',renderError);};
   },[job]);
-  return job?<div className="frame-inspection"><Preview project={job.project} time={job.time_sec} seekVer={job.sequence||1} playing={false}
+  return job?<div className="frame-inspection"><Preview key={job.sequence} project={job.project} time={job.time_sec} seekVer={job.sequence} playing={false}
     duration={projectDuration(job.project)} selection={null} onSelect={noop} dispatch={noop} onTime={noop} onEnd={noop}
     onTogglePlay={noop} onSeek={noop} onDropItem={noop} quality="full" onQualityChange={noop}/></div>:null;
 }

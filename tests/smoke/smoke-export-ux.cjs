@@ -23,6 +23,21 @@ module.exports=async(win,app,dir)=>{
   const coverFile=decodeURIComponent(result.coverPreview.replace(/^file:\/+/,'/'));
   check('the cover preview is a rendered timeline frame in the media cache',/-cover\.jpg$/.test(coverFile)&&fs.existsSync(coverFile)&&fs.statSync(coverFile).size>1000);
   check('the rendered cover becomes the project card picture',await q('/poster-export-ux\\.jpg/.test(window.__fve.rawProject().posterImage||"")'));
+  const { BrowserWindow } = require('electron');
+  const captureWindow = BrowserWindow.getAllWindows().find(window => window !== win);
+  assert.ok(captureWindow, 'the offscreen renderer stays available for the next cover');
+  const grab = time => q('window.api.exportCoverFrame(' + JSON.stringify(p) + ',' + time + ')');
+  const duplicate = await Promise.all([grab(0.37), grab(0.37)]);
+  check('identical uncached cover requests share a frame and one poster publication',
+    duplicate.every(frame => frame.ok) && duplicate[0].path === duplicate[1].path &&
+    !duplicate[0].poster && !!duplicate[1].poster);
+  check('new covers reuse the same offscreen window',
+    BrowserWindow.getAllWindows().filter(window => window !== win).every(window => window === captureWindow));
+  const annotation = await q('(async()=>{const project=' + JSON.stringify(p) +
+    ';const frame=await window.api.captureAnnotationFrame({...project,width:360,height:640,ratio:"9:16"},0.4);' +
+    'return {width:frame.width,height:frame.height,size:frame.bytes.byteLength};})()');
+  check('the offscreen renderer can resize for a subsequent annotation',
+    annotation.width === 360 && annotation.height === 640 && annotation.size > 1000);
   await q('[...document.querySelectorAll(".modal-backdrop button")].find(b=>b.textContent.trim()==="Cancel").click()');await until('!document.querySelector(".modal-backdrop")');
   const file=path.join(dir,'ui-export.mp4'),sentinel=Buffer.from('previous export stays safe');fs.writeFileSync(file,sentinel);
   const canceled=q('window.__fve.exportNow()');

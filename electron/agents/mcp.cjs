@@ -7,8 +7,26 @@ const { launchSpec, stopProcessTree } = require('../system/windowsCommands.cjs')
 
 const PROTOCOL_VERSION = '2024-11-05';
 const CLIENT_INFO = { name: 'ClipCraft', version: require('../../package.json').version };
+const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 
 class McpError extends Error {}
+
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+function validResult(method, result) {
+  if (method === 'initialize') return record(result) && typeof result.protocolVersion === 'string';
+  if (method === 'tools/list') {
+    return Array.isArray(result?.tools) && result.tools.every(tool =>
+      record(tool) && typeof tool.name === 'string' && tool.name.length > 0 &&
+      (tool.description === undefined || typeof tool.description === 'string') &&
+      (tool.inputSchema === undefined || record(tool.inputSchema)));
+  }
+  if (method === 'tools/call') {
+    return record(result) && (result.content === undefined || (Array.isArray(result.content) &&
+      result.content.every(block => record(block) && typeof block.type === 'string' &&
+        (block.type !== 'text' || typeof block.text === 'string'))));
+  }
+  return true;
+}
 
 class McpClient {
   // platform: for tests only (how a Windows launch is built).
@@ -17,7 +35,8 @@ class McpClient {
     this.timeoutMs = timeoutMs;
     this.platform = platform;
     this.proc = null;
-    this.buffer = '';
+    this.buffer = null;
+    this.bufferedBytes = 0;
     this.nextId = 1;
     this.pending = new Map(); // id -> { resolve, reject }
     this.started = null; // promise of the initialize handshake
@@ -32,19 +51,16 @@ class McpClient {
       // (system/windowsCommands.cjs), and no console window opens.
       const launch = launchSpec(command, args, { platform: this.platform });
       const proc = this.proc = spawn(launch.command, launch.args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, ...launch.options });
-      this.buffer = '';
-      this.proc.stdout.setEncoding('utf8');
-      this.proc.stdout.on('data', (chunk) => { if (this.proc === proc) this.onData(chunk); });
-      this.proc.stderr.setEncoding('utf8');
-      this.proc.stderr.on('data', () => {}); // server logs: drained, not shown
-      const ended = error => {
-        if (this.proc !== proc) return;
-        this.proc = null; this.started = null; this.buffer = '';
-        this.failAll(error);
-      };
-      proc.stdin.on('error', error => ended(new McpError(error.message)));
-      proc.on('error', error => ended(new McpError(`Could not start the MCP server "${this.server.name}": ${error.message}`)));
-      proc.on('exit', code => ended(new McpError(`The MCP server "${this.server.name}" exited (code ${code}).`)));
+      proc.stdout.on('data', chunk => { if (this.proc === proc) this.onData(chunk); });
+      proc.stderr.resume(); // Drain server logs without retaining them.
+      const pipeError = error => { if (this.proc === proc) this.disconnect(new McpError(error.message)); };
+      for (const pipe of [proc.stdin, proc.stdout, proc.stderr]) pipe.on('error', pipeError);
+      proc.on('error', error => {
+        if (this.proc === proc) this.disconnect(new McpError(`Could not start the MCP server "${this.server.name}": ${error.message}`));
+      });
+      proc.on('exit', code => {
+        if (this.proc === proc) this.disconnect(new McpError(`The MCP server "${this.server.name}" exited (code ${code}).`), false);
+      });
       const init = await this.request('initialize', {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: {},
@@ -60,21 +76,47 @@ class McpClient {
   }
 
   onData(chunk) {
-    this.buffer += chunk;
-    let at;
-    while ((at = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, at).trim();
-      this.buffer = this.buffer.slice(at + 1);
+    for (let start = 0; start < chunk.length;) {
+      const newline = chunk.indexOf(10, start);
+      const end = newline === -1 ? chunk.length : newline;
+      const length = this.bufferedBytes + end - start;
+      if (length > MAX_MESSAGE_BYTES) {
+        this.disconnect(new McpError(`The MCP server "${this.server.name}" exceeded the reply size limit.`));
+        return;
+      }
+      let bytes = chunk.subarray(start, end);
+      if (newline === -1 || this.bufferedBytes) {
+        const capacity = this.buffer?.length ?? 0;
+        if (length > capacity) {
+          const expanded = Buffer.allocUnsafe(Math.min(MAX_MESSAGE_BYTES, Math.max(length, capacity * 2, 4096)));
+          this.buffer?.copy(expanded, 0, 0, this.bufferedBytes);
+          this.buffer = expanded;
+        }
+        bytes.copy(this.buffer, this.bufferedBytes);
+        this.bufferedBytes = length;
+        if (newline === -1) return;
+        bytes = this.buffer.subarray(0, length);
+      }
+      start = newline + 1;
+      const line = bytes.toString('utf8').trim();
+      this.buffer = null;
+      this.bufferedBytes = 0;
       if (!line) continue;
       let msg;
-      try { msg = JSON.parse(line); } catch { continue; }
-      if (msg.id !== undefined && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) reject(new McpError(msg.error.message || `MCP error ${msg.error.code}`));
-        else resolve(msg.result);
+      try { msg = JSON.parse(line); } catch { continue; } // Some servers write diagnostics to stdout.
+      // Messages without a matching call (such as notifications) have no pending result.
+      const pending = record(msg) && !Object.hasOwn(msg, 'method') ? this.pending.get(msg.id) : null;
+      if (!pending) continue;
+      const success = Object.hasOwn(msg, 'result');
+      const hasError = Object.hasOwn(msg, 'error');
+      if (msg.jsonrpc !== '2.0' || success === hasError ||
+          (success ? !validResult(pending.method, msg.result) :
+            !record(msg.error) || !Number.isInteger(msg.error.code) || typeof msg.error.message !== 'string')) {
+        this.disconnect(new McpError(`The MCP server "${this.server.name}" returned an invalid reply to "${pending.method}".`));
+        return;
       }
-      // Server->client requests/notifications are not answered by this minimal client.
+      if (success) pending.resolve(msg.result);
+      else pending.reject(new McpError(msg.error.message || `MCP error ${msg.error.code}`));
     }
   }
 
@@ -101,6 +143,7 @@ class McpClient {
       const abort = () => cancel(abortError());
       const timer = setTimeout(() => cancel(new McpError(`The MCP server "${this.server.name}" did not answer "${method}" in time.`)), this.timeoutMs);
       this.pending.set(id, {
+        method,
         resolve: value => { cleanup(); resolve(value); },
         reject: error => { cleanup(); reject(error); },
       });
@@ -131,11 +174,21 @@ class McpClient {
     return res;
   }
 
-  stop() {
-    // The whole tree: on Windows the direct child is cmd.exe or an npx shim, the server runs below it.
-    if (this.proc) { stopProcessTree(this.proc, { platform: this.platform }); this.proc = null; }
+  disconnect(error, terminate = true) {
+    const child = this.proc;
+    this.proc = null;
     this.started = null;
-    this.failAll(new McpError('The MCP client was stopped.'));
+    this.buffer = null;
+    this.bufferedBytes = 0;
+    // The whole tree: on Windows the direct child is cmd.exe or an npx shim, the server runs below it.
+    if (terminate && child && child.exitCode == null && child.signalCode == null) {
+      stopProcessTree(child, { platform: this.platform });
+    }
+    this.failAll(error);
+  }
+
+  stop() {
+    this.disconnect(new McpError('The MCP client was stopped.'));
   }
 }
 
