@@ -1215,6 +1215,16 @@ new (require('./agents/extensionAiAccess.cjs').ExtensionAiAccess)({getConfig:()=
 pluginManager.refreshAiCatalog=async()=>require('./agents/providers.cjs').setExtensionProviders(await pluginManager.extensionAi.catalog());
 ipcMain.handle('settings:get',async()=>{await pluginManager.refreshAiCatalog();return settings.getPublic();});
 const isEditorFrame = event => event.sender === win?.webContents && allowsApplicationIpc(event);
+ipcMain.handle('settings:rendererPreferencesLoad', (event, legacy) => {
+  if (!isEditorFrame(event)) return {};
+  return settings.loadRendererPreferences(legacy);
+});
+ipcMain.on('settings:rendererPreferenceSave', (event, key, value) => {
+  if (isEditorFrame(event)) settings.setRendererPreference(key, value);
+});
+app.on('will-quit', () => {
+  try { settings.flushRendererPreferences(); } catch { /* Closing still works if settings are unwritable. */ }
+});
 // UI language (docs/design/localization.md): settled at startup for both processes; the renderer asks
 // synchronously before React renders; a change is saved and applies after Restart.
 const i18n = require('./system/i18n.cjs');
@@ -2484,8 +2494,8 @@ app.whenReady().then(() => {
   externalAgents.start().then((r) => { if (!r.ok) logCrash('external agents', { message: r.error }); });
   // Find the graphics card's video encoder now (a short test encode), so the first export does not wait for it.
   setTimeout(() => { const ff = require("./media/ffmpeg.cjs"); ff.warmEncoders().then(() => ff.pickEncoder()); }, 4000);
-  // Stored API keys are decrypted in the background (nothing touches the keychain when there are none).
-  settings.warmKeys();
+  // macOS may prompt for Keychain access. Leave it until a feature needs its saved key.
+  if (process.platform !== 'darwin') settings.warmKeys();
   // Screen recording (Media > Record screen).
   require("./recording/screenrec.cjs").install({ app, getWin: () => win, ffmpegPath: require("./media/ffmpeg.cjs").ffmpegPath, probe, queueVisuals });
 });

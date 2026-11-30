@@ -1,3 +1,4 @@
+import { preferenceStorage } from '../../../state/preferences.js';
 import { askConfirm } from '../../../app/dialogs.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Loader2, Plus, Search, Star, X } from 'lucide-react';
@@ -7,7 +8,7 @@ import { t } from '../../../i18n/index.js';
 const FAV_KEY = 'clipcraft.favoriteFonts';
 function loadFavs() {
   try {
-    return new Set(JSON.parse(localStorage.getItem(FAV_KEY) || '[]'));
+    return new Set(JSON.parse(preferenceStorage.getItem(FAV_KEY) || '[]'));
   } catch {
     return new Set();
   }
@@ -77,7 +78,7 @@ export default function FontPicker({ value, onChange }) {
     else next.add(id);
     setFavs(next);
     try {
-      localStorage.setItem(FAV_KEY, JSON.stringify([...next]));
+      preferenceStorage.setItem(FAV_KEY, JSON.stringify([...next]));
     } catch {
       // favorites stay for this session
     }

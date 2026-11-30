@@ -85,13 +85,47 @@ function write(data) {
   if(previous){const keys=PUBLIC_CHANGE_GROUPS.filter(key=>JSON.stringify(previous[key])!==JSON.stringify(data[key]));if(keys.length)for(const listener of changeListeners)try{listener({keys});}catch{}}
 }
 
+const rendererPreferenceKeys = new Set(require('../../shared/rendererPreferences.json'));
+const validRendererPreference = (key, value) => rendererPreferenceKeys.has(key)
+  && typeof value === 'string' && Buffer.byteLength(value) <= 256 * 1024;
+const pendingRendererPreferences = new Map();
+let rendererPreferenceTimer;
+
+function flushRendererPreferences() {
+  clearTimeout(rendererPreferenceTimer);
+  if (!pendingRendererPreferences.size) return;
+  const data = read();
+  data.rendererPreferences = { ...data.rendererPreferences, ...Object.fromEntries(pendingRendererPreferences) };
+  write(data);
+  pendingRendererPreferences.clear();
+}
+
+function setRendererPreference(key, value) {
+  if (!validRendererPreference(key, value)) return;
+  pendingRendererPreferences.set(key, value);
+  clearTimeout(rendererPreferenceTimer);
+  rendererPreferenceTimer = setTimeout(() => {
+    try { flushRendererPreferences(); } catch { /* Retry on the next change or when quitting. */ }
+  }, 150);
+}
+
+function loadRendererPreferences(legacy) {
+  const saved = read().rendererPreferences;
+  const preferences = {};
+  for (const key of rendererPreferenceKeys) {
+    const value = pendingRendererPreferences.get(key) ?? saved?.[key];
+    if (validRendererPreference(key, value)) preferences[key] = value;
+    else if (validRendererPreference(key, legacy?.[key])) {
+      preferences[key] = legacy[key];
+      setRendererPreference(key, legacy[key]);
+    }
+  }
+  return preferences;
+}
+
 // ---- Keychain policy ----
-// safeStorage reaches the operating system's keychain: macOS asks the user to allow each new app
-// binary, and a slow keychain stalls whoever calls it. So nothing here touches it at launch unless
-// the settings hold an encrypted key. Those keys are decrypted once, off the main thread
-// (warmKeys, called by main after start-up), into a small in-memory cache that the synchronous
-// getters read; the blocking calls remain only as the fallback for a key needed before that
-// finished, and for the moment the user saves a key.
+// macOS may ask for Keychain access, so main skips startup warming there. Reading or saving a
+// credential can trigger the system prompt. Successful reads are cached for the app session.
 let encryptionRefused = false; // the last probe said no (a refused prompt, no secret service): shown in Settings
 const decrypted = new Map(); // ciphertext (base64) -> the key
 const asyncKeychain = () => typeof safeStorage.isAsyncEncryptionAvailable === 'function' && typeof safeStorage.decryptStringAsync === 'function';
@@ -512,4 +546,4 @@ function setFirstRun(patch) {
   return getFirstRun();
 }
 
-module.exports = { transferMediaKey, onChanged,warmKeys, getLanguagePreference, setLanguagePreference, getWindowState, setWindowState, getShortcuts, setShortcuts, getQuality, setQuality, getPerfMode, setPerfMode, PERF_MODES, getPublic, getActive, save, setModel, setReasoningEffort, setSubagents, clearKey, saveProviderKey, getServiceKey, saveServiceKey, clearServiceKey, getMcpServers, setMcpServers, getExternalAgents, setExternalAgents, externalToken, getVoiceDefault, setVoiceDefault, getExtensionMigrations, getFirstRun, setFirstRun, get PROVIDERS(){return providerIds();},get DEFAULT_MODELS(){return defaultModels();} };
+module.exports = { transferMediaKey, onChanged,warmKeys, loadRendererPreferences, setRendererPreference, flushRendererPreferences, getLanguagePreference, setLanguagePreference, getWindowState, setWindowState, getShortcuts, setShortcuts, getQuality, setQuality, getPerfMode, setPerfMode, PERF_MODES, getPublic, getActive, save, setModel, setReasoningEffort, setSubagents, clearKey, saveProviderKey, getServiceKey, saveServiceKey, clearServiceKey, getMcpServers, setMcpServers, getExternalAgents, setExternalAgents, externalToken, getVoiceDefault, setVoiceDefault, getExtensionMigrations, getFirstRun, setFirstRun, get PROVIDERS(){return providerIds();},get DEFAULT_MODELS(){return defaultModels();} };

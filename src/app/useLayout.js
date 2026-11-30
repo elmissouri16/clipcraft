@@ -1,3 +1,4 @@
+import { preferenceStorage } from '../state/preferences.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 // Panel sizes: drag the borders between the left panel, the player, the properties panel and the
@@ -14,7 +15,7 @@ const defaults = () => ({ left: 460, right: 330, bottom: Math.round(window.inner
 
 function load(mode) {
   try {
-    const v = JSON.parse(localStorage.getItem(mode === 'agent' ? KEY + '.agent' : KEY) || 'null');
+    const v = JSON.parse(preferenceStorage.getItem(mode === 'agent' ? KEY + '.agent' : KEY) || 'null');
     if (v && [v.left, v.right, v.bottom].every((n) => Number.isFinite(n))) return v;
   } catch {
     // no storage: defaults
@@ -60,7 +61,7 @@ export function useLayout(mode = 'edit', toolsOpen = false) {
   }, []);
   useEffect(() => {
     try {
-      localStorage.setItem(mode === 'agent' ? KEY + '.agent' : KEY, JSON.stringify(layout));
+      preferenceStorage.setItem(mode === 'agent' ? KEY + '.agent' : KEY, JSON.stringify(layout));
     } catch {
       // not saved: fine
     }

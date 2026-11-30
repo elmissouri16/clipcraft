@@ -105,6 +105,7 @@
     "test:runtime-deps": "node scripts/check-runtime-dependencies.cjs",
     "build": "vite build",
     "start": "vite build && electron .",
+    "install:local": "node scripts/install-local.cjs",
     "package:linux": "vite build && electron-builder --linux deb --x64",
     "sdk:build": "node scripts/build-plugin-sdk.cjs",
     "sdk:cache": "node scripts/cache-plugin-sdk.cjs",

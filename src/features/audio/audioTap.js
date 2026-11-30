@@ -17,6 +17,8 @@
 // to +6 dB of export level). Each wired element therefore gets a gain node between its
 // source and the master, and applyElementVolume() splits the requested gain across the
 // element (<= 1) and the node (the > 1 part), so preview and meter carry the true staging.
+import { preferenceStorage } from '../../state/preferences.js';
+
 let graph = null;
 const wired = new WeakSet();
 const gains = new WeakMap();
@@ -24,32 +26,41 @@ const gains = new WeakMap();
 const sources = new WeakMap();
 const listeners = new Set();
 export const DEFAULT_PREVIEW_VOLUME = 0.5;
-let previewAudio = { volume: DEFAULT_PREVIEW_VOLUME, muted: false };
-try {
-  const saved = JSON.parse(localStorage.getItem('clipcraft.previewAudio') || 'null');
-  if (typeof saved?.volume === 'number' && Number.isFinite(saved.volume)) previewAudio.volume = Math.max(0, Math.min(1, saved.volume));
-  if (typeof saved?.muted === 'boolean') previewAudio.muted = saved.muted;
-} catch { /* use the default listening level when storage is unavailable */ }
-const monitorLevel = () => previewAudio.muted ? 0 : previewAudio.volume;
-export const getPreviewAudio = () => previewAudio;
+let previewAudio;
+export function getPreviewAudio() {
+  if (previewAudio) return previewAudio;
+  previewAudio = { volume: DEFAULT_PREVIEW_VOLUME, muted: false };
+  try {
+    const saved = JSON.parse(preferenceStorage.getItem('clipcraft.previewAudio') || 'null');
+    if (typeof saved?.volume === 'number' && Number.isFinite(saved.volume)) previewAudio.volume = Math.max(0, Math.min(1, saved.volume));
+    if (typeof saved?.muted === 'boolean') previewAudio.muted = saved.muted;
+  } catch { /* Use the default listening level when storage is unavailable. */ }
+  return previewAudio;
+}
+const monitorLevel = () => {
+  const { volume, muted } = getPreviewAudio();
+  return muted ? 0 : volume;
+};
 export const subscribePreviewAudio = (listener) => { listeners.add(listener); return () => listeners.delete(listener); };
 // Library auditions play outside the timeline mix and follow its listening controls.
 export function followPreviewAudio(element) {
-  const sync = () => { element.volume = previewAudio.volume; element.muted = previewAudio.muted; };
+  const sync = () => { const { volume, muted } = getPreviewAudio(); element.volume = volume; element.muted = muted; };
   sync();
   return subscribePreviewAudio(sync);
 }
 export function resetNewProjectPreviewVolume() {
-  setPreviewAudio({ volume: DEFAULT_PREVIEW_VOLUME, muted: previewAudio.muted || previewAudio.volume === 0 });
+  const { volume, muted } = getPreviewAudio();
+  setPreviewAudio({ volume: DEFAULT_PREVIEW_VOLUME, muted: muted || volume === 0 });
 }
 export function setPreviewAudio(patch) {
+  const current = getPreviewAudio();
   const volume = typeof patch.volume === 'number' && Number.isFinite(patch.volume)
-    ? Math.max(0, Math.min(1, patch.volume)) : previewAudio.volume;
-  const muted = typeof patch.muted === 'boolean' ? patch.muted : previewAudio.muted;
-  if (volume === previewAudio.volume && muted === previewAudio.muted) return;
+    ? Math.max(0, Math.min(1, patch.volume)) : current.volume;
+  const muted = typeof patch.muted === 'boolean' ? patch.muted : current.muted;
+  if (volume === current.volume && muted === current.muted) return;
   previewAudio = { volume, muted };
   if (graph) graph.monitor.gain.value = monitorLevel();
-  try { localStorage.setItem('clipcraft.previewAudio', JSON.stringify(previewAudio)); } catch { /* in-memory preference still works */ }
+  try { preferenceStorage.setItem('clipcraft.previewAudio', JSON.stringify(previewAudio)); } catch { /* In-memory preference still works. */ }
   for (const listener of listeners) listener();
 }
 

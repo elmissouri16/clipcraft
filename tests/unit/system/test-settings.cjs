@@ -26,7 +26,7 @@ const injectedFs = { ...fs,
 };
 const moduleStub = { exports: {} };
 vm.runInNewContext(fs.readFileSync(sourceFile, 'utf8'), {
-  module: moduleStub, Buffer, process: { env: { FVE_SMOKE: root } },
+  module: moduleStub, Buffer, setTimeout, clearTimeout, process: { env: { FVE_SMOKE: root } },
   require: (id) => id === 'fs' ? injectedFs : id === 'electron'
     ? { app: {}, safeStorage: { isEncryptionAvailable: () => encryptionAvailable,
       encryptString: (value) => Buffer.from(`mock-encrypted:${value}`),
@@ -53,6 +53,22 @@ try {
   assert.deepEqual(saved.futureSetting, existing.futureSetting);
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ['settings.json']);
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual({ ...settings.loadRendererPreferences({
+    'clipcraft.workspaceMode': 'agent', 'clipcraft.recovery': 'private draft', 'clipcraft.recents': 'x'.repeat(256 * 1024 + 1),
+  }) }, { 'clipcraft.workspaceMode': 'agent' });
+  assert.equal(settings.loadRendererPreferences({ 'clipcraft.workspaceMode': 'edit' })['clipcraft.workspaceMode'], 'agent', 'the other origin cannot replace a migrated preference');
+  settings.setRendererPreference('clipcraft.homeView', 'list');
+  settings.setRendererPreference('ai', 'malicious key namespace');
+  settings.setQuality('medium');
+  fault = 'rename';
+  assert.throws(() => settings.flushRendererPreferences(), /rename blocked/);
+  assert.equal(settings.loadRendererPreferences()['clipcraft.homeView'], 'list', 'failed writes retain pending preferences for retry');
+  fault = null;
+  settings.flushRendererPreferences();
+  const shared = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(shared.rendererPreferences, { 'clipcraft.workspaceMode': 'agent', 'clipcraft.homeView': 'list' });
+  assert.deepEqual(shared.ai, existing.ai);
+  assert.equal(shared.quality, 'medium', 'flushing preferences merges the latest native settings');
   // Adding SDK settings must preserve the API key records and unrelated settings
   // of an existing profile, including when switching back to an API provider.
   for (const provider of ['codex-sdk', 'claude-agent-sdk']) {

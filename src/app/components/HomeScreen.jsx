@@ -1,3 +1,4 @@
+import { preferenceStorage } from '../../state/preferences.js';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Film, FolderOpen, Import, LayoutGrid, LayoutTemplate, List, Monitor, Pencil, Search, Trash2, X, Settings } from 'lucide-react';
 import { TemplateDialog } from '../../features/templates/components/TemplateDialog.jsx';
@@ -144,7 +145,7 @@ function RenameDialog({ item, onClose, onSave }) {
 
 const matches = (name, ratio, query) => (name || '').toLowerCase().includes(query) || (ratio || '').includes(query);
 
-const readView = () => { try { return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid'; } catch { return 'grid'; } };
+const readView = () => { try { return preferenceStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid'; } catch { return 'grid'; } };
 
 export default function HomeScreen({ recents, templates = [], onUseTemplate, onRemoveTemplate, onRenameTemplate, onRenameRecent, onNew, onOpen, onOpenRecent, onRemoveRecent, onImportMedia, onRecordStart, unsavedNote, onRestoreUnsaved, onDiscardUnsaved, agentBadge = null, onSettings }) {
   const [fps, setFps] = useState(30);
@@ -154,7 +155,7 @@ export default function HomeScreen({ recents, templates = [], onUseTemplate, onR
     window.api?.appVersion?.().then((v) => { if (v) setVersion(v); }).catch(() => {});
   }, []);
   const [view, setView] = useState(readView);
-  const chooseView = (v) => { setView(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* the choice just isn't remembered */ } };
+  const chooseView = (v) => { setView(v); try { preferenceStorage.setItem(VIEW_KEY, v); } catch { /* the choice just isn't remembered */ } };
   const [query, setQuery] = useState('');
   const [section, setSection] = useState('projects');
   const [renaming, setRenaming] = useState(null);

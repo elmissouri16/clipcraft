@@ -1,3 +1,4 @@
+import { preferenceStorage } from '../state/preferences.js';
 import {flushSync} from 'react-dom';
 import {samePreparationDocument} from '../features/plugins/extensionDraft.js';
 import {customTypesRevision} from '../../shared/customTimeline.mjs';
@@ -197,12 +198,12 @@ export default function App() {
   const [cropEdit, setCropEdit] = useState(null); // visual crop mode: { track, id, snapshot: { crop, cropAspect } }
   const [tab, setTab] = useState('media');
   const [workspaceMode, setWorkspaceMode] = useState(() => {
-    try { return localStorage.getItem('clipcraft.workspaceMode') === 'agent' ? 'agent' : 'edit'; } catch { return 'edit'; }
+    try { return preferenceStorage.getItem('clipcraft.workspaceMode') === 'agent' ? 'agent' : 'edit'; } catch { return 'edit'; }
   });
   const agentMode = workspaceMode === 'agent';
   const [agentDrawer, setAgentDrawer] = useState(null);
   const [pluginPanelsOpen,setPluginPanelsOpen]=useState(false);
-  useEffect(() => { try { localStorage.setItem('clipcraft.workspaceMode', workspaceMode); } catch {} }, [workspaceMode]);
+  useEffect(() => { try { preferenceStorage.setItem('clipcraft.workspaceMode', workspaceMode); } catch {} }, [workspaceMode]);
   const { layout: panes, startDrag: startResize, reset: resetSize, nudge: nudgeSize, setRightCollapsed, setBottom: setTimelineHeight } = useLayout(workspaceMode, !!agentDrawer);
   const [tool, setTool] = useState('select'); // timeline tool: 'select' | 'razor'
   const [clipboard, setClipboard] = useState(null); // Selected clips and their source media.
@@ -240,20 +241,20 @@ export default function App() {
   const screenRef = useRef(screen);
   screenRef.current = screen;
   const [recents, setRecents] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('clipcraft.recents') || '[]'); } catch { return []; }
+    try { return JSON.parse(preferenceStorage.getItem('clipcraft.recents') || '[]'); } catch { return []; }
   });
   const recentsRef = useRef(recents);
   recentsRef.current = recents;
   const [seqAsk, setSeqAsk] = useState(null); // sequence mismatch waiting for the user
   const storeRecents = (list) => {
     setRecents(list);
-    try { localStorage.setItem('clipcraft.recents', JSON.stringify(list)); } catch { /* storage full: recents just don't persist */ }
+    try { preferenceStorage.setItem('clipcraft.recents', JSON.stringify(list)); } catch { /* storage full: recents just don't persist */ }
   };
   const pushRecent = (entry) => {
     if (!entry?.path) return;
     setRecents((list) => {
       const next = [entry, ...list.filter((r) => r.path !== entry.path)].slice(0, 12);
-      try { localStorage.setItem('clipcraft.recents', JSON.stringify(next)); } catch { /* as above */ }
+      try { preferenceStorage.setItem('clipcraft.recents', JSON.stringify(next)); } catch { /* as above */ }
       return next;
     });
   };
@@ -541,7 +542,7 @@ export default function App() {
       const fresh = recentEntryFor(project, f, toFileUrl);
       if (!fresh.thumb || JSON.stringify(fresh.thumb) === JSON.stringify(e.thumb)) return list;
       const next = list.map((r) => (r.path === f ? { ...r, thumb: fresh.thumb } : r));
-      try { localStorage.setItem('clipcraft.recents', JSON.stringify(next)); } catch { /* as above */ }
+      try { preferenceStorage.setItem('clipcraft.recents', JSON.stringify(next)); } catch { /* as above */ }
       return next;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -71,6 +71,8 @@ npm install
 npm run dev
 ```
 
+On macOS, run `npm run install:local` to build from the current checkout and install `~/Applications/ClipCraft.app`. Quit the running ClipCraft session before opening the other version. Add `-- --open` to open the app after installing. Both versions use `~/Library/Application Support/ClipCraft`, so settings, interface preferences and installed plugins are available when you switch.
+
 Start cutting immediately, or connect Codex, Claude, OpenCode, Ollama or a supported API provider in **Settings → AI assistant**. To work from an agent outside ClipCraft, enable **Settings → External agents**. [Native agents](docs/agents/native-agent-tools.md) · [External MCP setup](docs/agents/external-mcp.md)
 
 ## Documentation

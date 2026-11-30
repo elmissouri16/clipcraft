@@ -1,3 +1,4 @@
+import { preferenceStorage } from '../../../state/preferences.js';
 import {fontDependency} from '../fonts.js';
 import {packTextTemplates,useCreativePacks} from '../../plugins/creativeRegistry.js';
 import React, { useMemo, useState } from 'react';
@@ -29,7 +30,7 @@ function stylePatch(patch) {
 const FAV_KEY = 'clipcraft.favoriteTemplates';
 function loadFavs() {
   try {
-    return new Set(JSON.parse(localStorage.getItem(FAV_KEY) || '[]'));
+    return new Set(JSON.parse(preferenceStorage.getItem(FAV_KEY) || '[]'));
   } catch {
     return new Set();
   }
@@ -48,7 +49,7 @@ export function TemplateGrid({ onPick, activeId, captionOnly, sampleText, dragga
     else next.add(id);
     setFavs(next);
     try {
-      localStorage.setItem(FAV_KEY, JSON.stringify([...next]));
+      preferenceStorage.setItem(FAV_KEY, JSON.stringify([...next]));
     } catch {
       // Favorites are a convenience; ignore storage failures.
     }

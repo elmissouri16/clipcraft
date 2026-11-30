@@ -341,6 +341,8 @@ contextBridge.exposeInMainWorld('api', {
   agentLoudness: (project, opts) => ipcRenderer.invoke('agent:loudness', project, opts),
   agentRefineCuts: (project, opts) => ipcRenderer.invoke('agent:refineCuts', project, opts),
   settingsGet: () => ipcRenderer.invoke('settings:get'),
+  rendererPreferencesLoad: legacy => ipcRenderer.invoke('settings:rendererPreferencesLoad', legacy),
+  rendererPreferenceSave: (key, value) => ipcRenderer.send('settings:rendererPreferenceSave', key, value),
   // The resolved UI language, read once before the first render (main settles it from settings and the OS).
   language: ipcRenderer.sendSync('i18n:language'),
   settingsSetLanguage: (value) => ipcRenderer.invoke('settings:setLanguage', value),

@@ -1,3 +1,4 @@
+import { preferenceStorage } from '../../../state/preferences.js';
 import {useExtensionUi} from '../../plugins/useExtensionUi.js';
 import ExtensionActionIcon from '../../plugins/components/ExtensionActionIcon.jsx';
 import ExtensionViewSurface from '../../plugins/components/ExtensionViewSurface.jsx';
@@ -425,7 +426,7 @@ function TransitionsTab({ target, updateTarget }) {
   const [query, setQuery] = useState('');
   const [collection, setCollection] = useState('All'); // 'All' | 'fav' | a COLLECTIONS id
   const [favs, setFavs] = useState(() => loadFavorites());
-  const toggleFav = (slug) => { const next = toggleFavorite(favs, slug); setFavs(next); saveFavorites(localStorage, next); };
+  const toggleFav = (slug) => { const next = toggleFavorite(favs, slug); setFavs(next); saveFavorites(preferenceStorage, next); };
   const engineById = Object.fromEntries(allTransitions().map((t) => [t.id, t]));
   // Shown name of the engine transition a catalog item runs (the data keeps the English engineName).
   const engineLabel = (e) => catalogName('transition', engineById[e.engineId] || { id: e.engineId, name: e.engineName });
@@ -783,10 +784,10 @@ function FiltersTab({ target, updateTarget, media, selectedCount = 0, dispatch, 
   const k = whole ? Math.round((wholeFilter?.strength ?? 1) * 100) : (target?.clip.filterIntensity ?? 100);
   const has = whole || !!target; // something to put a look on
   const apply = (patch) => { if (whole) onWholeVideoFilter(patch); else if (target) updateTarget(patch); };
-  const [presets, setPresets] = useState(() => loadPresets(localStorage));
+  const [presets, setPresets] = useState(() => loadPresets(preferenceStorage));
   const [presetName, setPresetName] = useState('');
   const [compareId, setCompareId] = useState(null); // hold a tile: show the unfiltered picture
-  const storePresets = (list) => { setPresets(list); savePresets(localStorage, list); };
+  const storePresets = (list) => { setPresets(list); savePresets(preferenceStorage, list); };
   const canSave = !whole && !!target && current !== 'none' && !current.startsWith('lut:')&&!current.startsWith('pack-lut:');
   return (
     <>
@@ -855,14 +856,14 @@ function FiltersTab({ target, updateTarget, media, selectedCount = 0, dispatch, 
 
 // LUT browser: bundled LUTs by category (applied as the clip's filter, like the other looks)
 // and the user's imported .cube library (applied through the grade's LUT slot, the mechanism
-// that supports file paths). Imported entries persist in localStorage; invalid files surface
+// that supports file paths). Imported entries persist in preferenceStorage; invalid files surface
 // the parser's error instead of failing silently.
 function LutBrowser({ target, updateTarget, dispatch, project, current, allowPackGrade=true }) {
   useCreativePacks();
-  const [lib, setLib] = useState(() => loadLutLibrary(localStorage));
+  const [lib, setLib] = useState(() => loadLutLibrary(preferenceStorage));
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const storeLib = (list) => { setLib(list); saveLutLibrary(localStorage, list); };
+  const storeLib = (list) => { setLib(list); saveLutLibrary(preferenceStorage, list); };
   const clipLutPath = target?.clip.grade?.lut?.ref?.path || null;
   const applyImported = (entry) => {
     if (!target) return;

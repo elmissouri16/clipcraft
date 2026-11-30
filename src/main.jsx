@@ -7,10 +7,13 @@ import FrameInspection from "./features/preview/FrameInspection.jsx";
 import '@fontsource-variable/inter';
 import "./styles/styles.css";
 import { installRangeFill } from './app/rangeFill.js';
+import { loadPreferences } from './state/preferences.js';
 
 // Platform marker for native layout details (e.g. the macOS window buttons in the top bar).
 document.documentElement.dataset.platform = window.api?.platform || 'web';
 installRangeFill();
 // The shell's boundary: an error in the app component itself. Try again mounts it afresh (Home,
 // where the project's autosave slot can be reopened) instead of leaving a blank window.
-createRoot(document.getElementById('root')).render(window.frameInspection ? <FrameInspection /> : <ErrorBoundary name="the app shell"><App /></ErrorBoundary>);
+const root = createRoot(document.getElementById('root'));
+if (window.frameInspection) root.render(<FrameInspection />);
+else loadPreferences().then(() => root.render(<ErrorBoundary name="the app shell"><App /></ErrorBoundary>));

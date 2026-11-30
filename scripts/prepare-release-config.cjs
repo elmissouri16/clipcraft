@@ -9,21 +9,23 @@ const path = require('node:path');
 
 const root = path.join(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const cfg = JSON.parse(JSON.stringify(pkg.build || {}));
-delete cfg.extraResources;
-// Deterministic installer names (the download links and release notes depend on them).
-// The .deb keeps electron-builder's Debian-policy default (clipcraft_<version>_amd64.deb).
-if (cfg.win) cfg.win.artifactName = 'ClipCraft-Setup-${version}.${ext}';
-// macOS ships one DMG per architecture (arm64 and x64), named for it. A universal build is not
-// supported by this payload: the bundled ffmpeg is downloaded for the build machine's architecture
-// only, and the per-architecture ffprobe files make the universal merge fail (packaged-app run
-// 44223811766, 2026-11-18: "the number of mach-o files is not the same").
-if (cfg.mac) cfg.mac.artifactName = 'ClipCraft-${version}-${arch}.${ext}';
-// Never publish from the per-platform build jobs: electron-builder 26
-// implicitly publishes when it detects CI, which fails without GH_TOKEN
-// (run #1's ubuntu failure — the .deb built, then publishing died).
-// The workflow's Publish job alone creates the Release.
-cfg.publish = null;
-const out = path.join(root, 'electron-builder.release.json');
-fs.writeFileSync(out, JSON.stringify(cfg, null, 2) + '\n');
-console.log(`wrote ${path.relative(root, out)} (extraResources removed: ${!('extraResources' in cfg)}, version ${pkg.version})`);
+function releaseConfig() {
+  const cfg = JSON.parse(JSON.stringify(pkg.build || {}));
+  delete cfg.extraResources;
+  // Deterministic installer names. The .deb keeps electron-builder's Debian-policy default.
+  if (cfg.win) cfg.win.artifactName = 'ClipCraft-Setup-${version}.${ext}';
+  // The packaged FFmpeg and ffprobe are architecture-specific, so macOS ships one DMG per CPU.
+  if (cfg.mac) cfg.mac.artifactName = 'ClipCraft-${version}-${arch}.${ext}';
+  // The separate Publish job owns uploads. Disabling implicit publishing also works without GH_TOKEN.
+  cfg.publish = null;
+  return cfg;
+}
+
+if (require.main === module) {
+  const cfg = releaseConfig();
+  const out = path.join(root, 'electron-builder.release.json');
+  fs.writeFileSync(out, JSON.stringify(cfg, null, 2) + '\n');
+  console.log(`wrote ${path.relative(root, out)} (extraResources removed: ${!('extraResources' in cfg)}, version ${pkg.version})`);
+}
+
+module.exports = { releaseConfig };
