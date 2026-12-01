@@ -1,7 +1,7 @@
 import {EDITOR_LIMITS,EDITOR_LANES,editorChanges} from '../../../shared/pluginEditor.mjs';
 import {videoLayout,freeLen,layerCount,clipLayer,layerStateOf} from '../../state/store.js';
 
-import {sameDoc} from '../../state/projectFile.js';
+import {samePreparationDocument} from '../../state/projectFile.js';
 import {createProjectInspection} from './projectInspection.js';
 
 // One instance per loaded document. Bounded edit snapshots keep private keys out;
@@ -12,7 +12,7 @@ export function createEditorContext(){
  const identity=(lane,id)=>JSON.stringify([lane,id]);
  const read=(project,selection,playhead,input)=>{
   if(input!==undefined&&(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>key!=='clipIds')||!Array.isArray(input.clipIds)||input.clipIds.length>128||new Set(input.clipIds).size!==input.clipIds.length||input.clipIds.some(id=>typeof id!=='string'||!/^c-[1-9][0-9]{0,14}$/.test(id))))throw Error('Use at most 128 unique clip handles for an edit context');
-  const documentChanged=!base||!sameDoc(base,project);
+  const documentChanged=!base||!samePreparationDocument(base,project);
   if(project!==base){
    if(documentChanged)projectRevision++;base=project;projection=null;
    rows=videoLayout(project.videoClips||[]).map(({clip,start,end,index,trans})=>({clip,lane:'video',layer:0,start,end,main:{index,transition:!!clip.transition&&clip.transition.type!=='none',overlap_sec:trans}}));

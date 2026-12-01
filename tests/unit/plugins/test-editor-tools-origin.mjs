@@ -25,6 +25,42 @@ assert.equal(state.agentEdit, undefined, 'the run closed its edit');
 await assert.rejects(tools.run({ calls: [{ name: 'add_text', args: { text: 'Kept?', start_sec: 4, duration_sec: 1 } }, { name: 'delete_clip', args: { clip_id: 'missing' } }] }, undefined, 'acme.styler'));
 assert.deepEqual(historyOrigin(state).source, { kind: 'extension', extensionId: 'acme.styler' }, 'the rollback is attributed to the extension');
 
+// Pointer down can open a gesture while the extension still owns the document.
+for (const nested of [false, true]) {
+  state = historyReducer(state, { type: 'undo' });
+  const beforePress = state.present, past = state.past, future = state.future;
+  app.settle = async () => {
+    if (!state.agentEdit || state.gestureStart) return;
+    app.dispatch({ type: 'beginGesture' });
+    if (nested) app.dispatch({ type: 'beginGesture', group: true });
+  };
+  await assert.rejects(tools.run({ calls: [
+    { name: 'add_text', args: { text: 'Rolled back', start_sec: 4, duration_sec: 1 } },
+    { name: 'delete_clip', args: { clip_id: 'missing' } },
+  ] }, undefined, 'acme.styler'), /Nothing from this run was kept/);
+  assert.equal(state.gestureStart, beforePress);
+  if (nested) app.dispatch({ type: 'endGesture', group: true });
+  app.dispatch({ type: 'endGesture' });
+  assert.equal(state.present, beforePress);
+  assert.equal(state.past, past);
+  assert.equal(state.future, future);
+  app.dispatch({ type: 'redo' });
+  assert.deepEqual(state.present.textClips.map(clip => clip.text), ['Hello']);
+}
+app.settle = async () => {};
+
+const beforeLayer = state.present;
+await assert.rejects(tools.run({calls:[
+  {name:'layer_tools',args:{action:'update',track:'video',hidden:true}},
+  {name:'delete_clip',args:{clip_id:'missing'}},
+]}), /Nothing from this run was kept/);
+assert.equal(state.present,beforeLayer,'atomic rollback restores track state');
+await assert.rejects(tools.run({calls:[
+  {name:'add_text',args:{text:'Never published',start_sec:4,duration_sec:1}},
+  {name:'export_subtitles',args:{file_path:'/unused.srt'}},
+]}), /atomic: false/);
+assert.equal(state.present,beforeLayer,'an external write is refused before any editing');
+
 // Authorization can end after a slow media operation starts and before it can publish its result.
 let releaseMedia;
 let started;
@@ -39,6 +75,7 @@ const pending = tools.run({ calls: [
   { name: 'clip_tools', args: { clip_id: 'A', action: 'reverse' } },
 ] }, check, 'acme.styler', () => authorized);
 await Promise.race([mediaStarted, pending]);
+assert.equal(state.agentEdit.base,beforeStop,'the pending batch retains a committed snapshot for autosave');
 authorized = false;
 releaseMedia({ path: '/reversed.mp4', type: 'video', duration: 30 });
 await assert.rejects(pending, /Extension stopped/);

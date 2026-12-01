@@ -8,7 +8,7 @@ import Dropdown from "../../components/ui/Dropdown.jsx";
 import { AudioLines, Bot, Check, CircleAlert, CircleCheck, Copy, ExternalLink, Gauge, Info, Keyboard, Loader2, Server, Sparkles, Trash2, X, Languages } from 'lucide-react';
 import ShortcutSettings from './ShortcutSettings.jsx';
 import { defaultSpeech, engineVoices, voiceEngineName, voiceEngines, usableEngines } from '../../features/audio/voiceDefault.js';
-import { ExtensionSettings } from '../../features/plugins/components/ExtensionNativeUi.jsx';
+import { ExtensionSettings, flushExtensionSettings } from '../../features/plugins/components/ExtensionNativeUi.jsx';
 import { SUBAGENT_LIMITS } from '../../../shared/subagents.mjs';
 import { previewPathFor } from '../../state/store.js';
 
@@ -224,8 +224,14 @@ export default function SettingsDialog({ onClose, onProxiesCleared, onAbout, ini
     return () => { alive = false; catalogGeneration.current++; clearTimeout(timer); };
   }, [provider, executablePath, runtimeRefresh]);
 
+  const closing=useRef(false);
+  const closeSettings=async(after)=>{
+    if(closing.current)return;
+    closing.current=true;
+    try{if(await flushExtensionSettings()){onClose();after?.();}}finally{closing.current=false;}
+  };
   useEffect(() => {
-    const onKey = (e) => { if (!e.defaultPrevented && e.key === 'Escape') onClose(); };
+    const onKey = (e) => { if (!e.defaultPrevented && e.key === 'Escape') closeSettings(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
@@ -313,11 +319,11 @@ export default function SettingsDialog({ onClose, onProxiesCleared, onAbout, ini
 
 
   return (
-    <div ref={dialogRef} onKeyDown={dialogKeys} className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div ref={dialogRef} onKeyDown={dialogKeys} className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title" onMouseDown={(e) => e.target === e.currentTarget && closeSettings()}>
       <div className="modal settings settings2" data-settings-section={section} ref={sheetRef} tabIndex={-1}>
         <div className="settings-head">
           <h3 id="settings-title">{t('home.settings')}</h3>
-          <button className="icon-btn" onClick={onClose} aria-label={t('settings.close_settings')}><X size={16} /></button>
+          <button className="icon-btn" onClick={()=>closeSettings()} aria-label={t('settings.close_settings')}><X size={16} /></button>
         </div>
         <div className="set2-body">
           <nav className="set2-rail" aria-label={t('settings.settings_sections')}>
@@ -336,7 +342,7 @@ export default function SettingsDialog({ onClose, onProxiesCleared, onAbout, ini
               </div>
             ))}
             <div className="set2-app-links">
-              <button type="button" className="about-btn" onClick={() => { onClose();onAbout(); }} aria-label={t('settings.about_clipcraft')} title={t('settings.version_and_source')}>
+              <button type="button" className="about-btn" onClick={() => closeSettings(onAbout)} aria-label={t('settings.about_clipcraft')} title={t('settings.version_and_source')}>
                 <Info size={15} /><span>{t('settings.about_clipcraft')}</span>
               </button>
             </div>

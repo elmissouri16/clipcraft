@@ -3,6 +3,7 @@ import {packFilterLutRef} from './pluginColor.mjs';
 import {effectId,effectParameters,validateEffectDefinition} from './pluginEffects.mjs';
 import {transitionId,validateTransitionDefinition} from './pluginTransitions.mjs';
 import {FONT_LIST} from './fontCatalog.mjs';
+import {layerOf,layerStateOf} from './projectRender.mjs';
 const lanes={video:'videoClips',overlay:'overlayClips',text:'textClips',effect:'effectClips'};
 const local=/^[a-z][a-z0-9-]{0,63}$/,digest=/^[a-f0-9]{64}$/;
 const pictureRef=(value,kind)=>{
@@ -14,7 +15,9 @@ export function collectPackDependencies(project){
  const refs=new Map(),copied=new Map(),invalid=[];
  const add=(ref,track,clip,metadata,active=true)=>{
   if(!ref)return;const key=dependencyKey(ref);if(!refs.has(key))refs.set(key,{...ref,name:metadata?.name||ref.id,version:metadata?.version,pluginId:ref.pluginId||metadata?.pluginId,uses:[],required:false});
-  const row=refs.get(key);if(!row.uses.some(u=>u.track===track&&u.id===clip.id))row.uses.push({track,id:clip.id});row.required ||= !clip.disabled&&!clip.gap&&active;
+  const row=refs.get(key);if(!row.uses.some(u=>u.track===track&&u.id===clip.id))row.uses.push({track,id:clip.id});
+  const hidden=layerStateOf(project,track,['video','effect'].includes(track)?0:layerOf(clip)).hidden;
+  row.required ||= !clip.disabled&&!clip.gap&&active&&(!hidden||ref.kind==='transition'&&track==='video');
  };
  for(const [track,field] of Object.entries(lanes))for(const clip of project?.[field]||[]){
   if(track==='video'||track==='overlay'){

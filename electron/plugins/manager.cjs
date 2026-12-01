@@ -113,7 +113,7 @@ class PluginManager {
     return {path:file,name:item.name,origin:'plugin-pack',credit:{license:item.license,providerName:'ClipCraft extension',creator:(await this.read(key)).publisher,line:`${item.name} — ${item.license}`}};
   }); }
   mutate(fn) { const job=this.queue.then(async()=>{this.invalidateDiscovery();try{return await fn();}finally{this.invalidateDiscovery();}}); this.queue=job.catch(()=>{}); return job; }
-  install(source, folder=false, {bootstrap=false,requiredKey}={}) { return this.mutate(async()=>{
+  install(source, folder=false, {bootstrap=false,requiredKey,enabled=true,preserveActivation=false}={}) { return this.mutate(async()=>{
     await fs.mkdir(this.root,{recursive:true});
     let staging;
     try {
@@ -124,13 +124,15 @@ class PluginManager {
       if(bootstrap&&rows.some(row=>row.key===key&&row.recovered))return this.list();
       if(rows.some(row=>row.key===key&&row.removing))throw Error('Plugin removal is pending. Retry removal before reinstalling this version.');
       const current=await this.list();
+      const found=rows.find(row=>row.key===key);
+      if(preserveActivation)enabled=found?.enabled??!current.some(row=>row.key!==key&&row.enabled&&row.manifest?.id===manifest.id);
       // An ID is one publisher's. Accepting another publisher's package as an "update" would disable
       // the original and hand its identity to an unrelated author.
       const foreign=current.find(row=>row.manifest?.id===manifest.id&&row.manifest.publisher!==manifest.publisher);
       if(foreign)throw Error(`"${manifest.id}" is already installed from ${foreign.manifest.publisher}. Remove it before installing a plugin with the same ID from ${manifest.publisher}.`);
       for(const row of current) if(row.manifest?.id===manifest.id) {
         if(row.manifest.version===manifest.version && row.key!==key&&!migrationPair(row.manifest,manifest)) throw Error('This version already exists with different content. Increment the package version.');
-        const item=rows.find(x=>x.key===row.key);if(!migrationPair(row.manifest,manifest))item.enabled=false;
+        const item=rows.find(x=>x.key===row.key);if(enabled&&!migrationPair(row.manifest,manifest))item.enabled=false;
       }
       if(rows.length>=1000 && !rows.some(x=>x.key===key)) throw Error('At most 1,000 plugin versions may be installed. Remove an unused version first.');
       const dest=path.join(this.root,key);
@@ -139,9 +141,20 @@ class PluginManager {
       await fs.mkdir(payload);
       for(const [name,bytes] of bundle.files){await fs.mkdir(path.dirname(path.join(payload,name)),{recursive:true});await fs.writeFile(path.join(payload,name),bytes,{flag:'wx'});}
       try { await fs.rename(payload,dest); }
-      catch(e) { if(!['EEXIST','ENOTEMPTY'].includes(e.code)) throw e; await this.read(key); }
-      const found=rows.find(x=>x.key===key);
-      if(found){found.enabled=true;delete found.recovered;}else rows.push({key,enabled:true});
+      catch(e) {
+        if(!['EEXIST','ENOTEMPTY'].includes(e.code)) throw e;
+        try { await this.read(key); }
+        catch(error) {
+          if(!preserveActivation||requiredKey!==key||!found)throw error;
+          const previous=path.join(staging,'previous');
+          await fs.rename(dest,previous);
+          try { await fs.rename(payload,dest); } catch(failure) {
+            try { await fs.rename(previous,dest); } catch { staging=null; }
+            throw failure;
+          }
+        }
+      }
+      if(found){found.enabled=enabled;if(enabled)delete found.recovered;}else rows.push({key,enabled});
       await this.save(rows);
       return this.list();
     } finally { if(staging)await fs.rm(staging,{recursive:true,force:true}); }
@@ -155,7 +168,7 @@ class PluginManager {
       const manifest=await this.read(key);if(manifest.legacyExecutable&&!manifest.legacyExecutable.creative)throw Error('This executable package is retired. Install its rebuilt Node extension.');
       delete row.recovered;
       for(const other of rows) if(other.key!==key) {
-        try { const candidate=await this.read(other.key);if(candidate.id===manifest.id&&!migrationPair(candidate,manifest))other.enabled=false; } catch { other.enabled=false; }
+        try { const candidate=await this.read(other.key);if(candidate.id===manifest.id&&!migrationPair(candidate,manifest))other.enabled=false; } catch { /* Unreadable payloads cannot establish a matching ID. */ }
       }
     }
     row.enabled=enabled; await this.save(rows); return this.list();

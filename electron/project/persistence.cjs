@@ -46,7 +46,7 @@ if (!isMainThread) {
   function writeNewProject(file, json, chat) {
     const sidecar = sidecars.chatPath(file);
     const rejectExisting = target => {
-      throw Error(`${target} already exists. Choose a new file name; existing files are never overwritten.`);
+      throw Object.assign(Error(`${target} already exists. Choose a new file name; existing files are never overwritten.`), {code:'PROJECT_DESTINATION_EXISTS'});
     };
     for (const target of [file, sidecar]) {
       if (fs.lstatSync(target, { throwIfNoEntry: false })) rejectExisting(target);

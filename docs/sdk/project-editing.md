@@ -65,6 +65,7 @@ await context.editor.tools.run([
 - **Atomic by default.** If a call fails, the whole run is rolled back and
   `run` rejects with that call's error. With `{atomic: false}` every call runs,
   each result is returned, and a failed call has an `error` field.
+  Use `{atomic: false}` for exports and tools that download or generate media.
 - **Validated.** Atomic runs check all arguments before the first edit. In a
   non-atomic run, a call with invalid arguments returns an error in its slot.
   The editor simulates every write and refuses edits that would break the timeline.

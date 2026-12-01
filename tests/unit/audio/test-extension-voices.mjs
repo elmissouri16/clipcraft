@@ -13,9 +13,10 @@ const missing={...st,extensions:[],voiceDefault:{engine:id,voice:'narrator',labe
 assert.equal(defaultSpeech(missing).engine,id);assert.equal(defaultSpeech(missing).unavailable,true);assert.equal(voiceEngines(missing).at(-1).name,'Demo voice');assert.match(engineProblem(missing,id),/Install/);
 assert.equal(normalize(entry,{running:true,enabled:false,voices:available.voices}).available,false);
 assert.deepEqual(normalize(entry,{running:true,voices:[{id:1,name:'invalid'}]}).voices,[]);
-const job={},released=[],manager={ready:Promise.resolve(),extensions:{activate:async()=>{},ui:{list:()=>[{kind:'integration',point:'voice.engines',...entry}]},services:new Map([[entry.service,{job}]]),callService:async()=>({id:'artifact'})},extensionMedia:{item:async(owner,key,adopt)=>{assert.equal(owner,job);assert.equal(key,'artifact');assert.equal(adopt,true);return {type:'audio',path:'/owned/audio.wav'};},release:async(owner,key)=>released.push(key)}};
+const job={},released=[],adoptions=[],manager={ready:Promise.resolve(),extensions:{activate:async()=>{},ui:{list:()=>[{kind:'integration',point:'voice.engines',...entry}]},services:new Map([[entry.service,{job}]]),callService:async()=>({id:'artifact'})},extensionMedia:{item:async(owner,key,adopt=false)=>{assert.equal(owner,job);assert.equal(key,'artifact');adoptions.push(adopt);return {type:'audio',path:'/owned/audio.wav'};},release:async(owner,key)=>released.push(key)}};
 const voices=new ExtensionVoices(manager);assert.equal((await voices.generate(id,{voiceName:'Narrator'})).credit.providerName,'Demo voice');assert.deepEqual(released,['artifact']);
-manager.extensionMedia.item=async()=>({type:'video'});await assert.rejects(voices.generate(id,{}),/verified audio/);assert.equal(released.length,2);
+assert.deepEqual(adoptions,[false,true]);
+manager.extensionMedia.item=async(_owner,_key,adopt)=>{assert.ok(!adopt);return {type:'video'};};await assert.rejects(voices.generate(id,{}),/verified audio/);assert.equal(released.length,2);
 const controller=new AbortController();controller.abort();await assert.rejects(voices.generate(id,{},controller.signal),/canceled/);
 await assert.rejects(voices.generate('extension:missing',{}),/unavailable/);
 console.log('Generic extension voice selection, validation, artifact adoption and cancellation passed');

@@ -72,7 +72,11 @@ export type MediaSourceService<T extends MediaSourceItem = MediaSourceItem> = {
   download(input: {item:T}, control: {signal: AbortSignal}): Promise<{artifact:MediaArtifact; credit:Record<string, string | boolean>}>;
   source?(input: {item:T}, control: {signal: AbortSignal}): Promise<{url:string}>;
 };
-export interface MediaPlacement {id:string;documentId?:string;lane?:'video'|'overlay'|'audio';trackId?:string;start_sec?:number;index?:number}
+export type MediaPlacement = {id:string;documentId?:string;trackId?:string}&(
+ {lane:'video';start_sec?:never;index?:number}|
+ {lane:'overlay'|'audio';start_sec?:number;index?:never}|
+ {lane?:undefined;start_sec?:number;index?:number}
+);
 export interface CaptionCueInput {text:string;start_sec:number;end_sec:number;style?:CaptionStyle}
 export type CaptionWriteInput={documentId:string;revision:number;projectRevision?:number;style?:CaptionStyle;cues:CaptionCueInput[]}&({mode:'append'|'replace';trackId?:string;newTrack?:never}|{mode:'create-track';trackId?:never;newTrack:{name:string;hidden?:boolean;language?:string}});
 export type MarkerOperation={type:'add';time_sec:number;label?:string}|{type:'update';id:string;time_sec?:number;label?:string}|{type:'remove';id:string};
@@ -175,6 +179,7 @@ export interface EditorTools {
  list():Promise<EditorToolDescription[]>;
  /** Runs 1–64 calls in order as one edit and one Undo step. Every write is validated by the editor.
   * atomic (default true): the first failing call rolls back the whole run and rejects.
+  * Use atomic false for exports and tools that download or generate media.
   * atomic false: each result is returned; a failed call has an error and later calls still run.
   * Rejects while CraftAI, an outside agent or a drag holds the editor, and inside save/export hooks. */
  run(calls:EditorToolCall|EditorToolCall[],options?:{atomic?:boolean}):Promise<EditorToolRun>;

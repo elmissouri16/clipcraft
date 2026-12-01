@@ -96,10 +96,15 @@ export function resolveKeymap(overrides = {}, actions=shortcutActions()) {
 
 // Preserve overrides for temporarily absent or disabled extensions. Compare to
 // resolved defaults so a suppressed default does not become an accidental unbind.
-export function overridesFor(map,actions=shortcutActions(),previous={}) {
+export function overridesFor(map,actions=shortcutActions(),previous={},shown=resolveKeymap(previous,actions)) {
  const defaults=resolveKeymap({},actions),known=new Set(actions.map(action=>action.id));
  const out=Object.fromEntries(Object.entries(previous).filter(([id])=>!known.has(id)));
- for(const action of actions)if(JSON.stringify(map[action.id]||[])!==JSON.stringify(defaults[action.id])||Object.hasOwn(previous,action.id)&&JSON.stringify(map[action.id])===JSON.stringify(previous[action.id]))out[action.id]=[...(map[action.id]||[])];
+ for(const {id} of actions){
+  const keys=map[id]||[], prior=previous[id];
+  if(Array.isArray(prior)&&JSON.stringify(keys)===JSON.stringify(shown[id])){out[id]=[...prior];continue;}
+  const dormant=Array.isArray(prior)?prior.filter(combo=>!shown[id]?.includes(combo)):[];
+  if(JSON.stringify(keys)!==JSON.stringify(defaults[id])||dormant.length)out[id]=[...new Set([...keys,...dormant])].slice(0,4);
+ }
  return out;
 }
 

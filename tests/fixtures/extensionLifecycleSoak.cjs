@@ -1,6 +1,6 @@
 // Executed only by the native soak suite, with an isolated config/profile.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),{performance}=require('node:perf_hooks'),{app,utilityProcess,safeStorage}=require('electron');
-const config=JSON.parse(fs.readFileSync(process.argv[2]));app.setPath('userData',path.join(config.directory,'user-data'));
+const config=JSON.parse(fs.readFileSync(process.argv.at(-1)));app.setPath('userData',path.join(config.directory,'user-data'));
 app.whenReady().then(async()=>{
  const {PluginManager}=require('../../electron/plugins/manager.cjs'),{ExtensionRuntime}=require('../../electron/plugins/extensionRuntime.cjs'),manager=new PluginManager(path.join(config.directory,'plugins'),'2.0.0'),[row]=await manager.install(config.source,true);let forks=0;const host=new ExtensionRuntime({manager,safeStorage,utilityProcess:{fork(...args){forks++;return utilityProcess.fork(...args);}}}),samples=[],generations=new Set();
  try{

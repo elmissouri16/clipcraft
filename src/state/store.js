@@ -2895,7 +2895,7 @@ export function historyReducer(state,a,preview=false){
   if(!changed)historyOrigins.set(next,previous);
   else if(['mediaVisuals','projectVisuals'].includes(a.type))historyOrigins.set(next,{...previous,cacheSequence:previous.cacheSequence+1});
   else{
-   const owner=state.agentEdit&&(a.agentToken||(a.type==='undoAgentEdit'&&a.token))===state.agentEdit.token?state.agentEdit.source:null;
+   const owner=state.agentEdit&&(a.agentToken||(['undoAgentEdit','abortAgentEdit'].includes(a.type)&&a.token))===state.agentEdit.token?state.agentEdit.source:null;
    const source=plan?.source||owner||(a.agentToken||a.type.startsWith('agent')?{kind:'agent'}:a.type.startsWith('plugin')?{kind:'extension'}:a.type==='load'?{kind:'system'}:{kind:'user'});
    historyOrigins.set(next,{sequence:previous.sequence+1,cacheSequence:previous.cacheSequence,source,reason:a.type==='pluginHistoryUndo'?'undo':['undo','redo'].includes(a.type)?a.type:a.type==='load'?'open':'edit'});
   }
@@ -2936,18 +2936,23 @@ function reduceHistory(state, a, extensionEdit = false) {
   if (!state.gestureNest || !next.gestureNest || next.present === state.present || next.gestureStart !== state.gestureStart) return next;
   return { ...next, gestureStart: reduceHistoryStep({ past: [], present: state.gestureStart, future: [] }, a, extensionEdit).present };
 }
-function followCustomTrackState(current,restored){
- if(!restored.customTracks)return {};const states=new Map((current.customTracks??[]).map(track=>[track.id,track]));return {customTracks:restored.customTracks.map(track=>{const now=states.get(track.id);return now&&now.typeId===track.typeId?{...track,...Object.fromEntries(['locked','hidden','muted','solo'].map(key=>[key,now[key]]))}:track;})};
-}
 function reduceHistoryStep(state, a,extensionEdit=false) {
   if (a.type === 'beginAgentEdit') {
     if (typeof a.token !== 'string' || !a.token || state.agentEdit || state.gestureStart) return state;
     // An extension running the editor tools (context.editor.tools.run) opens the edit for itself:
     // its steps are attributed to it, so it can recognise its own edits in project events.
     const source = a.source?.kind === 'extension' && typeof a.source.extensionId === 'string' && a.source.extensionId ? { kind: 'extension', extensionId: a.source.extensionId } : null;
-    return { ...state, agentInterruption: undefined, agentEdit: { token: a.token, base: state.present, steps: [], future: state.future, ...(source ? { source } : {}) } };
+    return { ...state, agentInterruption: undefined, agentEdit: { token: a.token, base: state.present, steps: [], future: state.future, ...(a.atomic ? { atomic: true } : {}), ...(source ? { source } : {}) } };
   }
   if (a.type === 'endAgentEdit') return state.agentEdit?.token === a.token ? finishAgentEdit(state) : state;
+  if (a.type === 'abortAgentEdit') {
+    const { agentEdit, ...rest } = state;
+    if (agentEdit?.token !== a.token || !agentEdit.atomic) return state;
+    // A gesture opened during the transaction may still point to its tentative edits.
+    return { ...rest, present: agentEdit.base, future: agentEdit.future,
+      ...(state.gestureStart ? { gestureStart: agentEdit.base } : {}),
+      ...(state.gestureNest ? { gestureNestBase: agentEdit.base } : {}) };
+  }
   // An agent tool call starts: note how many steps the request has, so its undo can revert the whole
   // call (a call may dispatch several steps), not just its last step.
   if (a.type === 'markAgentCall') {
@@ -2962,7 +2967,7 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     // call: back to where the last call that changed something began; else one step.
     const start = a.call ? (edit.calls || []).filter(c => c < edit.steps.length).at(-1) ?? 0 : edit.steps.length - 1;
     const restored = edit.steps[start], steps = edit.steps.slice(0, start);
-    return { ...state, present: { ...restored, layerState: followLayerState(state.present, restored), ...followCustomTrackState(state.present,restored) },
+    return { ...state, present: { ...restored, layerState: followLayerState(state.present, restored) },
       future: steps.length ? [] : edit.future, agentEdit: { ...edit, steps, calls: (edit.calls || []).filter(c => c < start) } };
   }
   if (a.type === 'craftChat') {
@@ -3028,7 +3033,22 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
   }
   if(a.type==='customTrackState'){
     if(a.base!==state.present||!Array.isArray(a.operations)||a.operations.some(op=>op.type!=='update-track'||!op.patch||Object.keys(op.patch).some(key=>!['hidden','locked','muted','solo'].includes(key))))return state;
-    try{const present=customTimelineEdit(state.present,a.operations);return present===state.present?state:{...state,present};}catch{return state;}
+    try {
+      const present=customTimelineEdit(state.present,a.operations);
+      if(present===state.present)return state;
+      const updates=new Map();
+      for(const {id,patch} of a.operations)updates.set(id,{...updates.get(id),...patch});
+      const trackTypes=new Map(present.customTracks.map(track=>[track.id,track.typeId]));
+      // Native controls stay outside history. Carry just their changes into
+      // snapshots so explicit SDK track updates can still be undone.
+      const carry=project=>{
+        if(!project?.customTracks?.some(track=>updates.has(track.id)&&track.typeId===trackTypes.get(track.id)))return project;
+        return {...project,customTracks:project.customTracks.map(track=>updates.has(track.id)&&track.typeId===trackTypes.get(track.id)?{...track,...updates.get(track.id)}:track)};
+      };
+      const edit=state.agentEdit;
+      return {...state,present,past:state.past.map(carry),future:state.future.map(carry),gestureStart:carry(state.gestureStart),
+        ...(edit?{agentEdit:{...edit,base:carry(edit.base),steps:edit.steps.map(carry),future:edit.future.map(carry)}}:{})};
+    } catch {return state;}
   }
   if (a.type === 'setLayerState') {
     // Lock / hide / mute / solo toggles are view-and-guard state, NOT document edits: they
@@ -3040,7 +3060,12 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     if (!cur.locked && !cur.hidden && !cur.muted && !cur.solo && !cur.ripple) delete layerState[key];
     else layerState[key] = cur;
     if (JSON.stringify(layerState) === JSON.stringify(state.present.layerState || {})) return state;
-    return { ...state, present: { ...state.present, layerState } };
+    if (a.agentToken && state.agentEdit?.token !== a.agentToken) return state;
+    const present = { ...state.present, layerState };
+    const edit = state.agentEdit;
+    if (!edit?.atomic) return { ...state, present };
+    if (a.agentToken !== edit.token) return { ...finishAgentEdit(state, a), present };
+    return { ...state, present };
   }
   // Only the owner may add to an open agent transaction. A manual document edit
   // first commits the agent checkpoint, then revokes its token. Later in-flight
@@ -3059,12 +3084,12 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
   if (a.type === 'undo') {
     if (!state.past.length) return state;
     const restored = state.past[state.past.length - 1];
-    return { past: state.past.slice(0, -1), present: { ...restored, layerState: followLayerState(state.present, restored), ...followCustomTrackState(state.present,restored) }, future: [state.present, ...state.future] };
+    return { past: state.past.slice(0, -1), present: { ...restored, layerState: followLayerState(state.present, restored) }, future: [state.present, ...state.future] };
   }
   if (a.type === 'redo') {
     if (!state.future.length) return state;
     const restored = state.future[0];
-    return { past: [...state.past, state.present], present: { ...restored, layerState: followLayerState(state.present, restored), ...followCustomTrackState(state.present,restored) }, future: state.future.slice(1) };
+    return { past: [...state.past, state.present], present: { ...restored, layerState: followLayerState(state.present, restored) }, future: state.future.slice(1) };
   }
   // Folds every undo step created since `from` (a past.length noted earlier) into one, so a whole AI request
   // can be undone with a single Undo.

@@ -117,7 +117,9 @@ export default function App() {
     editorialModeRef.current = chosen;
     setEditorialModeView(chosen);
   }, []);
+  const quitDiscarding = useRef(false);
   const dispatch = useCallback((action) => {
+    if (quitDiscarding.current) return;
     // Opening a saved file can replace the same project id. Remount its chat too,
     // so the file's conversations win over the previous in-memory copy.
     if (action.type === 'load') {
@@ -130,6 +132,7 @@ export default function App() {
     reduceDispatch(action);
   }, [closeAnnotation, setEditorialMode]);
   const project = state.present;
+  const persistenceProject = state.agentEdit?.atomic ? state.agentEdit.base : project;
   const [time, setEditorTime] = useState(0);
   // Shared playback clock: Preview (writer) publishes { time, stamp, playing, rate } every
   // frame; the Timeline playhead reads it directly so it glides without React re-renders.
@@ -232,7 +235,7 @@ export default function App() {
   // project.id): Home lists the slots next to the file recents, so leaving a project — Home, a new
   // project, another open — never strands it. Switching flushes the slot first (flushAutosave).
   const autosave = useRef({ timer: null, project, file: null, fileTimer: null, writing: null, slotTimer: null });
-  autosave.current.project = project;
+  autosave.current.project = persistenceProject;
   const [saveState, setSaveState] = useState('new'); // 'new' | 'saving' | 'saved' | 'error'
   const [unsavedNote, setUnsavedNote] = useState(null); // { savedAt, project } left by a session that ended unsaved
   const [closeAsk, setCloseAsk] = useState(null); // { name, resolve }: the "Save before closing?" question
@@ -427,14 +430,14 @@ export default function App() {
     // Which part changed (docs/architecture/project-file.md). A load counts as both: a file that
     // still embeds its chat gets its sidecar on the first write, and the last-written marks reset.
     const loaded = a.seenLoad !== projectLoadVersion, previous = a.seen;
-    a.seen = project; a.seenLoad = projectLoadVersion;
+    a.seen = persistenceProject; a.seenLoad = projectLoadVersion;
     if (loaded) {
       a.fileChat = undefined;
       a.slotChat = undefined;
-      a.loadedProject = project; // closing compares against it
-      a.fileSavedProject = a.file ? project : null;
+      a.loadedProject = persistenceProject; // closing compares against it
+      a.fileSavedProject = a.file ? persistenceProject : null;
     }
-    const change = classifyChange(previous, project);
+    const change = classifyChange(previous, persistenceProject);
     const docChanged = loaded || change.doc, chatChanged = loaded || change.chat;
     if (!docChanged && !chatChanged) return;
     if (docChanged) { a.fileDocDirty = true; a.slotDocDirty = true; }
@@ -461,7 +464,7 @@ export default function App() {
     // thumbnail arrivals keep pushing it out, the write always carries the latest state).
     clearTimeout(a.slotTimer);
     a.slotTimer = setTimeout(() => { a.slotTimer = null; (a.slotDocDirty ? writeSlotNow : writeSlotChatNow)(); }, 1000);
-  }, [project, projectLoadVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [persistenceProject, projectLoadVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const startupProject = autosave.current.project;
     let saved = null;
@@ -1038,6 +1041,7 @@ export default function App() {
     if(plan.title){addText(plan.title);return;}
     if(plan.soundId){const sound=await window.api.pluginsSoundAsset(plan.soundId);if(projectRef.current!==captured)throw Error(t('plugins.project_changed'));const result=await addFile(sound.path,'audio',sound);if(result?.error)throw Error(result.error);return;}
     if(plan.updates.some(u=>clipLocked(captured,u.track,findClipIn(captured,u.track,u.id))))throw Error(t('plugins.dependency_locked'));
+    if(request.kind==='transitions'){dispatch({type:'update',...plan.updates[0],preferTransitionHandles:true});return;}
     dispatch({type:'updateMany',updates:plan.updates});
   };
 
@@ -1868,6 +1872,7 @@ export default function App() {
   const save = async (saveAs = false, guard = async()=>{},reportError,authorizeCommit) => {
     if(manualSavePending.current)return false;manualSavePending.current=true;
     try{
+    if(historyRef.current.agentEdit?.atomic)throw Error('An atomic plugin edit is in progress. Retry Save when it finishes.');
     const a = autosave.current;
     let p = projectRef.current;
     const epoch=loadVersionRef.current;
@@ -1881,6 +1886,7 @@ export default function App() {
     const { doc, chat } = await serializeProjectParts(p);
     await a.writing?.catch(() => {});
     await guard();
+    if(historyRef.current.agentEdit?.atomic)throw Error('An atomic plugin edit is in progress. Retry Save when it finishes.');
     authorizeCommit?.();
     const res = await window.api.saveProject(doc.pretty, target, { name: p.name, chat: chat ? chat.compact : null });
     if (!res) return false;
@@ -1901,7 +1907,7 @@ export default function App() {
     await keepRecovery(false);
     await writeSlotNow(a.project, res); // closing after Save also waits for its slot
     return true;
-    }catch(error){reportError?.(extensionUiError(error));if(error.name!=='AbortError'){setSaveState('error');showAlert(extensionUiError(error));}return false;}finally{manualSavePending.current=false;}
+    }catch(error){if(error.name!=='AbortError'){const message=extensionUiError(error);reportError?.(message);setSaveState('error');showAlert(message);}return false;}finally{manualSavePending.current=false;}
   };
 
   const projectLifecycleBusy=useRef(false),quitLifecycleBusy=useRef(false);
@@ -2270,8 +2276,20 @@ export default function App() {
     return list.sort((a, b) => (b.modifiedAt || 0) - (a.modifiedAt || 0));
   }, [autoSlots, recents]);
 
-  const finishWindowClose=async()=>{
-    if(screenRef.current==='editor')await notifyProjectLifecycle('closed',projectRef.current,{reason:'quit',...(autosave.current.file?{path:autosave.current.file}:{})});
+  const finishWindowClose=async(saved)=>{
+    if(screenRef.current==='editor'){
+      const a=autosave.current;
+      await notifyProjectLifecycle('closed',projectRef.current,{reason:'quit',...(a.file?{path:a.file}:{})});
+      await settle();
+      // Close observers can take time. Preserve edits made after the final flush
+      // before destroying the editor, including edits that arrive during a retry.
+      while(!quitDiscarding.current&&(!samePreparationDocument(saved,a.project)||saved.craftAI!==a.project.craftAI)){
+        saved=a.project;
+        if(!await flushAutosave(true)||a.slotDocDirty)throw Error(t('close.save_failed'));
+        await keepRecovery(false,saved);
+        await settle();
+      }
+    }
     return window.api.closeNow();
   };
 
@@ -2281,7 +2299,7 @@ export default function App() {
     quitLifecycleBusy.current=true;projectLifecycleBusy.current=true;
     try{
     await window.api.closeDefer();
-    if (screenRef.current === 'home') return finishWindowClose();
+    if (screenRef.current === 'home') return await finishWindowClose();
     let preparationFailed=false;
     if(screenRef.current==='editor'){
       await graphicEdits.flush();const source=projectRef.current;
@@ -2292,14 +2310,15 @@ export default function App() {
     const a = autosave.current;
     // The file could not be written: closing now would lose the changes since its last write,
     // so the close waits for the save question like a project that never had a file.
+    const savedBeforeClose = a.project;
     const failed = preparationFailed || (!!a.file && !(await flushAutosave()));
     if (a.file && !failed) {
       await keepRecovery(false);
-      return finishWindowClose();
+      return await finishWindowClose(savedBeforeClose);
     }
     if (!failed && !hasContent(a.project)) {
       await keepRecovery(false);
-      return finishWindowClose();
+      return await finishWindowClose(savedBeforeClose);
     }
     // A project that existed before this session (reopened from its Home card) and was not changed
     // since it was loaded closes without asking: there is nothing to save or to throw away.
@@ -2308,7 +2327,7 @@ export default function App() {
     if (!failed && unchanged) {
       await flushAutosave();
       await keepRecovery(false);
-      return finishWindowClose();
+      return await finishWindowClose(savedBeforeClose);
     }
     window.api.closeCancel(); // the window waits for the answer
     if (a.asking) return; // already asking (the close button was clicked again)
@@ -2317,10 +2336,11 @@ export default function App() {
     a.asking = false;
     setCloseAsk(null);
     if (choice === 'save') {
-      if (await save()) return finishWindowClose();
+      if (await save()) return await finishWindowClose(a.fileSavedProject || a.project);
       return window.api.closeCancel();
     }
     if (choice === 'discard') {
+      quitDiscarding.current=true;
       // Drain queued writes before replacing the dirty slot and recovery copy.
       for (const timer of ['fileTimer', 'slotTimer', 'timer']) {
         clearTimeout(a[timer]);
@@ -2340,12 +2360,12 @@ export default function App() {
         } else if (!await restoreLoadedSlot(base, a.origin.slot)) throw Error(t('close.discard_failed'));
       }
       await keepRecovery(false, saved || a.project);
-      return finishWindowClose();
+      return await finishWindowClose();
     }
     return window.api.closeCancel();
 
     }catch(error){window.api.closeCancel();if(error.name!=='AbortError')showAlert(extensionUiError(error));}
-    finally{quitLifecycleBusy.current=false;projectLifecycleBusy.current=false;}
+    finally{quitDiscarding.current=false;quitLifecycleBusy.current=false;projectLifecycleBusy.current=false;}
   }), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const slots = useMemo(() => templateFields(project), [project]);
@@ -2547,7 +2567,7 @@ export default function App() {
       if (target.canceled) return { canceled: true };
       stopIfCanceled();publishExport('preparing',{progress:0,review:!!review});preparation=new AbortController();exportPreparation.current=preparation;
       const prepared = presentation.detachedPreview ? presentation.source
-        : await extensionHost.before('export',{source:presentation.source||projectRef.current,signal:preparation.signal,operationId,destination:{path:target.destination||target.file,review:!!review},allowAgent:presentation.allowAgent===true,agentToken:presentation.agentToken,agentSession:presentation.agentSession});
+        : await extensionHost.before('export',{source:presentation.source||projectRef.current,signal:preparation.signal,operationId,destination:{path:target.destination||target.file,review:!!review},allowAgent:presentation.allowAgent===true,agentToken:presentation.agentToken,agentSession:presentation.agentSession,validateDraft:presentation.plan});
       retrySource = prepared;
       stopIfCanceled();const preparedPlan=presentation.plan?.(prepared);project=preparedPlan?preparedPlan.project:renderable(prepared);if(preparedPlan)eff=preparedPlan.effective;assertPluginEffects(project);
       if (presentation.includeTail) project = includeTimelineTail(project);
@@ -2609,7 +2629,8 @@ export default function App() {
       off = window.api.onExportProgress((fraction,detail) => progress.update(fraction,{...detail,restart:!!detail?.retry}));
       assertPluginEffects(project);
       const res = await window.api.exportRun(toExport,target,textFrames,preparedPlan?.range);off();off = null;
-      if (res.canceled) exportCanceled.current = true;stopIfCanceled();
+      if (res.canceled) exportCanceled.current = true;
+      if (!res.ok || bundle) stopIfCanceled();
       if (!res.ok) throw new Error(res.error || t('app.the_video_could_not_be_exported'));
       progress.start('finish');let size = res.size, coverNote = null;
       if (typeof project.posterAt === 'number'&&eff.format==='mp4') {
@@ -3013,6 +3034,7 @@ export default function App() {
   const extensionContextActions=extensionContextUi.filter(entry=>entry.kind==='action');
   useEffect(()=>window.api.onExtensionViewEvent?.(event=>{if(event.type==='reveal'){if(settingsOpen){setSettingsOpen(false);setSettingsVersion(version=>version+1);}if(['bottom','player-overlay','timeline-overlay','floating','modal'].includes(event.placement))return;if(event.placement&&event.placement!=='workbench'){setTab('extension:'+event.id);if(agentMode)setAgentDrawer('media');return;}setPluginPanelsOpen(true);if(agentMode)setAgentDrawer('plugins');else setRightCollapsed(false);}}),[agentMode,settingsOpen]);
   const extensionEditorTools=useRef(null);extensionEditorTools.current||=createExtensionEditorTools(()=>externalApp.current);
+  const extensionInputDrafts=useRef(new Map());
   const extensionHost=useExtensionHost({projectCommand,editorTools:extensionEditorTools.current,capture:capturePluginEditContext,inspect:(method,input)=>pluginContext.current.read[method](projectRef.current,editorRef.current.selection,{time_sec:readTime(),playing:editorRef.current.playing},input),getHistory:()=>historyRef.current,dispatch,startExport:startExtensionExport,hasProject:screen==='editor',epoch:projectLoadVersion,selection:()=>editorRef.current.selection,documentScope:()=>{readPluginContext();return pluginContext.current.read.scope();},isPreparationBusy:(kind,allowAgent)=>!!agentRunRef.current&&!allowAgent||kind!=='export'&&exportRunning.current,isBusy:()=>!!agentRunRef.current||exportRunning.current,isAgentCommandBusy:()=>!!exportRunning.current||!!historyRef.current.gestureStart});
 
   if (screen === 'home') {
@@ -3026,7 +3048,7 @@ export default function App() {
           onDiscardUnsaved={discardUnsaved} agentBadge={externalBadge}
           onSettings={() => setSettingsOpen(true)} />
         {externalApproval}
-        <ExtensionMessages hideJobs={!!settingsOpen||!!exporting||!!agentRun} onManage={()=>setSettingsOpen('plugins')}/><ExtensionPreparation value={extensionHost.preparing} onCancel={extensionHost.cancelBefore}/>
+        <ExtensionMessages drafts={extensionInputDrafts.current} hideJobs={!!settingsOpen||!!exporting||!!agentRun} onManage={()=>setSettingsOpen('plugins')}/><ExtensionPreparation value={extensionHost.preparing} onCancel={extensionHost.cancelBefore}/>
 
         {closeAsk && <CloseDialog name={closeAsk.name} failed={closeAsk.failed} onChoice={closeAsk.resolve} />}
         {extensionHost.preview&&<ExtensionMediaPreview preview={extensionHost.preview} onClose={extensionHost.closePreview} onInsert={extensionHost.insertPreview}/>}
@@ -3160,7 +3182,7 @@ export default function App() {
         onImport={importMedia} onAttachSelection={() => selection && attachTimelineContext({ kind: 'clips', clip_refs: selection.items || [{ track: selection.track, id: selection.id }] })} hasSelection={!!selection}
         app={pilotApp} external={{ holder: external.holder, onDisconnect: external.disconnect, subscribe: external.subscribe, yieldEdit: external.yieldEdit }} />
       {externalApproval}
-        <ExtensionMessages hideJobs={!!settingsOpen||!!exporting||!!agentRun} onManage={()=>setSettingsOpen('plugins')}/><ExtensionPreparation value={extensionHost.preparing} onCancel={extensionHost.cancelBefore}/>
+        <ExtensionMessages drafts={extensionInputDrafts.current} hideJobs={!!settingsOpen||!!exporting||!!agentRun} onManage={()=>setSettingsOpen('plugins')}/><ExtensionPreparation value={extensionHost.preparing} onCancel={extensionHost.cancelBefore}/>
 
       {dragOver && <div className="drop-overlay"><div>{t('app.drop_files_to_import_them')}</div></div>}
       {renderJob && (

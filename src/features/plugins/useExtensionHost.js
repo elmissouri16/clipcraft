@@ -30,7 +30,7 @@ export function useExtensionHost(options){
  useEffect(()=>window.api.onExtensionExportCanceled?.(({id})=>{const controller=renders.current.get(id);if(controller)controller.abort();else{canceledRenders.current.add(id);if(canceledRenders.current.size>32)canceledRenders.current.delete(canceledRenders.current.values().next().value);}}),[]);
  const cancelBefore=useCallback(id=>{const stage=stages.current.get(id);if(stage){stage.controller.abort();window.api.pluginsExtensionOperationCancel(id).catch(()=>{});}},[]);
  useEffect(()=>window.api.onExtensionOperationCanceled?.(event=>{const stage=stages.current.get(event.id);if(stage)stage.error=event.error;}),[]);
- const before=useCallback(async(kind,{source,signal,allowAgent=false,agentToken,agentSession,destination,operationId,transition,authorizeCommit}={})=>{
+ const before=useCallback(async(kind,{source,signal,allowAgent=false,agentToken,agentSession,destination,operationId,transition,authorizeCommit,validateDraft}={})=>{
   if(stages.current.size)throw Error('Another save/export preparation is in progress');
   const current=latest.current,base=current.getHistory(),observeOnly=['opened','created','closed'].includes(kind);if(!current.hasProject&&!observeOnly)throw Error('No project is open');
   source??=base.present;const id=operationId||crypto.randomUUID(),controller=new AbortController(),draft=new ExtensionDraft({...base,present:source},{selection:current.selection?.(),playhead:current.capture().snapshot.playhead}),stage={id,base,source,draft,controller,epoch:current.epoch,error:null};
@@ -41,6 +41,7 @@ export function useExtensionHost(options){
    if(controller.signal.aborted)throw Object.assign(Error('Preparation canceled'),{name:'AbortError'});
    const document=draft.read('workspace.read');if(document.name.length>1000)delete document.name;
    const ready=await window.api.pluginsExtensionOperationBegin({id,kind,document,...(destination?{destination}:{}),...(transition?{transition}:{})});
+   stage.check();validateDraft?.(draft.project);
    if(!ready.participants||ready.readOnly){stage.check();await window.api.pluginsExtensionOperationComplete(id);finished=true;return source;}
    stage.check();lease=await window.api.pluginsExtensionOperationCommit(id);stage.check();
    // Flush any already queued user updates before capturing the exact history.
@@ -216,7 +217,7 @@ export function useExtensionHost(options){
    const current=latest.current,snapshot=current.capture().snapshot,scope=current.documentScope(),origin=historyOrigin(current.getHistory());
    const document=!previous||origin.sequence!==previousOrigin.sequence,cache=!previous||origin.cacheSequence!==previousOrigin.cacheSequence,selection=!previous||JSON.stringify(snapshot.selection)!==JSON.stringify(previous.selection),playback=!previous||snapshot.playhead.time_sec!==previous.playhead.time_sec||snapshot.playhead.playing!==previous.playhead.playing;
    if(document)publish('project.changed',{...scope,revision:snapshot.revision},{...scope,source:origin.source,reason:origin.reason,changes:['document'],missed:previousOrigin?Math.max(0,origin.sequence-previousOrigin.sequence-1):0});
-   if(!previous||snapshot!==previous){
+   if(cache||snapshot!==previous){
     const changes=[...(document?['document']:[]),...(cache?['cache']:[]),...(selection?['selection']:[]),...(playback?['playback']:[])];
     publish('editor.changed',snapshot,{...scope,source:document?origin.source:cache?{kind:'system'}:{kind:'unknown'},reason:document?origin.reason:cache?'cache':selection?'selection':'playback',changes,missed:previousOrigin?Math.max(0,origin.sequence-previousOrigin.sequence-1):0});
    }

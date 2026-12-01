@@ -35,6 +35,7 @@ if (process.env.FVE_SMOKE && process.env.FVE_SMOKE_MODE === 'screenrec') {
 // Electron binary (or stall while the Keychain decides), once per test process. Their settings
 // live under the test folder and hold no keys, so Chromium's in-memory test keychain serves them.
 if (process.env.FVE_SMOKE && process.platform === 'darwin') app.commandLine.appendSwitch('use-mock-keychain');
+if (process.env.FVE_SMOKE && process.platform === 'linux') app.commandLine.appendSwitch('password-store','basic');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -984,21 +985,26 @@ ipcMain.handle('export:run', async (event, projectIn, target, textFrames, range)
       : project;
     // Low-End mode: the export yields CPU to the rest of the PC (nice +10). Other modes
     // run at normal priority. Priority never changes the encoder settings or output.
-    exportJob = runExport(withText, target.file, (p,detail) => {if(!win.isDestroyed())win.webContents.send('export:progress',p,detail);}, { range, nice: settings.getPerfMode() === 'low-end' ? 10 : 0, noOverwrite: !!bundle || !!owned?.noOverwrite, beforePublish:()=>{if(author)pluginManager.authoring.verify(target.authorToken,event.sender);if(extensionOwned)pluginManager.extensionExports.assert(extensionOwned.record);
+    let verifiedProbe, size = 0, metadata;
+    const verifyOutput = owned || bundle ? async file => {
+      const probe = await require('./media/ffmpeg.cjs').probe(file);
+      size = fs.statSync(file).size;
+      if (probe.type !== 'video' || !probe.width || !(probe.duration > 0) || !size) throw Error('The rendered file could not be verified as a video.');
+      if (probe.width !== outW || probe.height !== outH) throw Error(`Rendered video measures ${probe.width} × ${probe.height}. Expected ${outW} × ${outH}.`);
+      verifiedProbe = probe;
+      metadata = { container:probe.container,duration_sec: probe.duration, width: probe.width, height: probe.height, fps: probe.fps, video_codec: probe.vcodec, audio_codec: probe.acodec || null, has_audio: probe.hasAudio };
+    } : undefined;
+    exportJob = runExport(withText, target.file, (p,detail) => {if(!win.isDestroyed())win.webContents.send('export:progress',p,detail);}, { range, nice: settings.getPerfMode() === 'low-end' ? 10 : 0, noOverwrite: !!bundle || !!owned?.noOverwrite, verifyOutput,
+      onPublished:extensionOwned?()=>{extensionOwned.record.published=true;}:undefined,beforePublish:()=>{if(author)pluginManager.authoring.verify(target.authorToken,event.sender);if(extensionOwned)pluginManager.extensionExports.assert(extensionOwned.record);
       if(owned&&!extensionOwned&&!owned.noOverwrite&&fs.existsSync(target.file)&&!agentMayReplace(event.sender.id,target.file))throw Error('The export destination already exists and this assistant did not create it. Choose a new file name.');} });
     const stopAuthor=()=>exportJob.cancel();
     author?.controller.signal.addEventListener('abort',stopAuthor,{once:true});
     exportJob.promise.finally(()=>author?.controller.signal.removeEventListener('abort',stopAuthor)).catch(()=>{});
     currentExport = exportJob;currentExportFrameDir=target.frameDir;
     await exportJob.promise;
-    let size = 0;
-    try { size = fs.statSync(target.file).size; } catch { /* the done card shows no size */ }
-    let metadata;
+    if (!verifyOutput) try { size = fs.statSync(target.file).size; } catch { /* the done card shows no size */ }
     if (owned || bundle) {
-      const probe = await require('./media/ffmpeg.cjs').probe(target.file);
-      if (probe.type !== 'video' || !probe.width || !(probe.duration > 0) || !size) throw Error('The rendered file could not be verified as a video.');
-      if (probe.width !== outW || probe.height !== outH) throw Error(`Rendered video measures ${probe.width} × ${probe.height}. Expected ${outW} × ${outH}.`);
-      metadata = { container:probe.container,duration_sec: probe.duration, width: probe.width, height: probe.height, fps: probe.fps, video_codec: probe.vcodec, audio_codec: probe.acodec || null, has_audio: probe.hasAudio };
+      const probe = verifiedProbe;
       if (owned && !extensionOwned && !bundle) {
         const graphicIds = new Set((project.overlayClips || []).filter(clip => !clip.videoOverride).map(clip => clip.mediaId));
         const graphics = new Map();

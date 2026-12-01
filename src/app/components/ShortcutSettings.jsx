@@ -17,16 +17,15 @@ export default function ShortcutSettings({ saved, onSaved }) {
   const [notice, setNotice] = useState('');
   const commit = (next, message = '', reset = {}) => {
     const previous=reset.all?{}:{...stored.current};for(const id of reset.ids||[])delete previous[id];
-    const value=overridesFor(next,actions,previous),version=++writeVersion.current;
+    const value=overridesFor(next,actions,previous,map),version=++writeVersion.current;
     stored.current=value;setOverrides(value);setNotice(message);setActiveKeymap(value);
     const write=queue.current.then(()=>window.api.settingsSetShortcuts(value));queue.current=write.catch(()=>{});
     write.then(st=>{if(version===writeVersion.current&&st){setActiveKeymap(st.shortcuts);onSaved(st);}}).catch(()=>{if(version===writeVersion.current){stored.current=saved.shortcuts||{};setOverrides(stored.current);setActiveKeymap(stored.current);setNotice(t('shortcuts.save_failed'));}});
   };
   const record = (e, id) => {
-    if (e.key === 'Tab') { setRecording(null); return; }
+    if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) { setRecording(null); return; }
     // While recording, every key belongs to the field (not the dialog or the editor).
     e.preventDefault(); e.stopPropagation();
-    if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) { setRecording(null); return; }
     const combo = comboFromEvent(e);
     if (!combo) return; // a modifier alone: keep waiting for the key
     const { map: next, movedFrom } = assignCombo(map, id, combo);

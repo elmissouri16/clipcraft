@@ -31,9 +31,13 @@ class ExtensionProcesses {
     }
    };
    child.stdout.on('data',collect('stdout'));child.stderr.on('data',collect('stderr'));child.stdin.on('error',()=>{});
-   child.on('error',error=>{record.error=error;});
-   // Release output pipes held by descendants after the direct child exits.
-   child.on('exit',()=>{record.exitTimer=setTimeout(()=>{if(!record.closed){child.stdout.destroy();child.stderr.destroy();}},250);});
+   child.on('error',error=>this.fail(record,error));
+   child.on('exit',()=>{
+    // A launcher can exit while descendants still own its process group.
+    // End the group before forgetting its ID or releasing its output pipes.
+    if(process.platform!=='win32'&&child.pid){try{process.kill(-child.pid,'SIGKILL');}catch{}}
+    record.exitTimer=setTimeout(()=>{if(!record.closed){child.stdout.destroy();child.stderr.destroy();}},250);
+   });
    child.on('close',(code,signal)=>{record.closed=true;clearTimeout(record.timer);clearTimeout(record.exitTimer);this.drain(record);const bytes=name=>Buffer.concat(record[name]);record.error?reject(record.error):resolve({code,signal,stdout:encoding==='bytes'?new Uint8Array(bytes('stdout')):bytes('stdout').toString('utf8'),stderr:encoding==='bytes'?new Uint8Array(bytes('stderr')):bytes('stderr').toString('utf8')});});
   });record.result.catch(()=>{});
   if(timeout)record.timer=setTimeout(()=>this.fail(record,Error('Managed process timed out')),timeout);

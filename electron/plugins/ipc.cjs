@@ -42,6 +42,7 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
   const exports=new (require('./extensionExports.cjs').ExtensionExports)({runtime:extensions,getOwner:()=>getWindow()?.webContents,requestEditor});manager.extensionExports=exports;extensions.exports=exports;
   operations.onCancelled=(owner,event)=>{for(const [id,call] of extensionCalls)if(call.operation===event.id){clearTimeout(call.timer);extensionCalls.delete(id);call.reject(Error(event.error));}try{if(!owner.isDestroyed())owner.send('plugins:extensionOperationCanceled',event);}catch{}};
   extensions.ui.onChanged=catalog=>{views.notify({type:'catalog'});const owner=getWindow();if(owner&&!owner.isDestroyed())owner.webContents.send('plugins:extensionUiChanged',catalog);};
+  extensions.onConfigurationChanged=change=>{const owner=getWindow()?.webContents;try{if(owner&&!owner.isDestroyed())owner.send('plugins:extensionConfigurationChanged',change);}catch{}};
   extensions.onChanged=state=>{agentCommands.progress();operations.prune();messages.prune();const owner=getWindow();if(owner&&!owner.isDestroyed())owner.webContents.send('plugins:extensionState',state);};
   extensions.onStopped=job=>{dialogs.stopped(job);views.stopped(job);const cleanup=Promise.allSettled([exports.stopped(job),media.stopped(job),processes.stopped(job)]);for(const [id,call] of extensionCalls)if(call.key===job.key&&call.generation===job.generation){clearTimeout(call.timer);extensionCalls.delete(id);call.reject(Error('Extension stopped'));}return cleanup;};
   extensions.invoke=async request=>{
@@ -49,7 +50,7 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
     const operation=request.operation,scope=operation?operations.authorize(job,operation,request.method):null;
     const recheck=()=>{if(request.inspector&&!extensions.ui.verifyInspector(job,request.inspector))throw Error('Inspector registration changed or stopped');if(request.agentScope)agentCommands.assert(request.agentScope,getWindow()?.webContents);extensions.jobsHost.authorize(job,request.jobOperation,request.method);if(!extensions.executionActive(job,request.execution))throw Error('Extension callback canceled or finished');if(operation)operations.authorize(job,operation,request.method);};recheck();
     request={...request,generation:job.generation,extensionId:job.manifest.id,...(scope?{operation:scope}:{})};
-    const callSignal=extensions.callSignal(job,request.execution,request.jobOperation),follow=(promise,abort)=>{if(!callSignal)return promise;callSignal.addEventListener('abort',abort,{once:true});if(callSignal.aborted)abort();return promise.finally(()=>callSignal.removeEventListener('abort',abort));};
+    const callSignal=extensions.callSignal(job,request.execution,request.jobOperation),follow=(promise,abort,signal=callSignal)=>{if(!signal)return promise;signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();return promise.finally(()=>signal.removeEventListener('abort',abort));};
     if(request.method==='files.publish'){const value=await files.publish(job,request.args,{signal:callSignal,verify:recheck});if(request.agentScope)agentCommands.receipt(request.agentScope,{kind:'file',extensionId:job.manifest.id,...value});return value;}
     if(request.method==='files.cancel')return files.cancel(job,request.args?.token);
     if(request.method==='timeline.types'){const catalog=await manager.timelineTypes();recheck();const input=request.args??{};if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['kind','pluginId','cursor','limit'].includes(key))||input.kind!==undefined&&!['track','clip'].includes(input.kind)||input.pluginId!==undefined&&(typeof input.pluginId!=='string'||input.pluginId.length>100)||input.cursor!==undefined&&(!Number.isSafeInteger(input.cursor)||input.cursor<0)||input.limit!==undefined&&(!Number.isInteger(input.limit)||input.limit<1||input.limit>64))throw Error('Invalid custom type catalog page');const rows=[...catalog.tracks.map(row=>({...row,typeId:`custom-track:${row.contributionId}@${row.digest}`,category:'track'})),...catalog.clips.map(row=>({...row,typeId:`custom-clip:${row.contributionId}@${row.digest}`,category:'clip'}))].filter(row=>(!input.kind||row.category===input.kind)&&(!input.pluginId||row.pluginId===input.pluginId)),cursor=input.cursor??0;if(cursor>rows.length)throw Error('Custom type catalog cursor is stale');const items=[];let bytes=0;for(const row of rows.slice(cursor,cursor+(input.limit??16))){const size=Buffer.byteLength(JSON.stringify(row));if(bytes+size>256*1024)break;items.push(row);bytes+=size;}return {items,total:rows.length,next:cursor+items.length<rows.length?cursor+items.length:null};}
@@ -75,7 +76,11 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
     if(request.method==='ui.cancelDialog')return dialogs.cancel(job,request.args?.token);
     if(request.method==='exports.render')return follow(exports.render(job,request.args,request.agentScope),()=>exports.cancel(job,request.args?.token));
     if(request.method==='exports.cancel')return exports.cancel(job,request.args?.token);
-    if(['ui.showMessage','ui.showInput'].includes(request.method)){const {token,...input}=request.args??{};const result=messages.show(job,input,token,request.method==='ui.showInput');if(!operation)return follow(result,()=>messages.dismiss(job,request.args?.token));const signal=operations.signal(operation),abort=()=>messages.dismiss(job,request.args?.token);signal.addEventListener('abort',abort,{once:true});return result.finally(()=>signal.removeEventListener('abort',abort));}
+    if(['ui.showMessage','ui.showInput'].includes(request.method)){
+      const {token,...input}=request.args??{},operationSignal=operation&&operations.signal(operation);
+      const signal=operationSignal&&callSignal?AbortSignal.any([operationSignal,callSignal]):operationSignal||callSignal;
+      return follow(messages.show(job,input,token,request.method==='ui.showInput'),()=>messages.dismiss(job,token),signal);
+    }
     if(request.method==='ui.dismissMessage')return messages.dismiss(job,request.args?.token);
     if(request.method==='processes.start'){const value=await processes.start(job,request.args);try{recheck();if(request.agentScope&&job.state!=='activating'){const scope=request.agentScope,signal=agentCommands.signal(scope),abort=()=>{try{processes.kill(job,value.id);}catch{}};signal.addEventListener('abort',abort,{once:true});agentCommands.track(scope,()=>signal.removeEventListener('abort',abort));}if(operation&&job.state!=='activating'){const signal=operations.signal(operation),abort=()=>{try{processes.kill(job,value.id);}catch{}};signal.addEventListener('abort',abort,{once:true});operations.track(operation,()=>signal.removeEventListener('abort',abort));}return value;}catch(error){try{processes.kill(job,value.id);}catch{}throw error;}}
     if(request.method==='processes.serverStart'){
@@ -119,13 +124,14 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
   const changeCatalog=fn=>{
     const run=catalogQueue.then(async()=>{
       await extensions.resuming;
+      extensions.catalogChanging=true;
       const releaseEvents=extensions.events.hold();
       const resume=[...extensions.active.values()].filter(job=>!extensions.suspended.has(job.key)).map(job=>job.key);
       let primary;
       try{await extensions.dispose({temporary:true});return await fn();}
       catch(error){primary=error;throw error;}
       finally{try{await manager.refreshAiCatalog?.();}catch(error){if(!primary)throw error;}finally{
-        extensions.events.invalidate();releaseEvents();const wc=getWindow()?.webContents;try{if(wc&&!wc.isDestroyed?.())wc.send('plugins:changed');}catch{}
+        extensions.catalogChanging=false;extensions.events.invalidate();releaseEvents();const wc=getWindow()?.webContents;try{if(wc&&!wc.isDestroyed?.())wc.send('plugins:changed');}catch{}
         extensions.resuming=(async()=>{for(const key of resume)await extensions.start(key,{automatic:true}).catch(()=>{});await extensions.activate('startup',{continueOnError:true}).catch(()=>{});})();
         await extensions.resuming;
       }}
@@ -164,7 +170,7 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
   handle('exportPackDraft',(id,input)=>packBuilder.export(id,input));
   handle('installCreatedPack',(id,token)=>packBuilder.install(id,token));
   handle('dependencies',async references=>(await import('../../shared/pluginDependencies.mjs')).dependencyReport(references,await manager.list()));
-  handle('installDependency',async key=>{if(typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key))throw Error('Invalid required pack fingerprint.');const answer=await dialog.showOpenDialog(getWindow(),{title:'Install exact required pack',properties:['openFile'],filters:[{name:'ClipCraft plugin',extensions:['tgz']}]});return answer.canceled?null:changeCatalog(()=>manager.install(answer.filePaths[0],false,{requiredKey:key}));});
+  handle('installDependency',async key=>{if(typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key))throw Error('Invalid required pack fingerprint.');const answer=await dialog.showOpenDialog(getWindow(),{title:'Install exact required pack',properties:['openFile'],filters:[{name:'ClipCraft plugin',extensions:['tgz']}]});return answer.canceled?null:changeCatalog(()=>manager.install(answer.filePaths[0],false,{requiredKey:key,preserveActivation:true}));});
   handle('list',()=>manager.list());
   handle('icon',key=>manager.icon(key));
   handle('extensionViews',()=>views.catalog());

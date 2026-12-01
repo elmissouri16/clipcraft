@@ -20,7 +20,12 @@ export function validateMotionContributions(input){
   if(v.opacity!==undefined&&!number(v.opacity,0,1))fail('invalid base opacity');
   if(!Object.keys(animation).length&&!Object.keys(curves).length&&v.transform===undefined&&v.opacity===undefined)fail('empty motion');
   if(animation.combo&&(animation.in||animation.out))fail('combo replaces entrance/exit');
-  for(const [kind,a] of Object.entries(animation)){keys(a,['type','duration']);if(!ANIMATIONS[kind].some(p=>p.id===a.type)||kind==='combo'&&a.duration!==undefined||a.duration!==undefined&&!number(a.duration,.05,10))fail('unknown animation or duration');}
+  for(const [kind,a] of Object.entries(animation)){
+   const combo=kind==='combo';keys(a,combo?['type','offset','length']:['type','duration','offset']);
+   if(!ANIMATIONS[kind].some(p=>p.id===a.type))fail('unknown animation');
+   if(combo&&a.length!==undefined&&!number(a.length,.001,1e9)||!combo&&a.duration!==undefined&&!number(a.duration,a.offset===undefined?.05:.001,10))fail('invalid animation duration');
+   if(a.offset!==undefined&&!number(a.offset,0,combo?a.length:a.duration))fail('invalid animation phase');
+  }
   for(const [prop,list] of Object.entries(curves)){
    if(!Array.isArray(list)||list.length<2||list.length>64)fail('curves require 2 to 64 points');let previous=-Infinity;
    for(const point of list){keys(point,['at','value','ease']);if(!number(point.at,-10000,10000)||point.at<=previous||!number(point.value,...properties[prop]))fail('invalid normalized curve');previous=point.at;ease(point.ease);}

@@ -63,6 +63,7 @@ contextBridge.exposeInMainWorld('api', {
   pluginsExtensionInputRespond:(id,value)=>ipcRenderer.invoke('plugins:extensionInputRespond',id,value),
   pluginsExtensionMessageRespond:(id,action)=>ipcRenderer.invoke('plugins:extensionMessageRespond',id,action),
   onExtensionMessagesChanged:callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('plugins:extensionMessagesChanged',listener);return ()=>ipcRenderer.removeListener('plugins:extensionMessagesChanged',listener);},
+  onExtensionConfigurationChanged:callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('plugins:extensionConfigurationChanged',listener);return ()=>ipcRenderer.removeListener('plugins:extensionConfigurationChanged',listener);},
   onExtensionUiChanged: subscribeExtensionUi,
   onExtensionState: callback => {const listener=(_event,value)=>callback(value);ipcRenderer.on('plugins:extensionState',listener);return ()=>ipcRenderer.removeListener('plugins:extensionState',listener);},
   pluginsExtensionInsertArtifact: (key,args) => ipcRenderer.invoke('plugins:extensionInsertArtifact',key,args),

@@ -121,7 +121,22 @@ export function ExtensionActions({location,extensionId,extensionKey,onChanged,be
 }
 function NativeSettings({entry,onChanged}){
  const [values,setValues]=useState({}),[loading,setLoading]=useState(true),[busy,setBusy]=useState(''),[error,setError]=useState(''),drafts=useRef({}),dirty=useRef(new Set());
- useEffect(()=>{let live=true;setLoading(true);const operation=window.api.pluginsExtensionSettingsRead(entry.id).then(value=>{if(live)setValues(value);return true;}).catch(error=>{if(live)setError(extensionUiError(error));return false;}).finally(()=>{pendingReads.delete(operation);if(live)setLoading(false);});pendingReads.add(operation);return()=>{live=false;};},[entry.id,entry.generation]);
+ useEffect(()=>{
+  let live=true,latest=0;
+  const read=()=>{
+   const version=++latest;
+   const operation=window.api.pluginsExtensionSettingsRead(entry.id).then(value=>{
+    if(live&&version===latest)setValues({...value,...Object.fromEntries([...dirty.current].map(key=>[key,drafts.current[key]]))});
+    return true;
+   }).catch(error=>{if(live&&version===latest)setError(extensionUiError(error));return false;}).finally(()=>{
+    pendingReads.delete(operation);if(live&&version===latest)setLoading(false);
+   });
+   pendingReads.add(operation);
+  };
+  setLoading(true);read();
+  const off=window.api.onExtensionConfigurationChanged?.(change=>{if(change.extensionId===entry.extensionId&&entry.fields.some(field=>field.key===change.key))read();});
+  return()=>{live=false;off?.();};
+ },[entry.id,entry.generation,entry.extensionId,entry.fields]);
  const save=(f,value)=>{drafts.current[f.key]=value;dirty.current.delete(f.key);const operation=(async()=>{setBusy(f.key);setError('');try{await window.api.pluginsExtensionSettingsUpdate(entry.id,f.key,value);setValues(await window.api.pluginsExtensionSettingsRead(entry.id));onChanged?.();return true;}catch(e){dirty.current.add(f.key);setError(extensionUiError(e));return false;}finally{setBusy('');}})();pendingWrites.add(operation);operation.finally(()=>pendingWrites.delete(operation));return operation;};
  useEffect(()=>{
   const flush=async()=>{const unchanged=f=>['secret','number'].includes(f.type)&&String(drafts.current[f.key]??'').trim()==='';for(const f of entry.fields)if(dirty.current.has(f.key)&&unchanged(f))dirty.current.delete(f.key);const results=await Promise.all(entry.fields.filter(f=>dirty.current.has(f.key)).map(f=>save(f,f.type==='number'?Number(drafts.current[f.key]):drafts.current[f.key])));return results.every(Boolean);};

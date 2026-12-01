@@ -83,7 +83,10 @@ class ExtensionUi {
   for(const row of rows.filter(row=>row.manifest?.main)){
    const job=this.runtime.active.get(row.key),reason=!row.enabled?'disabled':!trust[row.key]?'untrusted':this.runtime.suspended.has(row.key)||job?.state==='stopping'?'stopped':null;
    if(!reason)available.add(row.key);
-   for(const input of row.manifest.contributes.shortcuts||[]){const id=row.manifest.id+'.'+input.id;catalog.set(id,{id:'extension:'+id,key:row.key,extensionId:row.manifest.id,extensionName:row.manifest.name,title:input.name,command:row.manifest.id+'.'+input.command,keys:input.keys,scope:input.scope,enabled:!reason,reason});}
+   for(const input of row.manifest.contributes.shortcuts||[]){const id=row.manifest.id+'.'+input.id;
+    if(!row.enabled&&catalog.has(id)&&catalog.get(id).reason!=='disabled')continue;
+    catalog.set(id,{id:'extension:'+id,key:row.key,extensionId:row.manifest.id,extensionName:row.manifest.name,title:input.name,command:row.manifest.id+'.'+input.command,keys:input.keys,scope:input.scope,enabled:!reason,reason});
+   }
   }
   for(const {job,data} of this.entries.values())if(data.kind==='shortcut'&&available.has(job.key)&&job.state==='running'&&this.live({job}))catalog.set(data.id,{...data,id:'extension:'+data.id,extensionName:job.manifest.name,enabled:true,reason:null});
   if(catalog.size>1024)throw Error('Extension shortcut catalog exceeds 1024 bindings');

@@ -32,6 +32,53 @@ const checks=[],check=name=>{checks.push(name);console.log('PASS',name);};
  assert.equal(t.host.active.get('a')?.state,'running');assert.equal(await t.host.execute('test.a.ok'),'ok');check('start during a stop waits, then yields a running activation');
  await t.close();
 
+ const until=async predicate=>{for(let i=0;i<200;i++){if(predicate())return;await sleep(10);}throw Error('Fixture did not reach the expected lifecycle state');};
+ t=createHost({
+  primary:{manifest:{id:'test.lifecycle'},code:`
+   const fs=require('node:fs'),path=require('node:path');
+   const wait=async file=>{while(!fs.existsSync(file))await new Promise(resolve=>setTimeout(resolve,10));};
+   let state='activating',dir;
+   exports.activate=async c=>{
+    dir=c.extension.storagePath;
+    await c.commands.register('state',()=>state);
+    await wait(path.join(dir,'start'));
+    state='running';
+   };
+   exports.deactivate=async()=>{
+    state='stopping';
+    await wait(path.join(dir,'stop'));
+    fs.writeFileSync(path.join(dir,'stopped'),'yes');
+   };
+  `},
+  second:{manifest:{id:'test.lifecycle',version:'0.2.0'},code:'exports.activate=()=>{};'},
+ });
+ try{
+  const dir=path.join(t.host.root,'test.lifecycle');
+  const activating=t.host.start('primary');
+  await until(()=>t.host.commands.has('test.lifecycle.state'));
+  await assert.rejects(t.host.start('second'),/other activation/);
+  const waiting=t.host.execute('test.lifecycle.state');
+  fs.writeFileSync(path.join(dir,'start'),'');
+  assert.equal(await waiting,'running');await activating;
+  const retiring=t.host.stop('primary');
+  await assert.rejects(t.host.execute('test.lifecycle.state'),/no longer active/);
+  await assert.rejects(t.host.execute('test.lifecycle.state',{}, {key:'primary'}),/unavailable/);
+  fs.writeFileSync(path.join(dir,'stop'),'');await retiring;
+  assert.equal(fs.readFileSync(path.join(dir,'stopped'),'utf8'),'yes');
+  for(const name of ['start','stop','stopped'])fs.unlinkSync(path.join(dir,name));
+  const interrupted=t.host.start('primary'),rejected=assert.rejects(interrupted,/activation canceled/);
+  await until(()=>t.host.commands.has('test.lifecycle.state'));
+  const finishing=t.host.stop('primary');
+  fs.writeFileSync(path.join(dir,'start'),'');
+  await rejected;
+  fs.writeFileSync(path.join(dir,'stop'),'');await finishing;
+  assert.equal(fs.readFileSync(path.join(dir,'stopped'),'utf8'),'yes');
+  fs.writeFileSync(path.join(t.host.root,'trust.json'),'{}');
+  await Promise.all([t.host.trust('primary'),t.host.trust('second')]);
+  assert.deepEqual(await t.host.trustData(),{primary:true,second:true});
+  check('ordinary callbacks wait for activation, stop closes dispatch, versions claim one ID and trust updates are serialized');
+ }finally{await t.close();}
+
  // --- one failing extension does not keep the others from activating
  t=createHost({bad:{manifest:{id:'test.bad',activationEvents:['startup']},code:`exports.activate=()=>{throw Error('boom in activate');};`},
   good:{manifest:{id:'test.good',activationEvents:['startup'],contributes:{commands:[{id:'ok',name:'ok'}]}},code:`exports.activate=async c=>{await c.commands.register('ok',()=>'ok');};`}});
@@ -41,6 +88,52 @@ const checks=[],check=name=>{checks.push(name);console.log('PASS',name);};
  await assert.rejects(t.host.activate('startup'),/boom in activate/);assert.equal(t.host.active.get('good')?.state,'running');
  check('activation tries every matching extension and reports the failure afterwards');
  await t.close();
+
+ // --- readiness dependencies across registered, lazily activated and running workers
+ const waitForFile=`const fs=require('node:fs'),path=require('node:path');
+ const wait=async c=>{while(!fs.existsSync(path.join(c.extension.storagePath,'go')))await new Promise(resolve=>setTimeout(resolve,10));};`;
+ const commandEntry=(id,code)=>({manifest:{id,contributes:{commands:[{id:'ping',name:'ping'}]}},code});
+ for(const mode of ['registered','lazy','acyclic','running callback']){
+  const alpha='test.alpha',beta='test.beta',proxy='test.proxy';
+  t=createHost({
+   alpha:commandEntry(alpha,`${waitForFile} exports.activate=async c=>{
+    await c.commands.register('ping',()=>'alpha');
+    await wait(c);
+    return c.commands.execute('${mode==='running callback'?proxy:beta}.ping');
+   };`),
+   beta:commandEntry(beta,`${waitForFile} exports.activate=async c=>{
+    ${mode==='lazy'?'' : "await c.commands.register('ping',()=>'beta');"}
+    await wait(c);
+    ${mode==='acyclic'?'':"await c.commands.execute('test.alpha.ping');"}
+   };`),
+   proxy:commandEntry(proxy,`exports.activate=async c=>{
+    await c.commands.register('ping',()=>c.commands.execute('test.alpha.ping'));
+   };`),
+  },{activationMs:3000,deactivationMs:250});
+  const release=id=>fs.writeFileSync(path.join(t.host.root,id,'go'),'');
+  let timer;
+  try{
+   if(mode==='running callback')await t.host.start('proxy');
+   const jobs=[t.host.start('alpha')];
+   if(mode!=='lazy'&&mode!=='running callback')jobs.push(t.host.start('beta'));
+   const settled=Promise.allSettled(jobs);
+   await until(()=>t.host.commands.has(alpha+'.ping')&&(jobs.length===1||t.host.commands.has(beta+'.ping')));
+   release(alpha);
+   if(mode==='lazy')await until(()=>t.host.active.has('beta'));
+   if(mode==='acyclic')await until(()=>t.host.active.get('alpha').activationWaits?.has('beta'));
+   if(mode!=='running callback')release(beta);
+   const results=await Promise.race([settled,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Startup calls did not settle')),3500);})]);
+   if(mode==='acyclic'){
+    assert.deepEqual(results.map(result=>result.value),[true,true]);
+    assert.equal(await t.host.execute(beta+'.ping'),'beta');
+   }else{
+    for(const result of results)assert.match(result.reason?.message||'',/Circular extension activation dependency: test\.(alpha|beta) -> test\.(alpha|beta)/);
+    assert.equal(t.host.active.has('alpha'),false);
+    if(mode==='running callback')assert.equal(t.host.active.get('proxy')?.state,'running');
+   }
+   check('startup readiness '+mode+' settles without deadlocking');
+  }finally{clearTimeout(timer);await t.close();}
+ }
 
  // --- typed services, declared setting defaults, change attribution, publisher-bound storage
  const service=`const contract={version:1,methods:{greet:{input:{type:'object',properties:{name:{type:'string'},title:{type:'string'}},required:['name']},output:{type:'string'}}}};`;

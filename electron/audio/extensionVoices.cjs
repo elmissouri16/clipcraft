@@ -21,7 +21,8 @@ class ExtensionVoices{
   if(!artifact||typeof artifact.id!=='string')throw Error('Voice service returned no verified media artifact');
   try{
    if(signal?.aborted)throw Object.assign(Error('Voice generation canceled'),{name:'AbortError'});
-   const item=await this.manager.extensionMedia.item(job,artifact.id,true);if(item.type!=='audio')throw Error('Voice service must return verified audio');
+   const pending=await this.manager.extensionMedia.item(job,artifact.id);if(pending.type!=='audio')throw Error('Voice service must return verified audio');
+   const item=await this.manager.extensionMedia.item(job,artifact.id,true);
    return {...item,credit:{license:'extension',providerName:entry.title,creator:plain(input.voiceName,160)?input.voiceName:entry.title,line:'Speech generated with '+entry.title}};
   }finally{await this.manager.extensionMedia.release(job,artifact.id).catch(()=>{});}
  }

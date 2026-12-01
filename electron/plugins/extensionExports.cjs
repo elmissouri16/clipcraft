@@ -45,9 +45,19 @@ class ExtensionExports {
    try{if(record.target)await this.backend.release(record);}finally{this.records.delete(record.id);resolve();}
   }
  }
- cancelRecord(record){if(record.controller.signal.aborted)return;record.controller.abort();record.cancelTimer=setTimeout(()=>record.replyController.abort(),this.cancelGraceMs);record.cancelTimer.unref?.();try{this.backend?.cancel(record);}catch{}try{if(!record.owner.isDestroyed())record.owner.send('plugins:extensionExportCanceled',{id:record.id});}catch{}}
- cancel(job,token){const record=[...this.records.values()].find(record=>record.job===job&&record.token===token);if(!record)return false;this.cancelRecord(record);return true;}
- async stopped(job){const records=[...this.records.values()].filter(record=>record.job===job);for(const record of records)this.cancelRecord(record);await Promise.all(records.map(record=>record.done));}
+ cancelRecord(record){if(record.published||record.controller.signal.aborted)return false;record.controller.abort();record.cancelTimer=setTimeout(()=>record.replyController.abort(),this.cancelGraceMs);record.cancelTimer.unref?.();try{this.backend?.cancel(record);}catch{}try{if(!record.owner.isDestroyed())record.owner.send('plugins:extensionExportCanceled',{id:record.id});}catch{}return true;}
+ cancel(job,token){const record=[...this.records.values()].find(record=>record.job===job&&record.token===token);return !!record&&this.cancelRecord(record);}
+ async stopped(job){
+  const records=[...this.records.values()].filter(record=>record.job===job);
+  for(const record of records){
+   if(!record.published)this.cancelRecord(record);
+   else{
+    record.cancelTimer??=setTimeout(()=>record.replyController.abort(),this.cancelGraceMs);
+    record.cancelTimer.unref?.();
+   }
+  }
+  await Promise.all(records.map(record=>record.done));
+ }
  progress(owner,id,input){
   const record=this.records.get(id);if(!record||record.owner!==owner||record.controller.signal.aborted||record.job.state!=='running')return false;
   if(!input||typeof input!=='object'||!Number.isFinite(input.progress)||input.progress<0||input.progress>1)return false;

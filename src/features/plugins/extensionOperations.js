@@ -13,6 +13,8 @@ export function mediaInsertion(project,snapshot,item,input) {
  // A named track decides the lane when none is given ("overlay:1" is an overlay placement).
  const lane=input.lane||(typeof input.trackId==='string'&&laneKeys[input.trackId.split(':')[0]]?input.trackId.split(':')[0]:item.type==='audio'?'audio':'video'),key=laneKeys[lane];
  if(!key||item.type==='audio'&&lane!=='audio'||item.type!=='audio'&&lane==='audio')throw Error('Media does not match the requested track');
+ if(lane==='video'&&input.start_sec!==undefined)throw Error('Use index for main-track insertion.');
+ if(lane!=='video'&&input.index!==undefined)throw Error('Use start_sec for overlay or audio insertion.');
  const track=trackOf(snapshot,input.trackId,lane);
  if(isLayerLocked(project,lane,track.layer))throw Error('The target track is locked');
  const at=input.start_sec??snapshot.playhead.time_sec;

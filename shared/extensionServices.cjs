@@ -10,7 +10,7 @@ function serviceContract(input){
   const out={type:value.type};
   for(const key of ['minimum','maximum','minLength','maxLength','maxItems'])if(value[key]!==undefined){if(!Number.isFinite(value[key])||!['minimum','maximum'].includes(key)&&(!Number.isSafeInteger(value[key])||value[key]<0))throw Error('Invalid service schema bound');out[key]=value[key];}
   if(out.minimum>out.maximum||out.minLength>out.maxLength)throw Error('Inverted service schema bounds');
-  if(value.enum!==undefined){if(!Array.isArray(value.enum)||!value.enum.length||value.enum.length>128||value.enum.some(v=>typeof v!=='string'||v.length>1024)||new Set(value.enum).size!==value.enum.length)throw Error('Invalid service enum');out.enum=[...value.enum];}
+  if(value.enum!==undefined){if(!Array.isArray(value.enum)||!value.enum.length||value.enum.length>128||value.enum.some(v=>typeof v!=='string'||v.length>1024)||new Set(value.enum).size!==value.enum.length)throw Error('Invalid service enum');out.enum=[...value.enum].sort();}
   if(value.type==='array')out.items=schema(value.items,depth+1);
   if(value.type==='object'){
    if(!plain(value.properties)||Object.keys(value.properties).length>128||Object.keys(value.properties).some(key=>!name.test(key)||['__proto__','constructor','prototype'].includes(key)))throw Error('Invalid service properties');

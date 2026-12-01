@@ -1,5 +1,6 @@
 const {contextBridge,ipcRenderer}=require('electron');
 const listeners=new Set(),themeListeners=new Set();
+const pendingMessages=[];
 let shortcuts=new Set(),currentTheme;
 const boot=ipcRenderer.invoke('extensionView:boot',process.sandboxed===true);boot.catch(()=>{});
 const apply=theme=>{for(const [key,value] of Object.entries(theme))document.documentElement?.style.setProperty('--cc-'+key,value);};
@@ -20,13 +21,18 @@ const tabControls=backward=>{
 };
 ipcRenderer.on('extensionView:focusCycle',(_event,direction)=>{const controls=tabControls(direction==='backward');(direction==='backward'?controls.at(-1):controls[0])?.focus();});
 ipcRenderer.on('extensionView:pulse',(_event,sequence)=>{invoke('beat',sequence).catch(()=>{});});
-ipcRenderer.on('extensionView:message',(_event,message)=>{for(const callback of listeners)try{callback(structuredClone(message.value));}catch{}invoke('delivered',message.id).catch(()=>{});});
+function deliver(message){
+ for(const callback of listeners)try{callback(structuredClone(message.value));}catch{}
+ invoke('delivered',message.id).catch(()=>{});
+}
+ipcRenderer.on('extensionView:message',(_event,message)=>{if(listeners.size)deliver(message);else pendingMessages.push(message);});
 ipcRenderer.on('extensionView:theme',(_event,value)=>{currentTheme=value;apply(value);for(const callback of themeListeners)try{callback(value);}catch{}});
 ipcRenderer.on('extensionView:shortcuts',(_event,value)=>{shortcuts=new Set(value);});
 window.addEventListener('DOMContentLoaded',()=>boot.then(info=>apply(currentTheme??info.theme)).catch(()=>{}),{once:true});
 // Sandboxed preloads cannot require the editor's keymap module. Keep physical
 // letter/digit handling here aligned with comboFromEvent in src/app/keymap.js.
 const keyAliases = { ' ': 'Space', Spacebar: 'Space', Esc: 'Escape', Del: 'Delete', Left: 'ArrowLeft', Right: 'ArrowRight', Up: 'ArrowUp', Down: 'ArrowDown' };
+const shadowHosts=new Set(['article','aside','blockquote','body','div','footer','h1','h2','h3','h4','h5','h6','header','main','nav','p','section','span']);
 function shortcutCombo(event) {
  const code = event.code || '';
  const letter = /^Key([A-Z])$/.exec(code)?.[1];
@@ -41,7 +47,12 @@ function shortcutCombo(event) {
 }
 window.addEventListener('keydown',event=>{
  if(!event.isTrusted)return;
- const typing=event.composedPath().some(node=>['INPUT','TEXTAREA','SELECT'].includes(node?.tagName)||node?.isContentEditable);
+ const path=event.composedPath(),target=path[0];
+ // Closed roots retarget the event to their focused host. Treat that ambiguous
+ // focus like an editor field so a plugin command cannot consume its keystroke.
+ const shadowFocus=target?.matches?.(':focus')&&target===document.activeElement&&!target.shadowRoot&&
+  (shadowHosts.has(target.localName)||target.localName?.includes('-'));
+ const typing=shadowFocus||path.some(node=>['INPUT','TEXTAREA','SELECT'].includes(node?.tagName)||node?.isContentEditable);
  const combo=shortcutCombo(event);
  if(!typing&&!event.repeat&&!event.isComposing&&shortcuts.has(combo)){event.preventDefault();event.stopImmediatePropagation();invoke('shortcut',combo).catch(()=>{});return;}
  if(event.key==='Escape'&&!event.ctrlKey&&!event.metaKey&&!event.altKey){event.preventDefault();event.stopImmediatePropagation();invoke('focus','escape').catch(()=>{});}
@@ -51,6 +62,6 @@ const subscribe=(set,callback)=>{if(typeof callback!=='function'||set.size>=32)t
 contextBridge.exposeInMainWorld('clipcraftView',{
  getInfo:()=>boot.then(({token,...info})=>({...info,theme:currentTheme??info.theme})),
  postMessage:value=>invoke('message',value),
- onMessage:callback=>subscribe(listeners,callback),
+ onMessage:callback=>{const off=subscribe(listeners,callback);while(listeners.size&&pendingMessages.length)deliver(pendingMessages.shift());return off;},
  onThemeChanged:callback=>subscribe(themeListeners,callback)
 });

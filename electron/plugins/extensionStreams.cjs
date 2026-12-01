@@ -1,5 +1,5 @@
 const {serviceMethod,serviceValue,matchServiceContract}=require('../../shared/extensionServices.cjs');
-const {abortable,abortError,checkAbort}=require('../system/cancel.cjs');
+const {abortError,checkAbort}=require('../system/cancel.cjs');
 const {copyPayload}=require('./extensionData.cjs');
 // Pull-based service streams keep at most one chunk in flight per consumer.
 class ExtensionStreams {
@@ -19,7 +19,7 @@ class ExtensionStreams {
    const operationSignal=operation?this.runtime.operations.signal(operation):undefined;
    const requestSignal=AbortSignal.any([controller.signal,signal,operationSignal].filter(Boolean));
    checkAbort(requestSignal);
-   if(!this.runtime.services.has(input.id))await abortable(this.runtime.activate('service:'+input.id,{operation,agentScope:this.runtime.executionScope(owner,parentRequest),streams}),requestSignal);
+   if(!this.runtime.services.has(input.id))await this.runtime.activate('service:'+input.id,{operation,agentScope:this.runtime.executionScope(owner,parentRequest),streams,owner,parentRequest,signal:requestSignal});
    const service=this.runtime.services.get(input?.id);if(!service)throw Error('Service unavailable');
    if(this.records.get(id)!==record||!this.live(owner))throw Error('Stream consumer stopped');
    matchServiceContract(service.contract,input.contract);

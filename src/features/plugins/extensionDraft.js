@@ -6,24 +6,7 @@ import {mediaInsertion,captionRead,captionWrite,editContextInput,markerApply} fr
 import {pluginEffectsRevision} from './effectRegistry.js';
 import {customTimelinePage,customTimelineRequest,customTypesRevision} from '../../../shared/customTimeline.mjs';
 export const extensionEditPermissions=['editor.read','clips.write','clips.retime','clips.automation','clips.effects','clips.properties','clips.manage','tracks.write','timeline.ripple','clips.links','clips.linked','timeline.edit','timeline.reorder'];
-const carriedFields=new Set(['craftAI','posterImage','posterImageAt']);
-const mediaVisualFields=new Set(['thumb','thumbCount','thumbInterval','thumbW','thumbH','poster','wave','proxy','proxies','lightProxy','proxyRequired','proxyFailed','optimizing']);
-const sameFields=(a,b,ignored)=>{if(a===b)return true;if(!a||!b)return false;const keys=Object.keys(a).filter(key=>!ignored.has(key));return keys.length===Object.keys(b).filter(key=>!ignored.has(key)).length&&keys.every(key=>Object.hasOwn(b,key)&&a[key]===b[key]);};
-const sameMedia=(a,b)=>a===b||Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((item,index)=>sameFields(item,b[index],mediaVisualFields));
-// Chat progress and a completed cover preview do not change the prepared
-// timeline. Carry their latest values forward instead of clobbering them or
-// rejecting an otherwise current draft.
-export function samePreparationDocument(a,b){
- if(a===b)return true;if(!a||!b)return false;
- const keys=Object.keys(a).filter(key=>!carriedFields.has(key)),other=Object.keys(b).filter(key=>!carriedFields.has(key));
- return keys.length===other.length&&keys.every(key=>Object.hasOwn(b,key)&&(key==='media'?sameMedia(a[key],b[key]):a[key]===b[key]));
-}
-export function carryPreparationMetadata(draft,current){
- const currentMedia=new Map(current.media.map(item=>[item.id,item]));
- const merged=draft.media.map(item=>{const latest=currentMedia.get(item.id);if(!latest||latest===item||latest.path!==item.path||[...mediaVisualFields].every(key=>Object.hasOwn(item,key)===Object.hasOwn(latest,key)&&item[key]===latest[key]))return item;if(sameFields(item,latest,mediaVisualFields))return latest;return {...Object.fromEntries(Object.entries(item).filter(([key])=>!mediaVisualFields.has(key))),...Object.fromEntries(Object.entries(latest).filter(([key])=>mediaVisualFields.has(key)))};});
- const media=merged.length===current.media.length&&merged.every((item,index)=>item===current.media[index])?current.media:merged.every((item,index)=>item===draft.media[index])?draft.media:merged;
- return {...Object.fromEntries(Object.entries(draft).filter(([key])=>!carriedFields.has(key))),media,...Object.fromEntries([...carriedFields].filter(key=>Object.hasOwn(current,key)).map(key=>[key,current[key]]))};
-}
+export {samePreparationDocument,carryPreparationMetadata} from '../../state/projectFile.js';
 // One private document scope for every participant in an explicit save/export.
 // Native reads stay on the real editor; only calls carrying the operation grant
 // see this draft. Its intermediate reducer results never enter editor history.

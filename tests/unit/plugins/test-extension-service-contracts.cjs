@@ -10,5 +10,25 @@ const {ExtensionHostServices}=require('../../../electron/plugins/extensionHostSe
  host.register('clipcraft.contracted',{echo:()=>{calls++;return -1;},chunks:()=>null},{contract});
  await assert.rejects(host.call('clipcraft.contracted','echo',{text:7},{owner:job}),/contract/);assert.equal(calls,0);await assert.rejects(host.call('clipcraft.contracted','echo',{text:'valid'},{owner:job}),/contract/);assert.equal(calls,1);
  assert.throws(()=>host.register('clipcraft.missing',{echo:()=>1},{contract}),/Missing/);
+ const {createHost}=require('../../fixtures/extensionRuntimeHarness.cjs');
+ const fixture=createHost({typed:{manifest:{id:'demo.types'},code:`
+  exports.activate=async context=>{
+   const contract={version:1,methods:{read:{input:{type:'string',enum:['green','amber']},output:{type:'string'}}}};
+   class Reader {
+    prefix='fixture:';
+    read(value){return this.prefix+value;}
+   }
+   await context.services.registerTyped('reader',contract,new Reader());
+   await context.commands.register('read',async()=>{
+    const equivalent={version:1,methods:{read:{input:{type:'string',enum:['amber','green']},output:{type:'string'}}}};
+    const client=await context.services.connect('demo.types.reader',equivalent);
+    return client.call('read','green');
+   });
+  };
+ `}});
+ try{
+  await fixture.host.start('typed');
+  assert.equal(await fixture.host.execute('demo.types.read'),'fixture:green');
+ }finally{await fixture.close();}
  console.log('Service contracts reject incompatible schemas, calls, results and bounded chunks before delivery');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -12,7 +12,7 @@ async function readJson(file,limit=8192){
 }
 async function directory(dir){try{const stat=await fsp.lstat(dir);if(!stat.isDirectory()||stat.isSymbolicLink())throw Error('Invalid media retention directory');return await fsp.opendir(dir);}catch(error){if(error.code==='ENOENT')return null;throw error;}}
 class ExtensionMediaRetention{
- constructor(root,{autosaveRoot,recoveryFile}={}){this.autosaveRoot=autosaveRoot;this.recoveryFile=recoveryFile;this.root=root;this.owned=path.join(root,'owned');this.records=path.join(root,'ownership');this.snapshots=path.join(root,'references');this.session=crypto.randomUUID();this.queue=Promise.resolve();this.ready=this.sweep();}
+ constructor(root,{autosaveRoot,recoveryFile}={}){this.autosaveRoot=autosaveRoot;this.recoveryFile=recoveryFile;this.root=root;this.owned=path.join(root,'owned');this.records=path.join(root,'ownership');this.snapshots=path.join(root,'references');this.session=crypto.randomUUID();this.queue=Promise.resolve();this.ready=this.sweep({abandonedPending:true});}
  async write(file,value){await fsp.mkdir(path.dirname(file),{recursive:true});const temporary=file+'.'+crypto.randomUUID()+'.tmp';try{await fsp.writeFile(temporary,JSON.stringify(value),{mode:0o600,flag:'wx'});await fsp.rename(temporary,file);}finally{await fsp.rm(temporary,{force:true});}}
  run(work){const next=this.queue.then(()=>this.ready).then(work);this.queue=next.catch(()=>{});return next;}
  recordFile(name){if(!NAME.test(name))throw Error('Invalid owned media identity');return path.join(this.records,name+'.json');}
@@ -32,23 +32,40 @@ class ExtensionMediaRetention{
  async snapshot(owner){try{const data=await readJson(this.snapshotFile(owner),2*1024*1024);if(data.version!==1||data.owner!==owner||!Array.isArray(data.files)||data.files.length>32768||data.files.some(name=>!NAME.test(name)))throw Error('Invalid media references');return data.files;}catch(error){if(error.code==='ENOENT')return [];throw error;}}
  retain(json,write,{owner,durable=false,successful=value=>value!==false&&value!==null}={}){return this.run(async()=>{
   const names=this.references(json);
-  if(durable)for(const name of names){let record;try{record=await readJson(this.recordFile(name));}catch(error){if(error.code==='ENOENT')continue;throw error;}if(!record.pinned)await this.write(this.recordFile(name),{...record,pinned:true});}
+  const newPins=new Map();
+  if(durable)for(const name of names){let record;try{record=await readJson(this.recordFile(name));}catch(error){if(error.code==='ENOENT')continue;throw error;}if(!record.pinned){await this.write(this.recordFile(name),{...record,pinned:true});newPins.set(name,record);}}
   let protectedFiles;
   if(owner){const previous=await this.snapshot(owner);protectedFiles=[...new Set([...previous,...names])].sort();if(protectedFiles.length>32768)throw Error('Too many retained media files');if(JSON.stringify(previous)!==JSON.stringify(protectedFiles))await this.write(this.snapshotFile(owner),{version:1,owner,files:protectedFiles});}
   // Protect both the old and new disk states before IO. A failed write or a lost
   // acknowledgement leaves a conservative union; only confirmed writes replace it.
-  const result=await write();
+  let result;
+  try{result=await write();}catch(error){
+   if(error.code==='PROJECT_DESTINATION_EXISTS')
+    for(const [name,record] of newPins)await this.write(this.recordFile(name),record);
+   throw error;
+  }
   if(owner&&successful(result)&&JSON.stringify(protectedFiles)!==JSON.stringify(names))await this.write(this.snapshotFile(owner),{version:1,owner,files:names});
   return result;
  });}
- async sweep(){
+ async sweep({abandonedPending=false}={}){
   const report={removed:0,bytes:0,skipped:0,ok:true};this.report=report;
   try{
+   if(abandonedPending){
+    const pending=path.join(this.root,'pending'),folders=await directory(pending);
+    if(folders)for await(const entry of folders){
+     if(entry.isDirectory()&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(entry.name))
+      await fsp.rm(path.join(pending,entry.name),{recursive:true,force:true});
+    }
+   }
    // Projects without tracked extension sources need no recovery/slot scan.
    const owned=await directory(this.owned);if(!owned)return report;await owned.close();
    const journal=await directory(this.records);if(!journal)return report;await journal.close();
    const protectedNames=new Set(),snapshots=await directory(this.snapshots);
-   if(snapshots)for await(const entry of snapshots){if(!entry.name.endsWith('.json'))continue;const file=path.join(this.snapshots,entry.name),data=await readJson(file,2*1024*1024);if(data.version!==1||!Array.isArray(data.files)||data.files.length>32768||data.files.some(name=>!NAME.test(name)))throw Error('Invalid media references');for(const name of data.files)protectedNames.add(name);if(protectedNames.size>100000)throw Error('Media reference limit reached');}
+   if(snapshots)for await(const entry of snapshots){if(!entry.name.endsWith('.json'))continue;const file=path.join(this.snapshots,entry.name),data=await readJson(file,2*1024*1024);if(data.version!==1||!Array.isArray(data.files)||data.files.length>32768||data.files.some(name=>!NAME.test(name)))throw Error('Invalid media references');if(this.autosaveRoot&&/^slot:[A-Za-z0-9_-]{1,80}$/.test(data.owner)&&this.snapshotFile(data.owner)===file){
+     try{await fsp.lstat(path.join(this.autosaveRoot,data.owner.slice(5)+'.json'));}
+     catch(error){if(error.code!=='ENOENT')throw error;await fsp.unlink(file);continue;}
+    }
+    for(const name of data.files)protectedNames.add(name);if(protectedNames.size>100000)throw Error('Media reference limit reached');}
    // Reference journals are conservative guards, not the only source of truth.
    // Re-read authoritative recovery/slot files even when their journal is lost.
    if(this.recoveryFile){try{for(const name of this.names(await readJson(this.recoveryFile,128*1024*1024)))protectedNames.add(name);}catch(error){if(error.code!=='ENOENT')throw error;}}

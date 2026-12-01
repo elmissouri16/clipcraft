@@ -1,6 +1,6 @@
 // Actual utility-process settings/secrets across immutable updates and recovery.
 const {app,utilityProcess,safeStorage}=require('electron'),fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict');
-const config=require(process.argv[2]);app.setPath('userData',path.join(config.directory,'user-data'));
+const config=require(process.argv.at(-1));app.setPath('userData',path.join(config.directory,'user-data'));
 app.whenReady().then(async()=>{
  const {PluginManager}=require('../../electron/plugins/manager.cjs'),{ExtensionRuntime}=require('../../electron/plugins/extensionRuntime.cjs'),manager=new PluginManager(path.join(config.directory,'plugins'),'2.0.0'),host=new ExtensionRuntime({manager,utilityProcess,safeStorage}),checks=[];
  const check=name=>checks.push(name),storage=path.join(manager.root,'.extensions','test.storage'),settingsFile=path.join(storage,'settings.json'),secretFile=path.join(storage,'secrets.json');

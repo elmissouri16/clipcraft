@@ -1220,6 +1220,8 @@ ${log.slice(-3000)}`))));
         await once(fallback);
       }
       if (canceled) throw stopped();
+      if (runOpts.verifyOutput) await runOpts.verifyOutput(workingFile);
+      if (canceled) throw stopped();
       runOpts.beforePublish?.();
       try {
         if (runOpts.noOverwrite) {
@@ -1236,6 +1238,7 @@ ${log.slice(-3000)}`))));
         if (kept === workingFile) outputDir = null;
         throw Object.assign(new Error(t('main.export_publish_failed', { name: path.basename(outFile), file: kept, reason: error.code || error.message })), { code: error.code, keptFile: kept });
       }
+      runOpts.onPublished?.();
       onProgress?.(1);
       return outFile;
     } finally {

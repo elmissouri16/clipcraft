@@ -3,13 +3,14 @@ import ExtensionViewSurface from './ExtensionViewSurface.jsx';
 import {extensionShortcutCombos,subscribeShortcuts} from '../../../app/keymap.js';
 import {obscured,theme} from '../extensionViewLayout.js';
 import {t} from '../../../i18n/index.js';
-function useCatalog(){
+function useCatalog(onReveal){
  const [items,setItems]=useState([]);
- useEffect(()=>{let live=true,sequence=0;const refresh=()=>{const request=++sequence;window.api.pluginsExtensionViews().then(value=>{if(live&&sequence===request)setItems(value.items);}).catch(()=>{});};refresh();const off=window.api.onExtensionViewEvent(refresh),changed=window.api.onExtensionUiChanged(refresh);return()=>{live=false;off();changed();};},[]);
+ useEffect(()=>{let live=true,sequence=0;const refresh=initial=>{const request=++sequence;window.api.pluginsExtensionViews().then(value=>{if(live&&sequence===request){setItems(value.items);if(initial===true&&value.items.some(row=>row.id===value.selected&&row.open&&row.placement==='bottom'))onReveal?.(value.selected);}}).catch(()=>{});};refresh(true);const off=window.api.onExtensionViewEvent(event=>{if(event.type==='reveal'&&event.placement==='bottom')onReveal?.(event.id);refresh();}),changed=window.api.onExtensionUiChanged(refresh);return()=>{live=false;off();changed();};},[onReveal]);
  return items;
 }
 export function ExtensionBottomViews(){
- const entries=useCatalog().filter(row=>row.open&&row.placement==='bottom'),[selected,setSelected]=useState(''),[height,setHeight]=useState(150),[error,setError]=useState(''),drag=useRef(null);
+ const [selected,setSelected]=useState(''),[height,setHeight]=useState(150),[error,setError]=useState(''),drag=useRef(null);
+ const entries=useCatalog(setSelected).filter(row=>row.open&&row.placement==='bottom');
  const entry=entries.find(row=>row.id===selected)||entries[0];
  useEffect(()=>{const move=event=>{if(drag.current)setHeight(Math.max(80,Math.min(window.innerHeight*.5,drag.current.height+drag.current.y-event.clientY)));},end=()=>{drag.current=null;document.body.classList.remove('resizing-row');};window.addEventListener('pointermove',move);window.addEventListener('pointerup',end);return()=>{end();window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',end);};},[]);
  if(!entry)return null;

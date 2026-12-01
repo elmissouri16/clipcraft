@@ -2,15 +2,22 @@ const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('n
 const {renameSync}=require('node:fs');
 const {serviceContract,serviceMethod,serviceValue,matchServiceContract}=require('../../shared/extensionServices.cjs');
 const {copyPayload}=require('./extensionData.cjs');
+const {abortable,checkAbort}=require('../system/cancel.cjs');
 const {customHookName,hookOptions}=require('../../shared/extensionHookContracts.cjs');
 const namespace=/^[a-z][\w.-]{0,159}$/;
 class ExtensionRuntime{
  constructor({manager,utilityProcess,safeStorage,invoke,onChanged=()=>{},activationMs=15000,deactivationMs=5000,cancelGraceMs=5000}){Object.assign(this,{manager,utilityProcess,safeStorage,invoke,onChanged,activationMs,deactivationMs,cancelGraceMs});this.active=new Map();this.starting=new Map();this.suspended=new Set();this.commands=new Map();this.services=new Map();this.hostServices=new (require('./extensionHostServices.cjs').ExtensionHostServices)(this);this.hooks=new Map();this.customHooks=new (require('./extensionCustomHooks.cjs').ExtensionCustomHooks)(this);this.pending=new Map();this.canceled=new Map();this.sequence=0;this.queue=Promise.resolve();this.root=path.join(manager.root,'.extensions');this.lifecycle=new Map();this.events=new (require('./extensionEvents.cjs').ExtensionEvents)(this);this.streams=new (require('./extensionStreams.cjs').ExtensionStreams)(this);this.ui=new (require('./extensionUi.cjs').ExtensionUi)(this);this.jobsHost=new (require('./extensionJobs.cjs').ExtensionJobs)(this);}
  async trustData({installedOnly=false}={}){let data={};try{data=JSON.parse(await fs.readFile(path.join(this.root,'trust.json'),'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}const s=this.manager.development?.session;if(!installedOnly&&s?.status==='ready'&&s.manifest.main&&s.trusted)data[s.key]=true;return data;}
- async trust(key){const bundle=await this.manager.commandBundle(key);if(bundle.development)await this.manager.development.trust(key);else{const data=await this.trustData({installedOnly:true});data[key]=true;await this.write('trust.json',data);}this.events.invalidate();}
+ async trust(key){const bundle=await this.manager.commandBundle(key);if(bundle.development)await this.manager.development.trust(key);else{
+   const write=(this.trustQueue||Promise.resolve()).then(async()=>{
+    const data=await this.trustData({installedOnly:true});data[key]=true;await this.write('trust.json',data);
+   });
+   this.trustQueue=write.catch(()=>{});await write;
+  }this.events.invalidate();}
  async write(name,data){await fs.mkdir(this.root,{recursive:true});const target=path.join(this.root,name),temp=target+'.'+crypto.randomUUID()+'.tmp';await fs.writeFile(temp,JSON.stringify(data),{mode:0o600});await fs.rename(temp,target);}
  start(key,{automatic=false,operation,agentScope,streams}={}){
   if(this.shuttingDown)return Promise.reject(Error('Extension host is shutting down'));
+  if(this.catalogChanging)return Promise.reject(Error('Plugin catalog is changing. Retry when it finishes.'));
   if(automatic&&this.suspended.has(key))return Promise.resolve(false);
   const retiring=this.retiring?.get(key);if(retiring)return retiring.then(()=>this.start(key,{automatic,operation,agentScope,streams}));
   // A job that is shutting down is not "ready": wait for it to finish, then start a new activation.
@@ -19,12 +26,16 @@ class ExtensionRuntime{
   const previous=this.starting.get(key);if(previous)return previous.revoked?previous.promise.catch(()=>{}).then(()=>this.start(key,{automatic,operation,agentScope,streams})):previous.promise;
   if(!automatic)this.suspended.delete(key);
   const attempt={revoked:false,operation,agentScope,streams};this.starting.set(key,attempt);
-  attempt.promise=this.startJob(key,attempt).catch(error=>{if(attempt.manifest&&!this.active.has(key)&&!this.diagnostics().some(row=>row.key===key&&row.generation===attempt.generation)){this.remember({key,manifest:attempt.manifest,generation:attempt.generation,logs:[]},attempt.revoked?'stopped':'failed',error);this.changed();}throw error;}).finally(()=>{if(this.starting.get(key)===attempt)this.starting.delete(key);});return attempt.promise;
+  attempt.promise=this.startJob(key,attempt).catch(error=>{if(attempt.manifest&&!this.active.has(key)&&!this.diagnostics().some(row=>row.key===key&&row.generation===attempt.generation)){this.remember({key,manifest:attempt.manifest,generation:attempt.generation,logs:[]},attempt.revoked||error.name==='AbortError'?'stopped':'failed',error);this.changed();}throw error;}).finally(()=>{if(this.starting.get(key)===attempt)this.starting.delete(key);});return attempt.promise;
  }
  async startJob(key,attempt){
   const check=()=>{if(attempt.agentScope)this.agentCommands.assert(attempt.agentScope);if(attempt.operation)this.operations.checkRef(attempt.operation);if(attempt.revoked)throw Error('Extension activation canceled');};
   const bundle=await this.manager.commandBundle(key);check();if(!bundle.manifest.main)throw Error('Not a Node extension');if(!(await this.trustData())[key])throw Error('Extension requires Node access trust');check();
-  attempt.manifest=bundle.manifest;attempt.generation=crypto.randomUUID();if([...this.active.values()].some(job=>job.key!==key&&job.manifest.id===bundle.manifest.id))throw Error('Stop the other activation of this extension before starting this version.');
+  const id=bundle.manifest.id;
+  if([...this.active.values()].some(job=>job.key!==key&&job.manifest.id===id)||
+     [...this.starting.values()].some(other=>other!==attempt&&other.manifest?.id===id)||
+     [...(this.retiringIds?.values()||[])].includes(id))throw Error('Stop the other activation of this extension before starting this version.');
+  attempt.manifest=bundle.manifest;attempt.generation=crypto.randomUUID();
   const directory=bundle.development?.directory||path.join(this.manager.root,key),storage=bundle.development?.storage||path.join(this.root,bundle.manifest.id);await fs.mkdir(storage,{recursive:true});check();await this.prepareSettings?.({key,manifest:bundle.manifest,storage});check();
   const env={};for(const name of ['PATH','HOME','USER','TMPDIR','TEMP','TMP','SystemRoot','USERPROFILE','APPDATA','LOCALAPPDATA','LANG','LC_ALL','HTTP_PROXY','HTTPS_PROXY','NO_PROXY'])if(process.env[name])env[name]=process.env[name];
   if (process.env.FVE_SMOKE && this.manager.bundledMediaKeys?.has(key)) {
@@ -36,7 +47,7 @@ class ExtensionRuntime{
   const child=this.utilityProcess.fork(path.join(__dirname,'extensionWorker.cjs'),[],{env,cwd:directory,stdio:'pipe',serviceName:'ClipCraft extension: '+bundle.manifest.id});
   const job={key,generation:attempt.generation,manifest:bundle.manifest,storage,child,state:'activating',since:Date.now(),subscriptions:new Set(),jobs:new Map(),logs:[]};this.active.set(key,job);if(attempt.operation)this.operations.join(attempt.operation,job);
   job.exited=new Promise(resolve=>child.once('exit',resolve));child.on('message',m=>this.message(job,m));child.on('exit',code=>this.cleanup(job,Error('Extension process exited: '+code)));for(const stream of [child.stdout,child.stderr])stream?.on('data',data=>this.log(job,String(data)));
-  job.ready=this.request(job,{type:'start',manifest:job.manifest,directory,storage,generation:job.generation,entry:path.join(directory,job.manifest.main),...(attempt.operation?{operation:attempt.operation}:{})},this.activationMs,null,attempt.operation?this.operations.signal(attempt.operation):attempt.agentScope?this.agentCommands.signal(attempt.agentScope):undefined,undefined,attempt.agentScope,attempt.streams).then(()=>{check();if(this.active.get(key)!==job)throw Error('Extension activation is no longer active');job.state='running';this.events.ready(job);this.changed();return true;}).catch(e=>{child.kill();this.cleanup(job,e);throw e;});this.changed();return job.ready;
+  job.ready=this.request(job,{type:'start',manifest:job.manifest,directory,storage,generation:job.generation,entry:path.join(directory,job.manifest.main),...(attempt.operation?{operation:attempt.operation}:{})},this.activationMs,null,attempt.operation?this.operations.signal(attempt.operation):attempt.agentScope?this.agentCommands.signal(attempt.agentScope):undefined,undefined,attempt.agentScope,attempt.streams).then(()=>{check();if(this.active.get(key)!==job)throw Error('Extension activation is no longer active');job.state='running';this.events.ready(job);this.changed();return true;}).catch(e=>{if(!job.stopping){child.kill();this.cleanup(job,e);}throw e;});this.changed();return job.ready;
  }
  changed(){
   if(!this.events.closed){
@@ -57,18 +68,55 @@ class ExtensionRuntime{
  diagnostics(){return [...this.status(),...[...(this.history?.values()||[])].filter(row=>!this.active.has(row.key))];}
  remember(job,state,error){this.history??=new Map();this.history.delete(job.key);this.history.set(job.key,{key:job.key,id:job.manifest.id,generation:job.generation,state,time:Date.now(),error:state==='failed'?String(error?.message||error||'Extension failed').slice(0,1000):'',logs:job.logs.slice(-50),events:this.events.stats(job)});while(this.history.size>64)this.history.delete(this.history.keys().next().value);}
  log(job,message,level='info'){const record={level,message:String(message).slice(0,4000),time:Date.now()};job.logs.push(record);if(job.logs.length>100)job.logs.shift();this.manager.development?.record(job.key,level,record.message,'extension');this.changed();}
- request(job,data,ms=300000,owner=null,signal,parentRequest,agentScope,streams=this.requestStreams(owner,parentRequest,data.operation)){
+ activationOwner(job,request){
+  const pending=this.pending.get(request);
+  return pending&&pending.job===job?pending.activation:undefined;
+ }
+ async waitForActivation(key,start,owner,parentRequest,signal){
+  checkAbort(signal);
+  const caller=this.activationOwner(owner,parentRequest);
+  if(caller?.state!=='activating'||this.active.get(caller.key)!==caller)return abortable(start(),signal);
+
+  // A nested host call can suspend the watchdog while activate() awaits another
+  // worker. Check the readiness chain before creating that wait.
+  const paths=[[key]],visited=new Set();
+  while(paths.length){
+   const chain=paths.pop(),target=chain.at(-1);
+   if(target===caller.key){
+    const ids=[caller.key,...chain].map(key=>this.active.get(key)?.manifest.id||key);
+    throw Error('Circular extension activation dependency: '+ids.join(' -> '));
+   }
+   if(visited.has(target))continue;
+   visited.add(target);
+   const job=this.active.get(target);
+   if(job?.state==='activating')for(const next of job.activationWaits?.keys()||[])paths.push([...chain,next]);
+  }
+  const waits=caller.activationWaits??=new Map();
+  waits.set(key,(waits.get(key)||0)+1);
+  try{return await abortable(start(),signal);}
+  finally{
+   const count=waits.get(key);
+   if(count===1)waits.delete(key);
+   else waits.set(key,count-1);
+  }
+ }
+ async request(job,data,ms=300000,owner=null,signal,parentRequest,agentScope,streams=this.requestStreams(owner,parentRequest,data.operation)){
   agentScope??=this.executionScope(owner,parentRequest);
+  const callback=data.type==='invoke'||data.type==='stream-next';
+  const activation=data.type==='start'?job:this.activationOwner(owner,parentRequest);
+  if(callback&&job.state==='activating'&&owner!==job)await this.waitForActivation(job.key,()=>job.ready,owner,parentRequest,signal);
   return new Promise((resolve,reject)=>{
-   if(this.active.get(job.key)!==job){reject(Error('Extension activation is no longer active'));return;}
+   if(this.active.get(job.key)!==job||callback&&job.state!=='running'&&!(owner===job&&job.state==='activating')){
+    reject(Error('Extension activation is no longer active'));return;
+   }
    const aborted=()=>Object.assign(Error('Extension request canceled'),{name:'AbortError'});
    if(signal?.aborted){reject(aborted());return;}
    const id=++this.sequence;
    const cleanup=()=>signal?.removeEventListener('abort',abort);
    const abort=()=>{const pending=this.pending.get(id);if(!pending)return;this.pending.delete(id);clearTimeout(pending.timer);this.cancelRequest(job,id,!!data.operation||!!agentScope||!!data.managedHook);pending.reject(aborted());};
-   const expire=()=>{const pending=this.pending.get(id);this.pending.delete(id);const error=Error('Extension operation timed out');if(data.kind==='view-closed'){clearTimeout(pending?.timer);this.cancelRequest(job,id,false);pending?.reject(error);return;}pending?.reject(error);job.child.kill();this.cleanup(job,error);};
+   const expire=()=>{const pending=this.pending.get(id);this.pending.delete(id);const error=Error('Extension operation timed out');if(data.type==='start'&&job.stopping){pending?.reject(error);return;}if(data.kind==='view-closed'){clearTimeout(pending?.timer);this.cancelRequest(job,id,false);pending?.reject(error);return;}pending?.reject(error);job.child.kill();this.cleanup(job,error);};
    const timer=setTimeout(expire,ms);
-   const pending={job,owner,parentRequest,signal,timer,agentScope,streams,operation:data.operation,managedHook:data.managedHook,hookPoint:data.hookPoint,resume:()=>{pending.timer=setTimeout(expire,ms);},resolve:value=>{cleanup();resolve(value);},reject:error=>{cleanup();reject(error);}};
+   const pending={job,owner,parentRequest,signal,timer,activation,agentScope,streams,operation:data.operation,managedHook:data.managedHook,hookPoint:data.hookPoint,resume:()=>{pending.timer=setTimeout(expire,ms);},resolve:value=>{cleanup();resolve(value);},reject:error=>{cleanup();reject(error);}};
    this.pending.set(id,pending);signal?.addEventListener('abort',abort,{once:true});
    try{job.child.postMessage({...data,id});if(signal?.aborted)abort();}catch(e){clearTimeout(timer);this.pending.delete(id);pending.reject(e);}
   });
@@ -91,9 +139,10 @@ class ExtensionRuntime{
  pauseRequest(job,id,seen=new Set()){const pending=this.pending.get(id);if(!pending)return this.events.pauseDelivery(job,id);if(pending.job!==job||seen.has(id)||seen.size>=128)return ()=>{};seen.add(id);pending.waits=(pending.waits||0)+1;clearTimeout(pending.timer);const resumeParent=pending.owner&&pending.parentRequest?this.pauseRequest(pending.owner,pending.parentRequest,seen):()=>{};let resumed=false;return ()=>{if(resumed)return;resumed=true;resumeParent();if(this.pending.get(id)!==pending)return;pending.waits--;if(pending.waits===0)pending.resume();};}
  async callService(id,method,input,{signal,timeoutMs=300000,owner=null,operation,parentRequest,jobOperation,contract:expectedContract}={}){
   if(this.hostServices.entries.has(id)){matchServiceContract(this.hostServices.entries.get(id).contract,expectedContract);return this.hostServices.call(id,method,input,{signal,timeoutMs,owner,operation,parentRequest,jobOperation});}
-  if(!this.services.has(id))await this.activate('service:'+id,{operation,agentScope:this.executionScope(owner,parentRequest),streams:this.requestStreams(owner,parentRequest,operation)});const service=this.services.get(id);if(!service)throw Error('Service unavailable: '+id);
+  signal||=operation?this.operations.signal(operation):this.requestSignal(owner,parentRequest);
+  if(!this.services.has(id))await this.activate('service:'+id,{operation,agentScope:this.executionScope(owner,parentRequest),streams:this.requestStreams(owner,parentRequest,operation),owner,parentRequest,signal});const service=this.services.get(id);if(!service)throw Error('Service unavailable: '+id);
   matchServiceContract(service.contract,expectedContract);const contract=serviceMethod(service.contract,method,service.contract?copyPayload(input,{label:'Service input'}).value:input);
-  if(operation)this.operations.join(operation,service.job);const result=await this.request(service.job,{type:'invoke',kind:'service',name:service.local,method,input,...(operation?{operation}:{})},timeoutMs,owner,signal||(operation?this.operations.signal(operation):this.requestSignal(owner,parentRequest)),parentRequest);
+  if(operation)this.operations.join(operation,service.job);const result=await this.request(service.job,{type:'invoke',kind:'service',name:service.local,method,input,...(operation?{operation}:{})},timeoutMs,owner,signal,parentRequest);
   if(contract)serviceValue(contract.output,copyPayload(result,{label:'Service result'}).value,'Service result');return result;
  }
 
@@ -157,7 +206,7 @@ class ExtensionRuntime{
   if(method==='services.openStream')return this.streams.open(job,args,operation,parentRequest,signal);
   if(method==='services.next')return this.streams.next(job,args?.id,parentRequest,signal);
   if(method==='services.close')return this.streams.close(job,args?.id,{cancel:args?.cancel===true});
-  if(method==='services.describe'){if(!this.services.has(args.id)&&!this.hostServices.entries.has(args.id))await this.activate('service:'+args.id,{operation,agentScope:this.executionScope(job,parentRequest),streams:this.requestStreams(job,parentRequest,operation)});const entry=this.hostServices.list().find(entry=>entry.id===args.id)||[...this.services].map(([id,s])=>({...s.metadata,id,extensionId:s.job.manifest.id})).find(entry=>entry.id===args.id);if(!entry)throw Error('Service unavailable');return entry;}
+  if(method==='services.describe'){if(!this.services.has(args.id)&&!this.hostServices.entries.has(args.id))await this.activate('service:'+args.id,{operation,agentScope:this.executionScope(job,parentRequest),streams:this.requestStreams(job,parentRequest,operation),owner:job,parentRequest,signal});const entry=this.hostServices.list().find(entry=>entry.id===args.id)||[...this.services].map(([id,s])=>({...s.metadata,id,extensionId:s.job.manifest.id})).find(entry=>entry.id===args.id);if(!entry)throw Error('Service unavailable');return entry;}
   if(method==='services.list')return [...this.hostServices.list(),...[...this.services].map(([id,s])=>({...s.metadata,id,extensionId:s.job.manifest.id}))];
   if(method==='services.call')return this.callService(args.id,args.method,args.input,{owner:job,operation,parentRequest,jobOperation,signal,contract:args.contract});
   if(method==='events.subscribe')return this.events.subscribe(job,args?.name,{replay:args?.replay??false,listener:args?.listener});
@@ -211,22 +260,34 @@ class ExtensionRuntime{
    }catch(error){
     await fs.rm(temp,{force:true}).catch(()=>{});throw error;
    }
-   await this.emit('configuration.changed',{extensionId:job.manifest.id,key,scope:secret?'secrets':'settings',deleted},{source:origin==='user'?{kind:'user'}:{kind:'extension',extensionId:job.manifest.id,...(operation?{operationId:operation.id}:{})},reason:'configuration'});return true;
+   const change={extensionId:job.manifest.id,key,scope:secret?'secrets':'settings',deleted};
+   this.onConfigurationChanged?.(change);
+   await this.emit('configuration.changed',change,{source:origin==='user'?{kind:'user'}:{kind:'extension',extensionId:job.manifest.id,...(operation?{operationId:operation.id}:{})},reason:'configuration'});return true;
   });this.queue=run.catch(()=>{});return run;
  }
- async execute(id,input,{owner=null,operation,parentRequest,key,signal,agentScope=this.executionScope(owner,parentRequest)}={}){const streams=this.requestStreams(owner,parentRequest,operation);if(key)await this.start(key,{automatic:true,operation,agentScope,streams});else if(!this.commands.has(id))await this.activate('command:'+id,{operation,agentScope,streams});const c=this.commands.get(id);if(!c||key&&c.job.key!==key)throw Error('Command unavailable: '+id);if(operation)this.operations.join(operation,c.job);return this.request(c.job,{type:'invoke',kind:'command',name:c.local,input,...(operation?{operation}:{})},300000,owner,signal||(operation?this.operations.signal(operation):this.requestSignal(owner,parentRequest)),parentRequest,agentScope);}
- async activate(event,{operation,agentScope,streams,continueOnError=false}={}){
+ async execute(id,input,{owner=null,operation,parentRequest,key,signal,agentScope=this.executionScope(owner,parentRequest)}={}){
+  const streams=this.requestStreams(owner,parentRequest,operation);
+  signal||=operation?this.operations.signal(operation):this.requestSignal(owner,parentRequest);
+  if(key){
+   if(!await this.waitForActivation(key,()=>this.start(key,{automatic:true,operation,agentScope,streams}),owner,parentRequest,signal))throw Error('Command unavailable: '+id);
+  }else if(!this.commands.has(id))await this.activate('command:'+id,{operation,agentScope,streams,owner,parentRequest,signal});
+  const command=this.commands.get(id);
+  if(!command||key&&command.job.key!==key)throw Error('Command unavailable: '+id);
+  if(operation)this.operations.join(operation,command.job);
+  return this.request(command.job,{type:'invoke',kind:'command',name:command.local,input,...(operation?{operation}:{})},300000,owner,signal,parentRequest,agentScope);
+ }
+ async activate(event,{operation,agentScope,streams,continueOnError=false,owner,parentRequest,signal}={}){
   if(this.shuttingDown)return [];const errors=[];
   for(const row of await (this.manager.extensionRows?.()||this.manager.list()))if(row.enabled&&row.manifest?.main&&((row.manifest.activationEvents||[]).includes(event)||event.startsWith('command:')&&row.manifest.contributes.commands.some(command=>event==='command:'+row.manifest.id+'.'+command.id)||event.startsWith('view:')&&(row.manifest.contributes.views||[]).some(view=>event==='view:'+row.manifest.id+'.'+view.id))&&(await this.trustData())[row.key]){
    // One failing extension must not keep the others that match this event from starting.
-   try{await this.start(row.key,{automatic:true,operation,agentScope,streams});}catch(error){errors.push(error);}
+   try{await this.waitForActivation(row.key,()=>this.start(row.key,{automatic:true,operation,agentScope,streams}),owner,parentRequest,signal);}catch(error){errors.push(error);}
   }if(errors.length&&!continueOnError)throw errors[0];return errors;
  }
  async emit(name,value,options){try{return this.events.publish(name,value,options);}catch(error){this.events.failure(error);return {name,dropped:true};}}
 
  async before(name,input){const results=[];for(const job of [...(this.hooks.get(name)?.values()||[])].sort((a,b)=>a.manifest.id.localeCompare(b.manifest.id))){const result=await this.request(job,{type:'invoke',kind:'hook',name,input});if(result?.cancel)throw Error(String(result.cancel));results.push(result);}return results;}
  cancel(key,operation,generation){const job=this.active.get(key);if(!job||generation!==undefined&&job.generation!==generation)return false;return this.jobsHost.cancel(job,operation);}
- cleanup(job,error=Error('Extension stopped')){if(this.active.get(job.key)!==job)return job.resources;const canceled=/^Extension (request|activation) canceled$/.test(String(error?.message))&&job.state==='activating';if(canceled)job.requestedStop=true;if(!job.requestedStop){job.failure??=error;this.suspended.add(job.key);}if(this.commits?.has(job)){if(!job.commitCleanup){job.state='stopping';this.changed();job.commitCleanup=this.commits.drain(job).then(()=>{delete job.commitCleanup;return this.cleanup(job,error);});}return job.commitCleanup;}if(job.state!=='stopping'&&!canceled)this.suspended.add(job.key);this.remember(job,job.failure?'failed':job.requestedStop?'stopped':'failed',job.failure||error);this.manager.development?.record(job.key,job.requestedStop?'info':'error',job.requestedStop?'Extension stopped.':String(error.message),'lifecycle');this.active.delete(job.key);this.customHooks.stopped(job);this.hostServices.stopped(job);this.jobsHost.stopped(job);this.events.stopped(job);for(const [id,record] of this.canceled)if(record.job===job){clearTimeout(record.timer);this.canceled.delete(id);}this.ui.stopped(job);job.resources=Promise.allSettled([this.streams.stopped(job),this.onStopped?.(job),this.files?.stopped(job),this.queue]);this.retiring??=new Map();this.retiring.set(job.key,job.resources);job.resources.then(()=>{if(this.retiring.get(job.key)===job.resources)this.retiring.delete(job.key);});for(const [id,p] of this.pending)if(p.job===job||p.owner===job){clearTimeout(p.timer);if(p.job!==job)this.cancelRequest(p.job,id,!!p.operation||!!p.agentScope||!!p.managedHook);p.reject(error);this.pending.delete(id);}for(const map of [this.commands,this.services])for(const [id,r] of map)if(r.job===job)map.delete(id);for(const [id,owners] of this.hooks){owners.delete(job.key);if(!owners.size)this.hooks.delete(id);}this.changed();return job.resources;}
+ cleanup(job,error=Error('Extension stopped')){if(this.active.get(job.key)!==job)return job.resources;const canceled=(error?.name==='AbortError'||/^Extension (request|activation) canceled$/.test(String(error?.message)))&&job.state==='activating';if(canceled)job.requestedStop=true;if(!job.requestedStop){job.failure??=error;this.suspended.add(job.key);}if(this.commits?.has(job)){if(!job.commitCleanup){job.state='stopping';this.changed();job.commitCleanup=this.commits.drain(job).then(()=>{delete job.commitCleanup;return this.cleanup(job,error);});}return job.commitCleanup;}if(job.state!=='stopping'&&!canceled)this.suspended.add(job.key);this.remember(job,job.failure?'failed':job.requestedStop?'stopped':'failed',job.failure||error);this.manager.development?.record(job.key,job.requestedStop?'info':'error',job.requestedStop?'Extension stopped.':String(error.message),'lifecycle');this.active.delete(job.key);this.customHooks.stopped(job);this.hostServices.stopped(job);this.jobsHost.stopped(job);this.events.stopped(job);for(const [id,record] of this.canceled)if(record.job===job){clearTimeout(record.timer);this.canceled.delete(id);}this.ui.stopped(job);job.resources=Promise.allSettled([this.streams.stopped(job),this.onStopped?.(job),this.files?.stopped(job),this.queue]);this.retiring??=new Map();this.retiring.set(job.key,job.resources);this.retiringIds??=new Map();this.retiringIds.set(job.key,job.manifest.id);job.resources.then(()=>{if(this.retiring.get(job.key)===job.resources){this.retiring.delete(job.key);this.retiringIds.delete(job.key);}});for(const [id,p] of this.pending)if(p.job===job||p.owner===job){clearTimeout(p.timer);if(p.job!==job)this.cancelRequest(p.job,id,!!p.operation||!!p.agentScope||!!p.managedHook);p.reject(error);this.pending.delete(id);}for(const map of [this.commands,this.services])for(const [id,r] of map)if(r.job===job)map.delete(id);for(const [id,owners] of this.hooks){owners.delete(job.key);if(!owners.size)this.hooks.delete(id);}this.changed();return job.resources;}
  async stop(key,{suspend=true}={}){
   if(suspend)this.suspended.add(key);const attempt=this.starting.get(key);if(attempt)attempt.revoked=true;
   const job=this.active.get(key);if(!job){await attempt?.promise.catch(()=>{});await this.retiring?.get(key);return;}
