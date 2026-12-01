@@ -8,6 +8,70 @@ const content = import('../../shared/pluginContent.mjs');
 const assetName = name => /^assets\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}\.(wav|mp3|ogg|woff2|ttf|otf|cube|png)$/.test(name);
 const contract = import('../../shared/pluginManifest.mjs'),compatibility=import('../../shared/legacyPluginPackage.mjs');
 const COMMAND_CODE_LIMIT=64*1024;
+const propertyName=(key,computed)=>!computed&&key?.type==='Identifier'?key.name:key?.type==='Literal'?String(key.value):undefined;
+const memberName=node=>node?.type==='MemberExpression'?propertyName(node.property,node.computed):undefined;
+const moduleExports=node=>memberName(node)==='exports'&&node.object.type==='Identifier'&&node.object.name==='module';
+const exportObject=node=>moduleExports(node)||node?.type==='Identifier'&&node.name==='exports';
+const activateProperty=node=>exportObject(node?.object)&&memberName(node)==='activate';
+const maybeFunction=node=>!['Literal','ObjectExpression','ArrayExpression','TemplateLiteral','ClassExpression'].includes(node.type);
+const activationInObject=node=>node.properties.some(property=>{
+    if(property.type==='SpreadElement')return true;
+    const name=propertyName(property.key,property.computed);
+    return name===undefined||name==='__proto__'||name==='activate'&&(property.kind==='get'||property.kind!=='set'&&maybeFunction(property.value));
+});
+
+// Reject statically missing exports while leaving re-exports, computed keys and
+// other dynamic CommonJS patterns for the trusted worker's runtime check.
+function mayExportActivation(program){
+    const exportTables=new Map();
+    for(const statement of program.body){
+        const call=statement.expression;
+        if(call?.type==='CallExpression'&&call.callee.name==='__export'&&call.arguments[0]?.type==='Identifier'&&call.arguments[1]?.type==='ObjectExpression'){
+            exportTables.set(call.arguments[0].name,activationInObject(call.arguments[1]));
+        }
+    }
+    const entries=[program];
+    while(entries.length){
+        const node=entries.pop();
+        if(node.type==='AssignmentExpression'&&node.operator==='='){
+            const {left,right}=node;
+            if(moduleExports(left)){
+                if(right.type==='ObjectExpression'){
+                    if(activationInObject(right))return true;
+                }else if(right.type==='CallExpression'&&right.callee.name==='__toCommonJS'&&exportTables.has(right.arguments[0]?.name)){
+                    if(exportTables.get(right.arguments[0].name))return true;
+                }else if(!['FunctionExpression','ArrowFunctionExpression'].includes(right.type)&&maybeFunction(right)){
+                    return true;
+                }
+                entries.push(right);
+                continue;
+            }
+            if(activateProperty(left)){
+                if(maybeFunction(right))return true;
+                entries.push(right);
+                continue;
+            }
+        }
+        if(node.type==='MemberExpression'&&exportObject(node.object)){
+            const name=memberName(node);
+            if(name===undefined||name==='activate'||name==='__proto__')return true;
+            continue;
+        }
+        if(node.type==='CallExpression'&&memberName(node.callee)==='defineProperty'&&node.callee.object.name==='Object'&&exportObject(node.arguments[0])){
+            const name=propertyName(node.arguments[1],true);
+            if(name===undefined||name==='activate')return true;
+            entries.push(...node.arguments.slice(2));
+            continue;
+        }
+        if(exportObject(node)||node.type==='Identifier'&&['module','eval','arguments'].includes(node.name))return true;
+        for(const value of Object.values(node)){
+            if(Array.isArray(value)){
+                for(const child of value)if(child?.type)entries.push(child);
+            }else if(value?.type)entries.push(value);
+        }
+    }
+    return false;
+}
 async function readRegularFile(file,limit,label){
     const stat=await fs.lstat(file);
     if(!stat.isFile()||stat.size>limit)throw Error(label+' must be a regular file within its size limit.');
@@ -133,9 +197,27 @@ async function validateFiles(files, appVersion) {
 }
 // Existing creative payloads retain their byte identity and read-only access.
 // New installs/author builds/development snapshots must also materialize portably.
+function validateMainEntry(bundle){
+    if(!bundle.manifest.main)return;
+    const file=bundle.manifest.main;
+    const source=new TextDecoder('utf-8',{fatal:true}).decode(bundle.files.get(file)).replace(/^#![^\r\n]*/,'');
+    if(!source.trim())throw Error('Executable extension is empty.');
+    const wrapped=require('node:module').wrap(source);
+    try{new (require('node:vm').Script)(wrapped,{filename:file});}
+    catch(error){throw Error('Extension entry must be valid CommonJS: '+error.message);}
+    // An inline source map can account for most of an SDK bundle. The parser
+    // ignores the comment, and sees the same CommonJS wrapper as the worker.
+    // Analyze the function body so the wrapper's parameter names cannot look
+    // like an escape of the export object.
+    let program;
+    try{program=require('acorn').parse(wrapped,{ecmaVersion:'latest'}).body[0].expression;}
+    catch(error){if(error instanceof SyntaxError||error instanceof RangeError)return;throw error;}
+    if(!mayExportActivation(program.body))throw Error('Extension entry must export a named activate(context) function.');
+}
 async function validateIntake(files,appVersion){
     const bundle=await validateFiles(files,appVersion);
-    if(!bundle.manifest.main)assertExtensionPaths([...files.keys()].filter(name=>name==='plugin.json'||name.startsWith('assets/')));
+    if(bundle.manifest.main)validateMainEntry(bundle);
+    else assertExtensionPaths([...files.keys()].filter(name=>name==='plugin.json'||name.startsWith('assets/')));
     return bundle;
 }
-module.exports = { readFolder, readArchive, readRegularFile, validateFiles, validateIntake, fingerprint };
+module.exports = { readFolder, readArchive, readRegularFile, validateFiles, validateIntake, validateMainEntry, fingerprint };

@@ -39,7 +39,9 @@ clipcraft-plugin pack <dist-folder> <new-archive.tgz>
 
 `--template`, `--app-version`, `--json`, `--help` and `--version` are available.
 Strict Node type checks use the SDK's compiler configuration without rewriting
-the author's configuration. A failed build preserves the prior validated output.
+the author's configuration. The compiler and bundler both use the project's
+`paths` aliases. The entry must provide a named `activate` function.
+A failed build preserves the prior validated output.
 Build ownership protects externally modified output. If the SDK publishes a build
 and cannot remove its previous-output backup, it reports success with a warning
 identifying the backup. Packing uses captured validated bytes, enforces the app's
@@ -47,6 +49,7 @@ identifying the backup. Packing uses captured validated bytes, enforces the app'
 only the complete archive. Existing output is never overwritten, including when
 another writer creates the destination while compression is running. Failed
 compression removes private staging without publishing a partial destination.
+Choose a destination on a volume that supports hard links for archive publication.
 Watch rebuilds local output and warns when changed bytes reuse a version; it
 never installs, trusts or activates code. Source-folder development sessions have
 separate temporary trust/settings, captured builds and ordered reload.

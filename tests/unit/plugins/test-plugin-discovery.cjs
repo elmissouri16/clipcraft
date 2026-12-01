@@ -4,7 +4,7 @@ const {PluginManager}=require('../../../electron/plugins/manager.cjs');
 (async()=>{
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'clipcraft-discovery-unit-')),source=path.join(dir,'source'),manager=new PluginManager(path.join(dir,'plugins'),'2.0.0'),checks=[];
  const check=(name,ok)=>{assert.ok(ok,name);checks.push(name);console.log('PASS',name);};
- await fs.mkdir(path.join(source,'dist'),{recursive:true});await fs.writeFile(path.join(source,'plugin.json'),JSON.stringify({id:'test.discovery',name:'Discovery fixture',publisher:'Test',version:'0.1.0',apiVersion:1,main:'dist/extension.cjs',contributes:{commands:[{id:'run',name:'Run'}]}}));await fs.writeFile(path.join(source,'dist/extension.cjs'),'throw Error("Discovery must never evaluate code");');const [row]=await manager.install(source,true);
+ await fs.mkdir(path.join(source,'dist'),{recursive:true});await fs.writeFile(path.join(source,'plugin.json'),JSON.stringify({id:'test.discovery',name:'Discovery fixture',publisher:'Test',version:'0.1.0',apiVersion:1,main:'dist/extension.cjs',contributes:{commands:[{id:'run',name:'Run'}]}}));await fs.writeFile(path.join(source,'dist/extension.cjs'),'exports.activate=()=>{}; throw Error("Discovery must never evaluate code");');const [row]=await manager.install(source,true);
  const originalRead=manager.read.bind(manager);let reads=0;manager.read=async key=>{reads++;return originalRead(key);};
  const [one,two]=await Promise.all([manager.list(),manager.list()]);check('concurrent callers share verification',reads===1);one[0].manifest.name='Mutated consumer';one[0].enabled=false;check('consumers receive independent metadata',two[0].enabled&&two[0].manifest.name==='Discovery fixture');
  await manager.list();check('settled discovery is not cached',reads===2);

@@ -4,6 +4,16 @@ const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:
  await sdk.createPlugin(source,{id:'studio.author',name:'Node author',publisher:'Fixture',template:'extension'});
  const entry=path.join(source,'src/extension.ts'),original=await fs.readFile(entry,'utf8'),config=await fs.readFile(path.join(source,'tsconfig.json'),'utf8');
  assert.equal((await sdk.checkPlugin(source)).typecheck,'passed');const built=await sdk.buildPlugin(source);assert.equal(built.manifest.main,'dist/extension.cjs');checks.push('Node template strictly checks and bundles a persistent activation entry');
+ await fs.writeFile(entry,original.replace('export async function activate','export default async function activate'));
+ await assert.rejects(sdk.checkPlugin(source),error=>error.code==='TYPECHECK_FAILED'&&/activate/.test(error.details));
+ await fs.writeFile(path.join(source,'src/message.ts'),'export const message = "aliased";');
+ const aliased=JSON.parse(config);aliased.compilerOptions.paths={'local-message':['./src/message.ts']};
+ await fs.writeFile(path.join(source,'tsconfig.json'),JSON.stringify(aliased));
+ await fs.writeFile(entry,'import { message } from "local-message"; export function activate() { return message.toUpperCase(); }');
+ const aliasBuild=await sdk.buildPlugin(source);assert.equal(require(path.join(aliasBuild.directory,aliasBuild.manifest.main)).activate(),'ALIASED');
+ await fs.writeFile(path.join(source,'tsconfig.json'),config);
+ await fs.writeFile(entry,original);await sdk.buildPlugin(source);
+ checks.push('named activation and path aliases agree between typechecking and the built entry');
  const marker=path.join(dir,'executed.txt');await fs.writeFile(entry,original+`\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)},'must not execute');\n`);await sdk.checkPlugin(source);await assert.rejects(fs.stat(marker),{code:'ENOENT'});checks.push('author validation does not execute extension code');
  await fs.writeFile(entry,original.replace("await context.log('Extension activated');", "await context.editor.apply({documentId:23,revision:'bad',operations:[]});"));await assert.rejects(sdk.checkPlugin(source),e=>e.code==='TYPECHECK_FAILED'&&e.details.includes('not assignable'));checks.push('invalid SDK transaction shapes fail strict checking');
  await fs.writeFile(entry,original+'\nconst mustBeNumber:number="wrong";\n');await assert.rejects(sdk.buildPlugin(source),e=>e.code==='TYPECHECK_FAILED');checks.push('type errors stop the build before replacing prior output');assert.equal(await fs.readFile(path.join(source,'tsconfig.json'),'utf8'),config);checks.push('generated compiler configuration leaves the author project untouched');

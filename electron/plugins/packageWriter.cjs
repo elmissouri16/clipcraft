@@ -13,10 +13,12 @@ async function writePackage(bundle,target,{signal,requireTgz=true}={}){
   // Mixing a numeric fd with manual FileHandle.close masked cap errors as EBADF.
   await pipeline(tar.c({cwd:stage,gzip:true,portable:true},[...bundle.files.keys()]),cap,createWriteStream(archive,{flags:'wx'}),{signal});
   signal?.throwIfAborted();
-  // A hard link publishes atomically and never overwrites. Volumes without hard links (FAT, exFAT,
-  // some network shares) get an exclusive copy, which still refuses an existing destination.
+  // A hard link publishes atomically and never overwrites.
   try{await fs.link(archive,target);}
-  catch(error){if(!require('../system/hardLinks.cjs').hardLinkUnsupported(error))throw error;await fs.copyFile(archive,target,require('node:fs').constants.COPYFILE_EXCL);}
+  catch(error){
+   if(!require('../system/hardLinks.cjs').hardLinkUnsupported(error))throw error;
+   throw Object.assign(Error('This volume cannot publish a complete archive without overwriting other files. Choose a destination on a volume that supports hard links.'),{code:'ATOMIC_PUBLICATION_UNAVAILABLE'});
+  }
   return {path:target,bytes:total,key:bundle.key};
  }finally{await fs.rm(stage,{recursive:true,force:true});if(publication)await fs.rm(publication,{recursive:true,force:true});}
 }

@@ -1,5 +1,5 @@
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
-const {readFolder,readArchive,readRegularFile,validateFiles,validateIntake}=require('../../../electron/plugins/package.cjs');
+const {readFolder,readArchive,readRegularFile,validateFiles,validateIntake,validateMainEntry}=require('../../../electron/plugins/package.cjs');
 const {assertExtensionPaths,extensionDirectory,EXTENSION_LIMITS}=require('../../../shared/pluginExtensionFiles.cjs');
 const {templateFiles}=require('./templates.cjs');
 const schema=import('../../../shared/pluginManifest.mjs');
@@ -22,18 +22,17 @@ async function createPlugin(directory,{id,name,publisher,template='extension'}={
  try{for(const [file,source] of Object.entries(files)){const target=path.join(stage,file);await fs.mkdir(path.dirname(target),{recursive:true});await fs.writeFile(target,source,{flag:'wx'});}await fs.rename(stage,root);}finally{await fs.rm(stage,{recursive:true,force:true});}
  return {directory:root,template,id};
 }
-async function analyzeBundle(bundle){
+function requireAuthorable(bundle){
  if(bundle.manifest.legacyExecutable)fail('MIGRATION_REQUIRED','This historical executable package cannot be authored or run. Rebuild it as a Node extension.');
- if(bundle.manifest.main){const source=bundle.files.get(bundle.manifest.main).toString('utf8');await require('esbuild').transform(source,{loader:'js',platform:'node',target:'node20',logLevel:'silent'});}
  return bundle;
 }
 async function inspectPlugin(source,{appVersion=APP_VERSION}={}){
- try{const stat=await fs.lstat(source),bundle=await validateFiles(await(stat.isDirectory()?readFolder(source):readArchive(source)),appVersion);if(!bundle.manifest.legacyExecutable)await analyzeBundle(bundle);return {key:bundle.key,manifest:bundle.manifest,files:[...bundle.files.keys()],migrationRequired:!!bundle.manifest.legacyExecutable};}catch(error){if(error instanceof ToolError)throw error;fail('VALIDATION_FAILED',error.message);}
+ try{const stat=await fs.lstat(source),bundle=await validateFiles(await(stat.isDirectory()?readFolder(source):readArchive(source)),appVersion);if(!bundle.manifest.legacyExecutable)validateMainEntry(bundle);return {key:bundle.key,manifest:bundle.manifest,files:[...bundle.files.keys()],migrationRequired:!!bundle.manifest.legacyExecutable};}catch(error){if(error instanceof ToolError)throw error;fail('VALIDATION_FAILED',error.message);}
 }
 async function validatePlugin(source,{appVersion=APP_VERSION}={}){
  try{
   const stat=await fs.lstat(source),files=await(stat.isDirectory()?readFolder(source):readArchive(source));
-  const bundle=await analyzeBundle(await validateIntake(files,appVersion));
+  const bundle=requireAuthorable(await validateIntake(files,appVersion));
   return {key:bundle.key,manifest:bundle.manifest,files:[...bundle.files.keys()]};
  }catch(error){if(error instanceof ToolError)throw error;fail('VALIDATION_FAILED',error.message);}
 }
@@ -51,14 +50,16 @@ async function checkSource(directory,appVersion){
  const root=await workspace(directory),manifest=await manifestAt(root,appVersion);
  const {contentAssets}=await import('../../../shared/pluginContent.mjs'),assets=contentAssets(manifest);
  try{assertExtensionPaths(['plugin.json',...assets.keys()]);}catch(error){fail('VALIDATION_FAILED',error.message);}
- let typecheck='not-needed';
+ let typecheck='not-needed',aliases;
  if(manifest.main){
   await regular(path.join(root,'src/extension.ts'));
   const result=await require('./nodeCheck.cjs').checkNodeExtension(root,__dirname);
   if(result.code!==0)fail('TYPECHECK_FAILED','TypeScript check failed for extension.ts.',result.text);
-  typecheck='passed';
+  typecheck='passed';aliases=result.aliases;
  }
- return {root,manifest,typecheck,assets,files:new Map([['plugin.json',Buffer.from(JSON.stringify(manifest,null,2)+'\n')]])};
+ const formatted=JSON.stringify(manifest,null,2)+'\n';
+ const bytes=Buffer.from(Buffer.byteLength(formatted)<=256*1024?formatted:JSON.stringify(manifest));
+ return {root,manifest,typecheck,aliases,assets,files:new Map([['plugin.json',bytes]])};
 }
 async function collectNodeAssets(root,files){
  const base=path.join(root,'src','assets');let stat;try{stat=await fs.lstat(base);}catch(error){if(error.code==='ENOENT')return;throw error;}if(!stat.isDirectory()||stat.isSymbolicLink())fail('INVALID_FILE','Node assets must be a regular directory.');
@@ -91,51 +92,81 @@ async function collectDeclaredAssets(root,assets,files,readErrorCode){
  }
 }
 async function collect(directory,appVersion){
- const {root,manifest,typecheck,assets,files}=await checkSource(directory,appVersion);
- if(manifest.main){const result=await require('esbuild').build({absWorkingDir:await fs.realpath(root),entryPoints:['src/extension.ts'],bundle:true,write:false,platform:'node',format:'cjs',target:'node20',sourcemap:'inline',sourcesContent:true,logLevel:'silent'});files.set(manifest.main,result.outputFiles[0].contents);await collectNodeAssets(root,files);}
+ const {root,manifest,typecheck,aliases,assets,files}=await checkSource(directory,appVersion);
+ if(manifest.main){const result=await require('esbuild').build({absWorkingDir:await fs.realpath(root),entryPoints:['src/extension.ts'],bundle:true,write:false,platform:'node',format:'cjs',target:'node20',tsconfigRaw:{compilerOptions:{paths:aliases}},sourcemap:'inline',sourcesContent:true,logLevel:'silent'});files.set(manifest.main,result.outputFiles[0].contents);await collectNodeAssets(root,files);}
  await collectDeclaredAssets(root,assets,files,'BUILD_FAILED');
  try{const bundle=await validateIntake(files,appVersion);return {root,bundle,typecheck};}catch(error){if(error instanceof ToolError)throw error;fail('VALIDATION_FAILED',error.message);}
 }
+const buildMarker='.clipcraft-build.json',publicationJournal='.clipcraft-build-publish.json';
+async function outputKey(directory){
+ try{await fs.lstat(directory);}catch(error){if(error.code==='ENOENT')return null;throw error;}
+ const files=await readFolder(directory),manifest=JSON.parse(files.get('plugin.json'));
+ return (await validateFiles(files,manifest.minClipcraftVersion||APP_VERSION)).key;
+}
+async function writeBuildRecord(file,data){
+ const temp=file+'.'+crypto.randomUUID()+'.tmp';
+ try{await fs.writeFile(temp,JSON.stringify(data)+'\n',{flag:'wx'});await fs.rename(temp,file);}
+ finally{await fs.rm(temp,{force:true});}
+}
+async function recoverPublication(root){
+ const journal=path.join(root,publicationJournal),marker=path.join(root,buildMarker),output=path.join(root,'dist');let record;
+ try{record=JSON.parse(await readRegularFile(journal,8192,'Build publication journal'));}
+ catch(error){if(error.code==='ENOENT')return;throw error;}
+ const fingerprint=key=>typeof key==='string'&&/^[a-f0-9]{64}$/.test(key);
+ if(record?.version!==1||!fingerprint(record.next)||record.previous!==null&&!fingerprint(record.previous)||
+ !/^\.clipcraft-stage-[A-Za-z0-9]+$/.test(record.stage)||!/^\.clipcraft-backup-[a-f0-9-]{36}$/.test(record.backup))
+  fail('OUTPUT_EXISTS','Cannot recover the previous SDK publication safely. Inspect the saved build journal.');
+ const stage=path.join(root,record.stage),backup=path.join(root,record.backup);
+ const key=await outputKey(output).catch(()=>false);
+ const backupKey=await outputKey(backup).catch(()=>false);
+ if(key===record.next)await writeBuildRecord(marker,{version:1,key});
+ else if(key===null&&record.previous&&backupKey===record.previous){
+  await fs.rename(backup,output);
+  await writeBuildRecord(marker,{version:1,key:record.previous});
+ }else if(key!==record.previous)fail('OUTPUT_EXISTS','dist was changed during an interrupted SDK publication. Move it aside to recover the previous build.');
+ if(await outputKey(stage).catch(()=>false)===record.next)await fs.rm(stage,{recursive:true,force:true});
+ if(key===record.next&&record.previous&&backupKey===record.previous)await fs.rm(backup,{recursive:true,force:true});
+ await fs.rm(journal,{force:true});
+}
 async function publishPlugin(directory,{appVersion=APP_VERSION}={}){
- const {root,bundle,typecheck}=await collect(directory,appVersion),output=path.join(root,'dist'),marker=path.join(root,'.clipcraft-build.json');
- let exists=false;
- try{await fs.lstat(output);exists=true;}catch(error){if(error.code!=='ENOENT')throw error;}
- if(exists){
+ await recoverPublication(directory);
+ const {root,bundle,typecheck}=await collect(directory,appVersion),output=path.join(root,'dist'),marker=path.join(root,buildMarker),journal=path.join(root,publicationJournal);
+ const previous=await outputKey(output).catch(()=>false);
+ if(previous!==null){
   let owned=false;
-  try{
-   const metadata=await readJson(marker);
-   if(metadata.version===1){
-    const files=await readFolder(output);
-    // Validate the previous output against its own minimum. The requested
-    // host version applies only to the new build.
-    const previous=JSON.parse(files.get('plugin.json'));
-    owned=(await validateFiles(files,previous.minClipcraftVersion||APP_VERSION)).key===metadata.key;
-   }
-  }catch{}
+  try{const metadata=await readJson(marker);owned=!!previous&&metadata.version===1&&metadata.key===previous;}catch{}
   if(!owned)fail('OUTPUT_EXISTS','dist is not an unchanged SDK build. Move it aside before building.');
  }
  const stage=await fs.mkdtemp(path.join(root,'.clipcraft-stage-')),backup=path.join(root,'.clipcraft-backup-'+crypto.randomUUID());
- const temp=marker+'.'+crypto.randomUUID()+'.tmp';
- let moved=false,published=false,warning;
+ let moved=false,published=false,keepRecovery=false,warning;
  try{
   for(const [file,bytes] of bundle.files){await fs.mkdir(path.dirname(path.join(stage,file)),{recursive:true});await fs.writeFile(path.join(stage,file),bytes,{flag:'wx'});}
-  await fs.writeFile(temp,JSON.stringify({version:1,key:bundle.key})+'\n',{flag:'wx'});
-  if(exists){await fs.rename(output,backup);moved=true;}
+  await writeBuildRecord(journal,{version:1,next:bundle.key,previous,stage:path.basename(stage),backup:path.basename(backup)});
   try{
+   if(previous){
+    await fs.rename(output,backup);moved=true;
+    if(await outputKey(backup).catch(()=>false)!==previous)fail('OUTPUT_EXISTS','dist changed while the SDK was building. The previous output was preserved.');
+   }else if(await outputKey(output).catch(()=>false)!==null)fail('OUTPUT_EXISTS','dist appeared while the SDK was building.');
    await fs.rename(stage,output);published=true;
-   await fs.rename(temp,marker);
+   await writeBuildRecord(marker,{version:1,key:bundle.key});
   }catch(error){
-   if(published)await fs.rename(output,stage);
-   if(moved)await fs.rename(backup,output);
+   try{
+    if(published)await fs.rename(output,stage);
+    if(moved)await fs.rename(backup,output);
+   }catch{keepRecovery=true;}
    throw error;
   }
   if(moved){
-   try{await fs.rm(backup,{recursive:true,force:true});}
-   catch(error){warning=`Build published, but the previous output at ${backup} could not be removed: ${error.message}`;}
+   try{
+    if(await outputKey(backup).catch(()=>false)!==previous)throw Error('Previous output changed');
+    await fs.rm(backup,{recursive:true,force:true});
+   }catch(error){warning=`Build published, but the previous output at ${backup} was preserved: ${error.message}`;}
   }
  }finally{
-  await fs.rm(temp,{force:true});
-  await fs.rm(stage,{recursive:true,force:true});
+  if(!keepRecovery){
+   await fs.rm(journal,{force:true});
+   await fs.rm(stage,{recursive:true,force:true});
+  }
  }
  return {directory:output,key:bundle.key,manifest:bundle.manifest,files:[...bundle.files.keys()],typecheck,...(warning?{warning}:{})};
 }
@@ -145,7 +176,7 @@ async function buildPlugin(directory,options={}){
  try{await handle.writeFile(JSON.stringify({pid:process.pid})+'\n');return await publishPlugin(root,options);}finally{await handle.close();await fs.rm(lock,{force:true});}
 }
 async function packPlugin(source,output,{appVersion=APP_VERSION}={}){
- const bundle=await analyzeBundle(await validateIntake(await readFolder(source),appVersion));
+ const bundle=requireAuthorable(await validateIntake(await readFolder(source),appVersion));
  // Share the host's compressed-byte cap, captured buffers and exclusive atomic
  // publication. Keep the SDK's existing support for arbitrary output suffixes.
  try{await require('../../../electron/plugins/packageWriter.cjs').writePackage(bundle,path.resolve(output),{requireTgz:false});}

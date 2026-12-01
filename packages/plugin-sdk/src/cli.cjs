@@ -21,8 +21,8 @@ async function watch(root,options){
   const wanted=new Set([root]);const scan=dir=>{if(!fs.existsSync(dir)||!fs.lstatSync(dir).isDirectory()||fs.lstatSync(dir).isSymbolicLink())return;wanted.add(dir);for(const item of fs.readdirSync(dir,{withFileTypes:true}))if(item.isDirectory())scan(path.join(dir,item.name));};scan(path.join(root,'src'));
   for(const [dir,watcher] of watchers)if(!wanted.has(dir)){watcher.close();watchers.delete(dir);}
   for(const dir of wanted)if(!watchers.has(dir)){
-   const watcher=fs.watch(dir,(_event,file)=>{if(dir===root&&!['plugin.json','tsconfig.json','src'].includes(String(file)))return;clearTimeout(timer);timer=setTimeout(()=>{try{refresh();}catch(error){diagnostic(error,options.json);}rebuild();},150);});
-   watcher.on('error',error=>diagnostic(error,options.json));watchers.set(dir,watcher);
+   const watcher=fs.watch(dir,(_event,file)=>{if(dir===root&&!['plugin.json','tsconfig.json','src'].includes(String(file)))return;clearTimeout(timer);timer=setTimeout(()=>{try{refresh();}catch(error){failWatch(error);return;}rebuild();},150);});
+   watcher.on('error',failWatch);watchers.set(dir,watcher);
   }
  };
  const rebuild=async()=>{
@@ -46,7 +46,8 @@ async function watch(root,options){
   }finally{busy=false;if(pending){pending=false;rebuild();}}
  };
  const close=()=>{closed=true;clearTimeout(timer);clearTimeout(retry);for(const watcher of watchers.values())watcher.close();};
- refresh();
+ const failWatch=error=>{if(closed)return;close();diagnostic(error,options.json);process.exitCode=1;};
+ try{refresh();}catch(error){failWatch(error);return;}
  process.once('SIGINT',close);process.once('SIGTERM',close);
  await rebuild();if(!closed)output({event:'watching',directory:root,message:'Watching src/ and plugin.json; editor windows remain untouched.'},options.json);
 }

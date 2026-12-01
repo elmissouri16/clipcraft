@@ -12,6 +12,7 @@ const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:
   for(const child of Object.keys(manifest.dependencies||{}))await copyDependency(child,folder);
  };
  await copyDependency('tar',root);
+ await copyDependency('acorn',root);
  await fs.mkdir(path.join(source,'dist'),{recursive:true});await fs.mkdir(path.join(source,'assets'));
  await fs.writeFile(path.join(source,'plugin.json'),JSON.stringify({id:'studio.asar',name:'ASAR proof',publisher:'Test',version:'0.1.0',apiVersion:1,main:'dist/extension.cjs',contributes:{commands:[{id:'hello',name:'Hello'}],views:[{id:'panel',name:'Archived view'}]}}));
  await fs.writeFile(path.join(source,'dist/extension.cjs'),`exports.activate=async c=>{
@@ -27,7 +28,7 @@ const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:
   const label=missingPreload?'missing-preload':'complete',archive=path.join(dir,label+'.asar');if(missingPreload)await fs.unlink(path.join(payload,'electron/plugins/extensionViewPreload.cjs'));await archiveTool.createPackage(payload,archive);
   const directory=path.join(dir,label);await fs.mkdir(directory);const config=path.join(directory,'config.json');await fs.writeFile(config,JSON.stringify({directory,archive,source,missingPreload}));
   const env={...process.env};delete env.NODE_PATH;delete env.NODE_OPTIONS;delete env.ELECTRON_RUN_AS_NODE;
-  const child=spawn(process.env.ELECTRON_BIN||require('electron'),['--user-data-dir='+path.join(directory,'user-data'),runner,config],{cwd:directory,env,detached:process.platform!=='win32',stdio:['ignore','pipe','pipe']});let log='',timedOut=false;child.stdout.on('data',chunk=>log+=chunk);child.stderr.on('data',chunk=>log+=chunk);
+  const child=spawn(process.env.ELECTRON_BIN||require('electron'),['--use-mock-keychain','--password-store=basic','--user-data-dir='+path.join(directory,'user-data'),runner,config],{cwd:directory,env,detached:process.platform!=='win32',stdio:['ignore','pipe','pipe']});let log='',timedOut=false;child.stdout.on('data',chunk=>log+=chunk);child.stderr.on('data',chunk=>log+=chunk);
   const timer=setTimeout(()=>{timedOut=true;if(process.platform==='win32'){const killer=spawn('taskkill',['/pid',String(child.pid),'/T','/F'],{stdio:'ignore'});killer.on('error',()=>child.kill());killer.on('exit',code=>{if(code)child.kill();});}else try{process.kill(-child.pid,'SIGKILL');}catch{child.kill();}},60000);
   const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);}).finally(()=>clearTimeout(timer));await fs.writeFile(path.join(directory,'runtime.log'),log);assert.equal(timedOut,false,directory+'\n'+log);assert.equal(code,0,directory+'\n'+log);
   const result=JSON.parse(await fs.readFile(path.join(directory,'result.json')));assert.ok(result.ok);assert.equal(result.missingPreload,missingPreload);assert.equal(result.userData,path.join(directory,'user-data'));assert.equal(result.nodePath,null);assert.equal(result.noSandbox,false);results.push({label,archive,sha256:crypto.createHash('sha256').update(await fs.readFile(archive)).digest('hex'),result});

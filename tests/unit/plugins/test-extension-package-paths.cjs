@@ -4,7 +4,7 @@ const {extensionFile,assertExtensionPaths}=require('../../../shared/pluginExtens
 const {readFolder,readArchive,validateFiles,validateIntake}=require('../../../electron/plugins/package.cjs');
 const {PluginManager}=require('../../../electron/plugins/manager.cjs');
 const manifest=Buffer.from(JSON.stringify({id:'test.portable',name:'Portable fixture',publisher:'Test',version:'0.1.0',apiVersion:1,main:'dist/extension.cjs'}));
-const main=Buffer.from('throw Error("Validation and installation must not execute code");');
+const main=Buffer.from('exports.activate=()=>{}; throw Error("Validation and installation must not execute code");');
 const files=extra=>new Map([['plugin.json',manifest],['dist/extension.cjs',main],...extra]);
 const {archive}=require('../../fixtures/pluginArchive.cjs');
 const pax=(key,value)=>{let record='',length=0;do{length=Buffer.byteLength(record);record=`${length} ${key}=${value}\n`;}while(Buffer.byteLength(record)!==length);return Buffer.from(record);};
