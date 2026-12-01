@@ -30,9 +30,9 @@ async function installBundledMedia(manager, directory, report = message => conso
     // Keep a user's removal, recovery, or replacement across application updates.
     const other = rows.some(row => row.manifest?.id === manifest.id && row.key !== key && row.key !== previous?.key && row.enabled);
     if ((!installed[vendor] || previous && !previous.recovered && !previous.removing) && !other && !existing?.recovered && !existing?.removing) {
-      if (!existing) await manager.install(folder, true, {requiredKey:key});
-      if (!existing || existing.enabled) await manager.extensions.trust(key);
-      if (!existing && previous && !previous.enabled) await manager.setEnabled(key, false);
+      const enabled = existing?.enabled ?? previous?.enabled ?? true;
+      if (!existing) await manager.install(folder, true, {requiredKey:key,enabled});
+      if (enabled) await manager.extensions.trust(key);
     }
     installed[vendor] = key;
     const tmp = receipt + '.' + randomUUID();

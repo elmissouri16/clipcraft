@@ -76,14 +76,15 @@ async function search(fetchImpl, key, { kind = 'photo', q = '', category = '', o
   }
   const d = await res.json();
   const results = (d.hits || []).map((h) => mapHit(kind, h)).filter((r) => hostOk(r.url) && (!r.thumb || hostOk(r.thumb)));
-  const data = { results, total: d.totalHits || 0, page, pages: Math.max(1, Math.ceil((d.totalHits || 0) / 30)) };
+  const data = { results, total: d.totalHits || 0, page: Number(params.get('page')), pages: Math.min(50, Math.max(1, Math.ceil((d.totalHits || 0) / 30))) };
   cache.set(cacheKey, { at: Date.now(), data });
   return data;
 }
 
-async function fetchFile(fetchImpl, url, out, max) {
+async function fetchFile(fetchImpl, url, out, max, verify) {
   const res = await fetchImpl(url);
   if (!res.ok) throw new Error(`Download failed (${res.status}).`);
+  if (/^text\/html\b/i.test(res.headers.get('content-type') || '')) throw Error('The server did not send a media file.');
   if (res.url && !hostOk(res.url)) throw new Error('The download was redirected to an unknown site.');
   if (Number(res.headers.get('content-length') || 0) > max) throw new Error('The file is too large.');
   if (!res.body) throw Error('The downloaded file is empty.');
@@ -96,18 +97,31 @@ async function fetchFile(fetchImpl, url, out, max) {
       done(size > max ? Error('The file is too large.') : null, chunk);
     }}), fs.createWriteStream(temp, {flags:'wx'}));
     if (size < 100) throw Error('The downloaded file is not valid.');
+    if (verify && !await verify(temp)) throw Error('The server did not send an image.');
     await fs.promises.rename(temp, out);
     return out;
   } finally { await fs.promises.rm(temp, {force:true}); }
 }
 
 // Thumbnail of a search result, cached on disk (the page shows local files only).
+async function isImage(file) {
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const header = Buffer.alloc(12);
+    const {bytesRead} = await handle.read(header, 0, header.length, 0);
+    if (bytesRead !== header.length) return false;
+    return header.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))
+      || header.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+      || (header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP')
+      || /^GIF8[79]a$/.test(header.toString('ascii', 0, 6));
+  } finally { await handle.close(); }
+}
 async function thumbnail(fetchImpl, dir, url) {
   if (!hostOk(url)) throw new Error('Unknown thumbnail address.');
   const ext = /\.png(\?|$)/i.test(url) ? 'png' : 'jpg';
   const out = path.join(dir, 'thumbs', `${crypto.createHash('sha1').update(url).digest('hex')}.${ext}`);
-  if (fs.existsSync(out)) return out;
-  return fetchFile(fetchImpl, url, out, 5 * 1024 * 1024);
+  try { if (await isImage(out)) return out; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  return fetchFile(fetchImpl, url, out, 5 * 1024 * 1024, isImage);
 }
 
 // Downloads (once) a photo or video from search() into dir/pixabay; returns the file path.

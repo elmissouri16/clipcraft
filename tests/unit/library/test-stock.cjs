@@ -13,7 +13,11 @@ const file = (bytes, url) => ({ ok: true, status: 200, url, headers: { get: () =
 const fakeFetch = async (url) => {
   calls.push(url);
   const u = new URL(url);
-  if (u.hostname === 'cdn.pixabay.com') return file(Buffer.alloc(2000, 7), url);
+  if (u.hostname === 'cdn.pixabay.com') {
+    const bytes = Buffer.alloc(2000, 7);
+    if (u.pathname.endsWith('.jpg')) Buffer.from([0xff, 0xd8, 0xff]).copy(bytes);
+    return file(bytes, url);
+  }
   if (u.searchParams.get('key') !== KEY) return json('[ERROR 400] "key" is wrong or missing.', 400);
   if (u.pathname.endsWith('/videos/')) {
     return json({ totalHits: 45, hits: [{ id: 11, pageURL: 'https://pixabay.com/videos/id-11/', duration: 12, user: 'Ann', tags: 'sea',

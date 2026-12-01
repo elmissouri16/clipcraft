@@ -55,7 +55,7 @@ function Search({kind, source, choices, choose, navigation, browserMemory, categ
       if (value.error) throw Error(value.error);
       setResult(old => ({...value, results:page === 1 ? value.results : [...old.results,...value.results], loading:false}));
     } catch (e) {
-      if (current === seq.current) setResult({results:[], loading:false, error:e.message});
+      if (current === seq.current) setResult(old => ({...old, loading:false, error:e.message, retryPage:page}));
     }
   };
   useEffect(() => {
@@ -84,14 +84,14 @@ function Search({kind, source, choices, choose, navigation, browserMemory, categ
       <p>{t('stock.configure_provider',{name:source.name})}</p>
       <button className="btn btn-sm btn-primary" onClick={() => onOpenSettings?.('plugins:' + source.key)}>{t('settings.add_api_key')}</button>
     </div> : <>
-      {result.error && <div className="lib-error"><WifiOff size={15}/><span>{result.error}</span><button className="btn btn-sm" onClick={() => load(1)}>{t('audio.retry')}</button></div>}
+      {result.error && <div className="lib-error"><WifiOff size={15}/><span>{result.error}</span><button className="btn btn-sm" onClick={() => load(result.retryPage)}>{t('audio.retry')}</button></div>}
       {children(result.results)}
       {result.loading && <div className="lib-loading"><Loader2 size={16} className="spin"/>{t('settings.loading')}</div>}
       {!result.loading && !result.error && !result.results.length && <div className="browser-empty">
         <p>{t('stock.no_matches_on_source_with_filters',{source:source.name})}</p>
         {source.attribution && licenses === 'cc0' && <button className="btn btn-sm" onClick={() => patch({licenses:'attribution'})}>{t('audio.include_credit_required_media')}</button>}
       </div>}
-      {!result.loading && result.page < result.pages && !!result.results.length && <button className="btn btn-ghost btn-sm lib-more" onClick={() => load(result.page + 1)}>{t('audio.load_more')}</button>}
+      {!result.loading && !result.error && result.page < result.pages && !!result.results.length && <button className="btn btn-ghost btn-sm lib-more" onClick={() => load(result.page + 1)}>{t('audio.load_more')}</button>}
     </>}
     {source.notice === 'openverse' ? <OpenverseNotice/> : source.notice && <p className="lib-note">{t(source.notice)}</p>}
   </>;

@@ -21,21 +21,17 @@ exports.activate = async function activate(context) {
     },
     async search(input, {signal}) {
       const preset = SOUNDZA_TAGS.find(([id]) => id === input.categoryId)?.[1] || {};
-      return client.search(request(signal), await key(), {...preset, ...input, q:input.q || preset.q || ''});
+      return client.search(fetch, await key(), {...preset, ...input, q:input.q || preset.q || ''}, signal);
     },
     async preview({item}, {signal}) {
-      const file = item.previewUrl ? await client.preview(request(signal), cache, item) : await client.download(request(signal), cache, item, await key());
+      const file = item.previewUrl ? await client.preview(fetch, cache, item, signal) : await client.download(fetch, cache, item, await key(), signal);
       return {path:file};
     },
     async download({item}, {signal}) {
-      const file = await client.download(request(signal), cache, item, await key());
+      const file = await client.download(fetch, cache, item, await key(), signal);
       const artifact = await context.media.import({path:file, name:item.title + path.extname(file)});
       return {artifact, credit:{title:item.title, creator:item.creator, license:item.license, licenseName:item.licenseName, licenseUrl:item.licenseUrl, landing:item.landing, providerName:'Soundza', line:client.creditLine(item)}};
     },
   });
   await context.ui.registerIntegration({id:'media', title:'Soundza', point:'media.sources', service:'catalog', order:30});
 };
-
-function request(signal) {
-  return (url, options = {}) => fetch(url, {...options, signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal});
-}

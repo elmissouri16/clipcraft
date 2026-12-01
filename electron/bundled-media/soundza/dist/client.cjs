@@ -33,22 +33,24 @@ const STYLES = ['retro', 'cartoon'];
 // Bounded retry on transient answers (429 rate limit, 503 busy), honouring Retry-After.
 // Capacity blips get another chance, with a short wait for the interactive picker.
 const MAX_ATTEMPTS = 3;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const {setTimeout: sleep} = require('node:timers/promises');
 
 async function fetchRetry(fetchImpl, url, opts) {
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    opts.signal?.throwIfAborted();
     let res;
     try {
       res = await fetchImpl(url, opts);
     } catch (e) {
+      if (e.name === 'AbortError' || opts.signal?.aborted) throw e;
       if (attempt === MAX_ATTEMPTS) throw new Error('No internet connection.');
-      await sleep(1200 * attempt);
+      await sleep(1200 * attempt, undefined, {signal:opts.signal});
       continue;
     }
     if (res.ok || (res.status !== 429 && res.status !== 503) || attempt === MAX_ATTEMPTS) return res;
     const ra = Number.parseInt(res.headers?.get?.('retry-after'), 10);
     const wait = Number.isFinite(ra) && ra >= 0 ? Math.min(ra, 15) * 1000 : Math.min(6000, 1500 * 2 ** (attempt - 1));
-    if (wait > 0) await sleep(wait);
+    if (wait > 0) await sleep(wait, undefined, {signal:opts.signal});
   }
   throw new Error('Soundza did not answer.');
 }
@@ -101,7 +103,7 @@ function mapSound(s) {
 }
 
 // opts: { q, goodFor, category, style, type, page }. Returns { results, total, page, pages }.
-async function search(fetchImpl, key, { q = '', goodFor = '', category = '', style = '', type = 'sound_effect', page = 1 } = {}) {
+async function search(fetchImpl, key, { q = '', goodFor = '', category = '', style = '', type = 'sound_effect', page = 1 } = {}, signal) {
   if (!key) throw new Error('Add your free Soundza API key in Settings to search sound effects.');
   const params = new URLSearchParams({ per_page: String(PER_PAGE), page: String(Math.max(1, Math.min(25, page | 0))) });
   params.set('type', TYPES.includes(type) ? type : 'sound_effect');
@@ -112,21 +114,21 @@ async function search(fetchImpl, key, { q = '', goodFor = '', category = '', sty
   if (STYLES.includes(style)) params.set('style', style);
   if (!query && !params.has('good_for') && !params.has('category') && !params.has('style')) params.set('q', 'whoosh');
   const res = await fetchRetry(fetchImpl, `${API}/sounds/search?${params}`, {
-    headers: { Accept: 'application/json', Authorization: `Bearer ${key}`, 'User-Agent': 'ClipCraft' },
+    signal, headers: { Accept: 'application/json', Authorization: `Bearer ${key}`, 'User-Agent': 'ClipCraft' },
   });
   if (!res.ok) throw await apiError(res);
   const d = await res.json().catch(() => null);
   if (!d || !Array.isArray(d.sounds)) throw new Error('Soundza sent an answer ClipCraft could not read.');
   const results = d.sounds.filter((s) => s && s.id && /^[\w-]{1,100}$/.test(String(s.id))).map(mapSound);
-  const p = Number(d.page) || page;
+  const p = Number(params.get('page'));
   // next_page is a full URL on every page but the last: pages = "one more" while it is set,
   // the same convention the MyInstants search uses.
-  return { results, total: Number(d.total_results) || results.length, page: p, pages: d.next_page ? p + 1 : p };
+  return { results, total: Number(d.total_results) || results.length, page: p, pages: d.next_page && p < 25 ? p + 1 : p };
 }
 
 // Downloads (once) a search result into dir/soundza, keyed by the sound's id: later adds of
 // the same sound reuse the file without another request, as Soundza's guidelines ask.
-async function download(fetchImpl, dir, item, key) {
+async function download(fetchImpl, dir, item, key, signal) {
   if (!key) throw new Error('Add your free Soundza API key in Settings to download sounds.');
   const rawId = String(item?.rawId || String(item?.id || '').replace(/^soundza-/, ''));
   if (!/^[\w-]{1,100}$/.test(rawId)) throw new Error('This sound cannot be downloaded.');
@@ -139,7 +141,7 @@ async function download(fetchImpl, dir, item, key) {
   // The signed target is deliberately not host-pinned: it is a one-off link Soundza itself
   // issued for this sound, fetched with the user's key, and its host is theirs to choose.
   const res = await fetchRetry(fetchImpl, item.downloadUrl, {
-    headers: { Authorization: `Bearer ${key}`, 'User-Agent': 'ClipCraft' },
+    signal, headers: { Authorization: `Bearer ${key}`, 'User-Agent': 'ClipCraft' },
   });
   if (!res.ok) throw await apiError(res);
   const type = res.headers.get('content-type') || '';
@@ -156,7 +158,7 @@ async function download(fetchImpl, dir, item, key) {
 // renderer may only play local media (the app's content policy), so previews cannot stream
 // straight from Soundza; the main process fetches the small preview encode instead. Preview
 // links need no key and do not count toward the download limits.
-async function preview(fetchImpl, dir, item) {
+async function preview(fetchImpl, dir, item, signal) {
   const rawId = String(item?.rawId || String(item?.id || '').replace(/^soundza-/, ''));
   if (!/^[\w-]{1,100}$/.test(rawId)) throw new Error('This sound has no preview.');
   const link = String(item?.previewUrl || '');
@@ -170,7 +172,7 @@ async function preview(fetchImpl, dir, item) {
   const out = path.join(dir, 'previews', `${rawId}.mp3`);
   if (fs.existsSync(out)) return out;
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  const res = await fetchRetry(fetchImpl, link, { headers: { 'User-Agent': 'ClipCraft' } });
+  const res = await fetchRetry(fetchImpl, link, { signal, headers: { 'User-Agent': 'ClipCraft' } });
   if (!res.ok) throw await apiError(res);
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length > 10 * 1024 * 1024 || buf.length < 100) throw new Error('The preview file is not valid.');
