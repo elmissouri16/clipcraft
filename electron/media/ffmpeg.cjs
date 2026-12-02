@@ -138,6 +138,8 @@ function probe(file, { includeVideoLength = false } = {}) {
         vcodec: v ? v.codec_name : '',
         acodec: a ? a.codec_name : '',
         pixFmt: v ? v.pix_fmt : '',
+        ...(v?.codec_name === 'vp8' ? { hasAlpha: v.pix_fmt === 'yuva420p'
+          || Object.entries(v.tags || {}).some(([key, value]) => key.toLowerCase() === 'alpha_mode' && String(value) === '1') } : {}),
         profile: v ? v.profile || '' : '',
         // The stream's colour matrix tag ('' when untagged): see matrixIn for how an untagged source is read.
         colorSpace: v ? v.color_space || '' : '',
@@ -1443,14 +1445,12 @@ async function makeProxy(item, cacheDir) {
 }
 
 
-// Playback-quality copy for one level ('high' | 'medium' | 'low'): the picture scaled so its longest
-// side is at most the level's cap (1280 / 960 / 640), never upscaled — a source that already fits
-// returns null and the player keeps the full-quality chain. Same recipe family as the light proxy
-// (fast seeking keyframes, fastdecode); higher levels keep more bitrate. Only the player uses these
-// ("-q<level>.mp4" in the cache); the export always reads the original.
-const { qualityTargetSize, qualityScaleFilter, sourceKey, proxySuffix } = require('./quality.cjs');
+// Scaled playback copies cap the longest side at the selected level. A Full
+// seek copy keeps the source dimensions. All use short GOPs for fast seeking.
+const { qualityTargetSize, qualityScaleFilter, sourceKey, proxySuffix, derivedCurrent } = require('./quality.cjs');
 const proxyJobs = new Map();
 async function makeQualityProxy(item, cacheDir, quality, { force = false } = {}) {
+  const full = quality === 'full';
   const size = qualityTargetSize(item.width, item.height, quality);
   if (!size && !force) return null;
   const st = fs.statSync(item.path);
@@ -1460,22 +1460,24 @@ async function makeQualityProxy(item, cacheDir, quality, { force = false } = {})
   if (fs.existsSync(out)) return out;
   if (proxyJobs.has(out)) return proxyJobs.get(out);
   const job = (async () => {
-  const part = path.join(cacheDir, `${key}-q${quality}.${PART_TAG}.part.mp4`);
-  const crf = { high: 23, medium: 26, low: 28 }[quality] || 26;
-  await runBackground('proxy', ['-i', item.path, '-map', '0:v:0', '-map', '0:a:0?',
-    '-vf', `${size ? qualityScaleFilter(quality) : `scale=${Math.max(2, Math.round(item.width / 2) * 2)}:${Math.max(2, Math.round(item.height / 2) * 2)}`}${item.hdr ? `,${TONEMAP}` : ''},format=yuv420p`,
-    ...(item.hdr ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'] : []),
-    // ultrafast at every level: the copy is preview-only, and the build happens in the background
-    // while the original keeps playing — a faster build is worth more than the last bit of
-    // compression efficiency. Measured on a 60 s 1080p source in the dev sandbox: High 32.0 s ->
-    // 19.0 s, Medium 18.5 s -> 16.4 s, Low 17.0 s -> 13.7 s (decode of the source is the floor).
-    '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'fastdecode', '-crf', String(crf), '-g', '15', '-keyint_min', '15', '-sc_threshold', '0',
-    // AAC sound is copied, not re-encoded (the common case for MP4 sources); anything else is
-    // re-encoded to AAC so the copy always plays.
-    ...(item.acodec === 'aac' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', quality === 'high' ? '128k' : '96k']),
-    '-movflags', '+faststart', part]).catch((error) => { fs.rmSync(part, { force: true }); throw error; });
-  fs.renameSync(part, out);
-  return out;
+    const part = path.join(cacheDir, `${key}-q${quality}.${PART_TAG}.part.mp4`);
+    const crf = { full: 18, high: 23, medium: 26, low: 28 }[quality] || 26;
+    try {
+      await runBackground('proxy', ['-i', item.path, '-map', '0:v:0', '-map', '0:a:0?',
+        '-vf', full ? 'format=yuv420p' : `${size ? qualityScaleFilter(quality) : `scale=${Math.max(2, Math.round(item.width / 2) * 2)}:${Math.max(2, Math.round(item.height / 2) * 2)}`}${item.hdr ? `,${TONEMAP}` : ''},format=yuv420p`,
+        ...(item.hdr ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'] : []),
+        ...(full ? ['-fps_mode', 'passthrough'] : []),
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'fastdecode', '-crf', String(crf), '-g', '15', '-keyint_min', '15', '-sc_threshold', '0',
+        // AAC sound is copied, not re-encoded (the common case for MP4 sources); anything else is
+        // re-encoded to AAC so the copy always plays.
+        ...(item.acodec === 'aac' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', quality === 'high' || full ? '128k' : '96k']),
+        '-movflags', '+faststart', part]);
+      if (full && (!fs.existsSync(item.path) || !derivedCurrent(item, out))) return null;
+      fs.renameSync(part, out);
+      return out;
+    } finally {
+      fs.rmSync(part, { force: true });
+    }
   })();
   proxyJobs.set(out, job);
   try { return await job; } finally { proxyJobs.delete(out); }

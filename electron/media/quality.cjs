@@ -49,7 +49,7 @@ const proxySuffix = (item, quality) => `q${quality}1${item.hdr ? '-sdr' : ''}`;
 const VISUALS_SUFFIX = 'v3';
 const MEDIA_CARD_SUFFIX = 'media-card1';
 function derivedCurrent(item, file) {
-  const m = /^([0-9a-f]{16})-(?:q(high|medium|low)\.mp4|sprite(?:-fast)?\.jpg|poster\.jpg|wave\.png|visuals\.json|(media-card\.png))$/.exec(require('path').basename(String(file || '')));
+  const m = /^([0-9a-f]{16})-(?:q(full|high|medium|low)\.mp4|sprite(?:-fast)?\.jpg|poster\.jpg|wave\.png|visuals\.json|(media-card\.png))$/.exec(require('path').basename(String(file || '')));
   if (!m || !item || typeof item.path !== 'string') return true;
   let st;
   try { st = require('fs').statSync(item.path); } catch { return true; }

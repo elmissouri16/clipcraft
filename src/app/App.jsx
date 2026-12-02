@@ -551,13 +551,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [firstVideoThumb, firstVideoPoster]);
   // Ask for visuals that are missing (older projects, files imported before this feature, moved caches).
-  // Below Full playback quality, every video also needs its copy for the level (levelCopyState 'fallback':
-  // not made yet; 'failed' is not retried). While the copy is missing the player uses a fallback file.
-  const mediaKey = useMemo(() => project.media.map((m) => `${m.path}|${m.thumbCount ? 1 : 0}|${m.poster ? 1 : 0}|${m.wave ? 1 : 0}|${needsMediaCardThumbnail(m) ? 1 : 0}|${m.optimizing ? 1 : 0}|${m.lightProxy == null ? 0 : 1}|${m.proxies?.[quality] == null ? 0 : 1}|${m.proxyRequired ? 1 : 0}|${m.proxyFailed ? 1 : 0}`).join(';') + `|${quality}`, [project.media, quality]);
+  // Also request missing playback copies, even if the visuals are already cached.
+  const mediaKey = useMemo(() => project.media.map((m) => `${m.path}|${m.thumbCount ? 1 : 0}|${m.poster ? 1 : 0}|${m.wave ? 1 : 0}|${needsMediaCardThumbnail(m) ? 1 : 0}|${m.optimizing ? 1 : 0}|${levelCopyState(m, quality)}`).join(';') + `|${quality}`, [project.media, quality]);
   useEffect(() => {
     const missing = project.media.filter((m) => !m.missing && (needsMediaCardThumbnail(m) || (m.type === 'video' && (!m.thumbCount || !m.poster || m.optimizing || levelCopyState(m, quality) === 'fallback')) || (m.hasAudio && !m.wave)));
     if (missing.length) {
-      window.api.ensureVisuals(missing.map(({ path, type, duration, hasAudio, width, height, container, proxy, lightProxy, proxies, proxyRequired, proxyFailed, pixFmt, hdr, vcodec, acodec, profile }) => ({ path, type, duration, hasAudio, width, height, container, proxy, lightProxy, proxies, proxyRequired, proxyFailed, pixFmt, hdr, vcodec, acodec, profile })));
+      window.api.ensureVisuals(missing.map(({ path, type, duration, hasAudio, width, height, container, proxy, lightProxy, proxies, proxyRequired, proxyFailed, pixFmt, hdr, vcodec, acodec, profile, hasAlpha }) => ({ path, type, duration, hasAudio, width, height, container, proxy, lightProxy, proxies, proxyRequired, proxyFailed, pixFmt, hdr, vcodec, acodec, profile, hasAlpha })));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaKey]);

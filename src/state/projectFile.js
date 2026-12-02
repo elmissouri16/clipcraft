@@ -38,7 +38,7 @@ export function mergeChat(project, chatJson) {
 }
 
 const carriedFields=new Set(['craftAI','posterImage','posterImageAt']);
-const mediaVisualFields=new Set(['thumb','thumbCount','thumbInterval','thumbW','thumbH','poster','wave','proxy','proxies','lightProxy','proxyRequired','proxyFailed','optimizing']);
+const mediaVisualFields=new Set(['thumb','thumbCount','thumbInterval','thumbW','thumbH','poster','wave','proxy','proxies','lightProxy','proxyRequired','proxyFailed','optimizing','hasAlpha']);
 const sameFields=(a,b,ignored)=>{if(a===b)return true;if(!a||!b)return false;const keys=Object.keys(a).filter(key=>!ignored.has(key));return keys.length===Object.keys(b).filter(key=>!ignored.has(key)).length&&keys.every(key=>Object.hasOwn(b,key)&&a[key]===b[key]);};
 const sameMedia=(a,b)=>a===b||Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((item,index)=>sameFields(item,b[index],mediaVisualFields));
 // Chat progress and a completed cover preview do not change the prepared

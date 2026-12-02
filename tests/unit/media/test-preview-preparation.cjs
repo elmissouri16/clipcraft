@@ -25,5 +25,38 @@ const ff=require('../../../electron/media/ffmpeg.cjs');
  const results=await Promise.all([ff.makeProxy(media,dir),ff.makeQualityProxy(media,dir,'high',{force:true}),ff.makeProxy(media,dir)]);
  assert.equal(new Set(results).size,1);assert.ok(fs.existsSync(results[0]));const info=await ff.probe(results[0]);assert.equal(info.width,160);assert.equal(info.height,90);
  assert.equal(fs.readdirSync(dir).filter(name=>name.endsWith('-qhigh.mp4')).length,1);
- console.log('preview preparation passed: selected copy first, deferred Full, shared High/compatibility, failure completion, concurrent encoding and no upscaling');
+ const vp8=path.join(dir,'seek-source.webm');
+ const encodeVp8=(filter,duration)=>execFileSync(ff.ffmpegPath,['-v','error','-y','-f','lavfi','-i',
+  `testsrc2=s=160x90:r=24:d=${duration}`,'-vf',filter,'-c:v','libvpx','-auto-alt-ref','0',vp8]);
+ const real={probe:ff.probe,needsProxy:ff.needsProxy,makeProxy:ff.makeProxy,
+  makeQualityProxy:ff.makeQualityProxy,makeVisuals:async()=>{}};
+ try {
+  encodeVp8('format=yuv420p',1);
+  const {hasAlpha,...legacy}=await ff.probe(vp8);
+  assert.equal(hasAlpha,false);
+  const item={...legacy,path:vp8};
+  const [first,second]=await Promise.all([item,item].map(m=>preparePreview(m,'full',dir,()=>{},real)));
+  assert.equal(first.proxy,second.proxy);
+  assert.match(first.proxy,/-qfull\.mp4$/);
+  assert.equal(first.path,vp8);
+  const converted=await ff.probe(first.proxy);
+  assert.deepEqual([converted.vcodec,converted.width,converted.height,converted.duration],['h264',160,90,1]);
+  const reused=await preparePreview(first,'full',dir,()=>{},{...real,probe:async()=>{throw Error('valid cache should not probe');}});
+  assert.equal(reused.proxy,first.proxy);
+  assert.notEqual(reused.proxyFailed,true);
+  const failed=await preparePreview(item,'full',dir,()=>{},{...real,makeQualityProxy:async()=>{throw Error('encode failed');}});
+  assert.equal(failed.proxy,undefined);
+  assert.equal(failed.proxyFailed,true);
+  assert.equal(failed.optimizing,false);
+  encodeVp8('format=yuv420p',2);
+  const replaced=await preparePreview(first,'full',dir,()=>{},real);
+  assert.notEqual(replaced.proxy,first.proxy,'replacement invalidates the Full proxy');
+  encodeVp8('format=yuva420p',1);
+  const transparent=await preparePreview(replaced,'full',dir,()=>{},real);
+  assert.equal(transparent.hasAlpha,true);
+  assert.equal(transparent.proxy,null,'transparent VP8 keeps its original preview');
+ } finally {
+  fs.rmSync(dir,{recursive:true,force:true});
+ }
+ console.log('preview preparation passed: quality, compatibility, concurrency, Full VP8 seeking, alpha and cache invalidation');
 })().catch(error=>{console.error(error);process.exitCode=1;});

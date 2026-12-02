@@ -88,6 +88,10 @@ export function RegionOverlay({ region, write, dispatch }) {
 }
 
 const maskCv = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+const croppedPhotos = new WeakMap();
+const staticPhoto = (media) => !media.customInput && (/\.(?:jpe?g|bmp)$/i.test(media.path)
+  || (media.vcodec === 'png' && media.container !== 'apng' && /\.png$/i.test(media.path)));
+
 function drawKeyed(cv, src, w, h, chroma, passes = [], opts = {}) {
   if (!w || !h) return;
   const crop = opts.crop || null;
@@ -106,12 +110,25 @@ function drawKeyed(cv, src, w, h, chroma, passes = [], opts = {}) {
   const cw = Math.max(2, Math.round(sw * k));
   const ch = Math.max(2, Math.round(sh * k));
   if (cv.width !== cw || cv.height !== ch) {
+    croppedPhotos.delete(cv);
     cv.width = cw;
     cv.height = ch;
   }
   const ctx = cv.getContext('2d');
   cv.dataset.renderError='';
   try {
+    // Crop-only photos can be sampled directly at preview size. The shader upload
+    // would transfer every source pixel on each playback frame or scrub update.
+    if (opts.staticPhoto && crop && !cpu && !passes.length) {
+      const key = `${src.currentSrc}|${w}|${h}|${crop.l}|${crop.t}|${sw}|${sh}`;
+      if (croppedPhotos.get(cv) === key) return;
+      croppedPhotos.delete(cv);
+      ctx.clearRect(0, 0, cw, ch);
+      ctx.drawImage(src, crop.l * w, crop.t * h, sw, sh, 0, 0, cw, ch);
+      croppedPhotos.set(cv, key);
+      return;
+    }
+    croppedPhotos.delete(cv);
     const color = parseInt(chroma.color.slice(1), 16), params = chromaParams(chroma);
     const key = cpu || crop ? { key: { on: chroma.on, color: [(color >> 16)&255, (color >> 8)&255, color&255],
       params: [params.similarity, params.blend, params.spill], custom,
@@ -444,7 +461,7 @@ export default function Preview({
       src.style.visibility = processed ? 'hidden' : ''; // '' inherits: 'visible' would show through a hidden slot
       if (processed) {
         cv.style.transform = flip;
-        if (m.type === 'image') { if (img.complete) drawKeyed(cv, img, m.customInput?m.width:img.naturalWidth, m.customInput?m.height:img.naturalHeight, chroma, pfx, { crop, custom }); }
+        if (m.type === 'image') { if (img.complete) drawKeyed(cv, img, m.customInput?m.width:img.naturalWidth, m.customInput?m.height:img.naturalHeight, chroma, pfx, { crop, custom, staticPhoto: staticPhoto(m) }); }
         else if (v.readyState >= 2) drawKeyed(cv, v, v.videoWidth, v.videoHeight, chroma, pfx, { crop, custom });
       }
     });
@@ -550,7 +567,7 @@ export default function Preview({
       src.style.visibility = processed ? 'hidden' : ''; // '' inherits: 'visible' would show through a hidden slot
       if (processed) {
         el.cv.style.transform = flip;
-        if (live || m.type === 'image') { if (src.complete) drawKeyed(el.cv, src, m.customInput?m.width:src.naturalWidth, m.customInput?m.height:src.naturalHeight, chroma, pfx, { crop, custom }); }
+        if (live || m.type === 'image') { if (src.complete) drawKeyed(el.cv, src, m.customInput?m.width:src.naturalWidth, m.customInput?m.height:src.naturalHeight, chroma, pfx, { crop, custom, staticPhoto: !live && staticPhoto(m) }); }
         else if (el.v.readyState >= 2) drawKeyed(el.cv, el.v, el.v.videoWidth, el.v.videoHeight, chroma, pfx, { crop, custom });
       }
     });

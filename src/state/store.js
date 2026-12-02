@@ -1,6 +1,7 @@
 import {validateCustomTimeline,customTimelineEdit,customTypesRevision} from '../../shared/customTimeline.mjs';
 import {AUTOMATION_OPERATIONS} from '../../shared/pluginAutomation.mjs';
 import {effectParameters} from '../../shared/pluginEffects.mjs';
+import {supportsFullSeekProxy} from '../../shared/mediaPreview.mjs';
 import {PROPERTY_OPERATIONS} from '../../shared/pluginProperties.mjs';
 import {resolveStyle} from '../features/text/style.js';
 import {LIFECYCLE_OPERATIONS} from '../../shared/pluginLifecycle.mjs';
@@ -504,7 +505,7 @@ function reduceProjectInner(p, a) {
         const file = moved.get(m.id);
         if (!file || (file === m.path && !m.missing)) return m;
         changed = true;
-        const { missing, optimizing, thumb, thumbCount, thumbInterval, thumbW, thumbH, wave, proxy, proxies, lightProxy, poster, imageThumb, ...rest } = m;
+        const { missing, optimizing, thumb, thumbCount, thumbInterval, thumbW, thumbH, wave, proxy, proxies, lightProxy, poster, imageThumb, hasAlpha, proxyFailed, ...rest } = m;
         return { ...rest, path: file, ...(m.type === 'video' ? { optimizing: true } : {}) };
       });
       return changed ? { ...p, media } : p;
@@ -3245,7 +3246,8 @@ export function qualityTargetSize(width, height, quality) {
 // (generation failed; not retried until the file is imported again).
 export function levelCopyState(m, quality) {
   if (!m || m.type !== 'video') return 'na';
-  if (quality === 'full') return m.proxyRequired && !m.proxy ? m.proxyFailed ? 'failed' : 'fallback' : 'na';
+  if (quality === 'full') return !m.proxy && (m.proxyRequired || supportsFullSeekProxy(m))
+    ? m.proxyFailed ? 'failed' : 'fallback' : 'na';
   const p = m.proxies && typeof m.proxies === 'object' ? m.proxies[quality] : undefined;
   if (typeof p === 'string') return 'ready';
   if (p === false) return 'failed';

@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const { qualityTargetSize, derivedCurrent } = require('./quality.cjs');
+const { supportsFullSeekProxy } = require('../../shared/mediaPreview.mjs');
 
 // Prepare the copy the user will actually play before thumbnails/waveforms.
 // High and the compatibility proxy share one file/encode. Lower copies defer
@@ -18,11 +19,16 @@ async function preparePreview(item, quality, cache, emit, services) {
   // the same path (new size or time) gets new copies instead of showing the old picture.
   const exists = (file) => (services.exists || fs.existsSync)(file) && (services.current || derivedCurrent)(item, file);
   try {
-    const info = item.pixFmt === undefined || item.hdr === undefined ? { ...item, ...(await services.probe(item.path)) } : item;
-    const required = services.needsProxy(info);
     let proxy = item.proxy && exists(item.proxy) ? item.proxy : null;
+    if (item.proxy && !proxy) send({ proxy: null });
+    const checkSeekProxy = quality === 'full' && !proxy && !item.proxyFailed && supportsFullSeekProxy(item);
+    const info = item.pixFmt === undefined || item.hdr === undefined || checkSeekProxy
+      ? { ...item, ...(await services.probe(item.path)) } : item;
+    const required = services.needsProxy(info);
+    const makeSeekProxy = checkSeekProxy && !required && info.hasAlpha === false && supportsFullSeekProxy(info);
+    if (info.hasAlpha !== undefined && info.hasAlpha !== item.hasAlpha) send({ hasAlpha: info.hasAlpha });
     const size = quality !== 'full' && qualityTargetSize(info.width, info.height, quality);
-    send({ proxyRequired: required && !proxy, optimizing: info.type === 'video' && (required && !proxy || !!size) });
+    send({ proxyRequired: required && !proxy, optimizing: info.type === 'video' && (required && !proxy || makeSeekProxy || !!size) });
     if (info.type === 'video' && size) {
       const old = item.proxies?.[quality];
       let file = typeof old === 'string' && exists(old) ? old : null;
@@ -35,6 +41,7 @@ async function preparePreview(item, quality, cache, emit, services) {
         send({ ...(proxy ? { proxy } : {}), proxies: { [quality]: file }, proxyRequired: required && !proxy, proxyFailed: false, optimizing: false });
       } else if (required && !proxy) proxy = await services.makeProxy(info, cache);
     } else if (required && !proxy) proxy = await services.makeProxy(info, cache);
+    else if (makeSeekProxy) proxy = await services.makeQualityProxy(info, cache, 'full', { force: true });
     if (proxy) send({ proxy, proxyRequired: false, proxyFailed: false, optimizing: false });
     if (info.type === 'video' && quality !== 'full' && !size) send({ proxies: { [quality]: proxy || item.path } });
     send({ optimizing: false });

@@ -52,6 +52,7 @@ const editorURL = editorDevURL || pathToFileURL(editorFile).href;
 const { FxJobs } = require("./export/fxjobs.cjs");
 const { probe, runExport, exportAudio, toM4a, renderTimelineAudio, detectSilences, makeVisuals, needsProxy, makeProxy, makeQualityProxy, hasLibx265, pickEncoder } = require("./media/ffmpeg.cjs");
 const { needsMediaCardThumbnail } = require('../shared/mediaCardThumbnail.mjs');
+const { supportsFullSeekProxy } = require('../shared/mediaPreview.mjs');
 const { qualityTargetSize } = require("./media/quality.cjs");
 const { mediaWorkBudget } = require('./media/workBudget.cjs');
 const whisper = require("./audio/whisper.cjs");
@@ -323,6 +324,7 @@ function needsPreviewWork(item) {
   if (!item.vcodec || item.pixFmt === undefined || item.hdr === undefined) return true;
   const quality = settings.getQuality(), scaled = quality !== 'full' && qualityTargetSize(item.width, item.height, quality);
   if (scaled && item.proxies?.[quality] == null) return true;
+  if (quality === 'full' && !item.proxy && !item.proxyFailed && supportsFullSeekProxy(item)) return true;
   return needsProxy(item) && !item.proxy && !item.proxyFailed && (quality === 'full' || quality === 'high' || !scaled);
 }
 
@@ -377,7 +379,7 @@ async function processVisualItem(it) {
 // (only at Full quality, so the player is never left pointing at deleted files).
 const proxyFiles = () => {
   try {
-    return fs.readdirSync(mediaCacheDir()).filter((f) => /-(lproxy|qhigh|qmedium|qlow)\.mp4$/.test(f)).map((f) => path.join(mediaCacheDir(), f));
+    return fs.readdirSync(mediaCacheDir()).filter((f) => /-(lproxy|qfull|qhigh|qmedium|qlow)\.mp4$/.test(f)).map((f) => path.join(mediaCacheDir(), f));
   } catch {
     return [];
   }

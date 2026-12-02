@@ -23,6 +23,37 @@ module.exports=async(win,app,dir)=>{
   execFileSync(ff.ffmpegPath,['-v','error','-y','-f','lavfi','-i',`testsrc2=s=${W}x${H}:r=10:d=1`,'-frames:v','1',source]);
   const media={...await ff.probe(source),id:'m',path:source,name:'Pattern'};
   const base={id:'effect-parity',name:'Effect parity',ratio:'16:9',width:W,height:H,fps:10,background:'#111827',media:[media],videoClips:[{id:'a',mediaId:'m',in:0,out:1,speed:1}],overlayClips:[],audioClips:[],textClips:[],effectClips:[]};
+  const crop={l:.125,t:.125,r:.25,b:.25};
+  const picture={...base.videoClips[0],crop};
+  const animatedPath=path.join(dir,'animated.gif');
+  execFileSync(ff.ffmpegPath,['-v','error','-y','-f','lavfi','-i','testsrc2=s=320x180:r=10:d=0.3',animatedPath]);
+  const animated={...await ff.probe(animatedPath),id:'m',path:animatedPath,name:'Animated'};
+  await q(`(()=>{
+    const prototype=WebGL2RenderingContext.prototype, upload=prototype.texImage2D;
+    window.previewImageUploads=0;
+    prototype.texImage2D=function(...args){
+      const image=args.at(-1);
+      if(image instanceof HTMLImageElement&&image.closest('.stage'))window.previewImageUploads++;
+      return upload.apply(this,args);
+    };
+    window.restoreImageUploads=()=>{prototype.texImage2D=upload;};
+  })()`);
+  try {
+   for(const [label,project,selector,shader] of [
+    ['main still',{...base,videoClips:[picture]},'.slot:not(.ov)',false],
+    ['overlay still',{...base,overlayClips:[{...picture,id:'overlay',start:0,layer:0}]},'.slot.ov',false],
+    ['animated image',{...base,media:[animated],videoClips:[picture]},'.slot:not(.ov)',true],
+   ]){
+    await q('window.previewImageUploads=0;window.__fve.load('+JSON.stringify(project)+')');
+    const filename=path.basename(project.media[0].path);
+    await until(`[...document.querySelectorAll('.stage ${selector}')].some(s=>{
+      const c=s.querySelector('canvas.keyed'),img=s.querySelector('img');
+      return img.complete&&img.currentSrc.endsWith(${JSON.stringify('/'+filename)})&&s.style.visibility==='visible'&&c.style.display==='block'
+       &&c.width===200&&c.height===113&&c.getContext('2d').getImageData(100,56,1,1).data[3]>0;
+    })`);
+    check(label+' preserves crop geometry and upload path',Boolean(await q('window.previewImageUploads'))===shader);
+   }
+  } finally { await q('window.restoreImageUploads()'); }
   const exportNow=async()=>{await q('window.__fve.exportNow()');check('app export completes',await q('!!document.querySelector(".modal-icon.ok")'));await q('[...document.querySelectorAll(".modal-backdrop button")].find(b=>b.textContent.trim()==="OK")?.click()');};
   const frame=(file,t)=>execFileSync(ff.ffmpegPath,['-v','error','-ss',String(t),'-i',file,'-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','-']);
   const error=(rgba,rgb,block=1)=>{
