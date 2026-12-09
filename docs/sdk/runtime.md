@@ -56,7 +56,7 @@ provides one pull consumer through `run.output`; chunks carry their stream name
 and exact bytes. `output: 'both'` also keeps captured results. Capture and unread
 queues are each bounded by `maxOutputBytes` (1 MiB default, 8 MiB maximum).
 Overflow terminates the child instead of silently dropping data. See the
-[streaming/server contract](../design/plugin-extension-expansion.md#managed-processes). A job shows in the activity list with your title and
+[streaming/server contract](reference/prompts-status-processes.md#managed-processes). A job shows in the activity list with your title and
 progress and can be canceled there. Processes you start with Node's own
 `child_process` are yours to clean up.
 
@@ -98,7 +98,7 @@ Known gaps, so you can plan around them:
   audio/text properties, source-time curves, speed and effect controls through
   `ui.registerInspector`. Arbitrary saved project fields do not have writable
   native bindings.
-- **Arbitrary timeline item HTML.** [Custom clip/track types](../design/plugin-custom-timeline.md)
+- **Arbitrary timeline item HTML.** [Custom clip/track types](reference/custom-timeline.md)
   support typed saved data, native timeline rows and inspector forms, shader or
   media rendering, metadata tracks and atomic `timeline` edits. Their timeline
   controls are rendered by the host.
@@ -112,4 +112,4 @@ Known gaps, so you can plan around them:
   `tests/fixtures/extensions/api-probe` calls every namespace and
   `tests/unit/plugins/test-extension-api-ui.cjs` runs it in the real app.
 
-[Extension API index](../design/plugin-extension-api.md) · [Type declarations](../../packages/plugin-sdk/src/extension.d.ts)
+[Extension API index](api.md) · [Type declarations](../../packages/plugin-sdk/src/extension.d.ts)

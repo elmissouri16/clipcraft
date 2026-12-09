@@ -15,7 +15,7 @@ Native gain effect to try parameter precision from the installed definition.
 
 Build with the repository's public SDK and install the compiled directory or
 archive, as described in the [examples index](../README.md). There is no view,
-service or separate settings form. The [native control contract](../../../docs/design/plugin-extension-native-controls.md)
+service or separate settings form. The [native control contract](../../../docs/sdk/reference/native-controls.md)
 lists the available bindings, constraints and stale-edit behavior.
 
 The source intentionally rejects edits to measured caption wording. An extension

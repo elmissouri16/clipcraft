@@ -50,7 +50,9 @@ the MIT license grant and may not be used to brand another product.
 - `tests/unit/<feature>/` — standalone Node suites; `tests/smoke/` — Electron
   UI checks; `tests/fixtures/` — test-only executable and service fixtures.
 - `scripts/` — development, validation and content-maintenance commands.
-- `docs/` — contributor index and grouped architecture, agent, design, export
-  and update documentation. Read `docs/architecture/project-structure.md`
+- `docs/` — `guide/` (user handbook), `sdk/` (plugin tutorials and API
+  reference), contributor references in `architecture/`, `agents/`, `design/`
+  and `contributors/`, dated records in `history/`, and the offline site
+  generator in `reader/`. Screenshots come from `scripts/docs-screenshots.cjs`. Read `docs/architecture/project-structure.md`
   before adding a new module. Run `npm run test:structure` after moving files.
 - `shared/` — LUTs, provider presets, UI dictionaries and shared data.

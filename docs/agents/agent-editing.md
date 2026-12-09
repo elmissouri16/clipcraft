@@ -343,7 +343,7 @@ keeps the trail of the edits that did happen. None of this touches history: the 
 App (`agentFocus`), fed by CraftPilot from the turn's steps, whose `activity.targets` come from
 `src/features/agent/toolTargets.js` (arguments on the running event; reducer actions, a content diff
 that ignores pure ripple shifts, and created ids on the done event). Reads spotlight what they look at
-and leave no trail. An outside MCP agent (docs/agents/external-mcp.md) gets the same treatment: its
+and leave no trail. An outside MCP agent (docs/guide/external-agents.md) gets the same treatment: its
 host's activity events feed the same state through `src/features/agent/externalFocus.js` (one edit is
 one run, ended by `complete_edit`, a read-only call, an interruption or Disconnect), and the chip and
 marks carry the client's name ("Claude Code · Adding text") instead of CraftAI. The edit's own Undo

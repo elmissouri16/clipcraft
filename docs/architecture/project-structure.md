@@ -36,7 +36,8 @@ electron/
   export/                  Layers, text streaming, render jobs and fonts
   graphics/                Motion graphics sandbox, runtime and renderer
   library/                 Local assets and the online media source registry
-  bundled-media/           Installable Pixabay, Openverse, Soundza and MyInstants extension packages
+  bundled-media/           Media source extensions: Pixabay, Openverse, Soundza and MyInstants
+                           (installed automatically) and Poly Haven 3D models (installed by hand)
   media/                   FFmpeg, proxies, geometry and media analysis
   project/                 Saved projects, their chat sidecars, autosaves and favorites
   recording/               Recording service, windows and preloads
@@ -50,7 +51,14 @@ packages/plugin-sdk/       Public author SDK source, types and Node authoring CL
 scripts/                   Development and maintenance commands
 shared/                    Cross-process contracts, the AI provider presets (providers.json), the UI
                            dictionaries (i18n/en|fr|es.json, docs/design/localization.md) and bundled LUT data
-docs/                      Documentation grouped by subject
+docs/
+  guide/                   User handbook: editing, CraftAI, plugins, settings, troubleshooting
+  sdk/                     Plugin developer tutorials, API pages and reference/ contracts
+  agents/, architecture/,  Current contributor references (code comments cite these paths)
+  design/, contributors/
+  history/                 Dated validation runs, follow-ups, audits and their evidence JSON
+  screenshots/, media/     Pictures and videos used by the docs (scripts/docs-screenshots.cjs)
+  reader/                  The offline documentation site generator (npm run --prefix docs/reader build)
 ```
 
 Feature-specific components live in that feature's `components/` directory.
@@ -147,7 +155,7 @@ opening a camera stream or recording the screen. Existing `ui-stability`,
 Installer packaging and pushes require the explicit authorizations in
 `AGENTS.md`.
 
-See [reorganization validation](reorganization-validation.md) for the measured
+See [reorganization validation](../history/architecture/reorganization-validation.md) for the measured
 before/after test baseline and real-app checks for this layout change.
 
 

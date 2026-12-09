@@ -1,83 +1,91 @@
 An independent fork of [Hamza Abika’s ClipCraft](https://github.com/hamzaabika/clipcraft) · [Support the original author](https://paypal.me/hamzaAbika)
 
-# ClipCraft
+<p align="center">
+  <img src="public/logo.svg" width="72" height="72" alt="">
+</p>
 
-**A desktop video editor with an editable timeline, an AI editing assistant and a TypeScript plugin SDK.**
+<h1 align="center">ClipCraft</h1>
 
-[![ClipCraft editing Form Studies, a mock project. The player shows the Counterweight title above a timeline of generated shapes.](docs/screenshot-editor.png)](docs/editor/first-edit.md)
+<p align="center">
+  <strong>A desktop video editor with a real timeline, an AI editor that leaves everything editable, and a TypeScript plugin SDK.</strong>
+</p>
 
-**[▶ Watch the editor demo](docs/media/clipcraft-demo.mp4)**　·　[Run locally](#getting-started)　·　[Plugin SDK](#plugins-and-sdk)　·　[Documentation](docs/README.md)
+<p align="center">
+  <a href="docs/guide/getting-started.md">Get started</a> ·
+  <a href="docs/README.md">Documentation</a> ·
+  <a href="docs/guide/craftai.md">CraftAI</a> ·
+  <a href="docs/sdk/README.md">Plugin SDK</a> ·
+  <a href="docs/media/clipcraft-demo.mp4">Watch the demo</a>
+</p>
 
-## What this fork adds
+[![The ClipCraft editor: a four-shot travel project with titles, a 3D graphic and music on the timeline, the media library on the left and project settings on the right.](docs/screenshots/editor.png)](docs/guide/getting-started.md#a-tour-of-the-editor)
 
-### Cut an interview with CraftAI
+## Highlights
 
-> “Find the first complete answer in this interview. Show me the source range, then put it on the timeline with captions.”
-
-Attach a clip or transcript. CraftAI can suggest a passage, preview the source frames and place the cut. Take over in the timeline to trim a word or change a caption. Agent edits are grouped for Undo. [Source discovery](docs/agents/source-discovery.md) · [Editing with agents](docs/agents/agent-editing.md)
-
-### Create a graphic you can change after the cut
-
-Ask for an animated chart, a lower third or a photo card. Open the **Graphic** inspector to change the text, numbers, pictures or timing. The overlay and its source stay in the project. [Motion graphics guide](docs/design/motion-graphics.md)
-
-## Editing tools
-
-[Your first edit](docs/editor/first-edit.md)　·　[Timeline](docs/editor/timeline.md)　·　[Picture and motion](docs/editor/picture-motion.md)　·　[Audio](docs/editor/audio.md)　·　[Captions](docs/editor/titles-captions.md)　·　[Export](docs/editor/export.md)
-
-<details>
-<summary><strong>Picture, motion and the timeline</strong></summary>
-
-- Trim, split, ripple, reverse and freeze clips. Copy linked clips between projects or lock a track while cutting the others.
-- Animate transforms and opacity with keyframes. Stabilize footage, track a point, draw masks, use chroma key or blend layers.
-- Apply transitions, filters, curves, HSL adjustments and LUTs. Use the Effects track for a look that spans the cut.
-
-</details>
-
-<details>
-<summary><strong>Sound, captions and media</strong></summary>
-
-- Record voiceover, detach audio, draw volume envelopes and apply EQ, compression, noise reduction or loudness processing.
-- Generate captions with on-device Whisper or a cloud service, import SRT, and animate individual words. Titles support RTL/Arabic text and imported fonts. [Watch the caption animation](docs/media/sample-caption-animation.mp4) · [Fonts](docs/media/fonts.md)
-- Import local footage or animated GIFs, record your screen, or search Openverse, Pixabay, Soundza and Myinstants. Online sources can supply credits for imported media. [Media and credits](docs/architecture/openverse-media.md)
-
-</details>
-
-<details>
-<summary><strong>Generation, projects and export</strong></summary>
-
-- Generate scene images with a compatible Codex setup. Generate narration with a configured speech service or the optional local VoiceStudio extension. [VoiceStudio setup](docs/media/voicestudio.md)
-- Duplicate or recover a project, keep its conversations beside the timeline file, or move both together with their source media. [Project files](docs/architecture/project-file.md)
-- Export MP4, MOV, Matroska or WebM, or mix down to MP3, WAV or M4A. The GIF extension renders an animated range. [Formats and codecs](docs/architecture/export-experience.md#output-formats) · [GIF example](examples/extensions/gif-export/README.md)
-
-</details>
-
-## Plugins and SDK
-
-| <img src="examples/plugins/color-pulse/assets/icon.png" width="40" height="40" alt=""> **Creative packs** | <img src="examples/extensions/chapter-markers/src/assets/icon.png" width="40" height="40" alt=""> **Node extensions** |
+| | |
 | --- | --- |
-| Give a project its own look with a transition, a LUT, a title style or a motion preset. Audition sounds and preview looks in **Pack content**. | Add a toolbar command, an inspector, a custom timeline track or a media source. The **Chapter markers** example adds evenly spaced markers in one Undo step. |
-| [Explore the pack examples →](examples/plugin-showcase/README.md) | [Build your first extension →](packages/plugin-sdk/README.md) |
+| **🎬 A full editor**<br>Trim, split and ripple on a multi-track timeline. Keyframe motion, masks, chroma key, stabilization, tracking, color grading with scopes and LUTs, transitions and effects. [Editor guide](docs/guide/timeline.md) | **🤖 CraftAI**<br>Ask for an edit in plain words. CraftAI cuts, captions, mixes, designs graphics and reviews its own encoded output. Every request is one Undo step, and everything it makes stays editable. [Working with CraftAI](docs/guide/craftai.md) |
+| **🧭 Editorial workflow**<br>For whole edits, CraftAI proposes a plan, compares two rough cuts of an opening, revises single beats and checks pacing, captions and loudness before it calls the job done. [Editorial workflow](docs/guide/editorial.md) | **🧊 Motion graphics and 3D**<br>Generate charts, lower thirds and real 3D scenes with lighting, cameras and physics. Change their text, data, camera or objects in the inspector, no code needed. [Graphics and 3D](docs/guide/graphics.md) |
+| **💬 Captions in any script**<br>Transcribe on your computer with Whisper or with a cloud service, import SRT, highlight words as they're spoken. Right-to-left and Arabic text, about 80 fonts plus your own. [Titles and captions](docs/guide/titles-captions.md) | **🔌 Plugins**<br>Creative packs add looks, LUTs, transitions, title styles, fonts and sounds. Node extensions add commands, panels, custom tracks, media sources, voices and AI engines. [Plugins](docs/guide/plugins.md) |
+| **🧩 Templates and portable projects**<br>Save an edit as a template with replaceable photos and titles. Export a project folder with its media and licenses to continue on another computer. [Templates](docs/guide/templates.md) | **🛰️ Works with your agents**<br>Run CraftAI on Codex, Claude, OpenCode, Ollama or an API such as Gemini, OpenAI or OpenRouter, or let Claude Code, Codex and other MCP clients edit in ClipCraft. [External agents](docs/guide/external-agents.md) |
 
-Install a compiled folder or archive in **Settings → Plugins**. For third-party Node code, **Trust & activate** grants that exact package access to files, the network and local programs.
+<table>
+  <tr>
+    <td width="50%"><a href="docs/guide/craftai.md"><img src="docs/screenshots/craftai.png" alt="The Agent workspace with the CraftAI conversation beside the player and timeline."></a></td>
+    <td width="50%"><a href="docs/guide/graphics.md#3d-scenes"><img src="docs/screenshots/graphics-3d.png" alt="A 3D scene on the timeline with its camera settings in the Graphic inspector."></a></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>CraftAI in the Agent workspace</strong></td>
+    <td align="center"><strong>An editable 3D scene</strong></td>
+  </tr>
+</table>
 
-[SDK quick start](packages/plugin-sdk/README.md) · [API reference](docs/design/plugin-extension-api.md) · [Plugin system](docs/design/plugin-system.md) · [Runnable extensions](examples/extensions/README.md)
+## Quick start
 
-## Getting started
-
-From a checkout of this fork, run:
+You need Node.js 22.12 or later.
 
 ```sh
 npm install
 npm run dev
 ```
 
-On macOS, run `npm run install:local` to build from the current checkout and install `~/Applications/ClipCraft.app`. Quit the running ClipCraft session before opening the other version. Add `-- --open` to open the app after installing. Both versions use `~/Library/Application Support/ClipCraft`, so settings, interface preferences and installed plugins are available when you switch.
+On macOS, `npm run install:local` builds and installs `~/Applications/ClipCraft.app` from your checkout. Add `-- --open` to launch it afterwards. Both copies share one settings and plugin folder. [Get started](docs/guide/getting-started.md)
 
-Start cutting immediately, or connect Codex, Claude, OpenCode, Ollama or a supported API provider in **Settings → AI assistant**. To work from an agent outside ClipCraft, enable **Settings → External agents**. [Native agents](docs/agents/native-agent-tools.md) · [External MCP setup](docs/agents/external-mcp.md)
+Then pick a format on Home and [make your first edit](docs/guide/first-edit.md), or connect an assistant in **Settings → Assistant** and ask CraftAI for one.
+
+## What CraftAI can do
+
+> *“Remove the silences and filler words, add captions that highlight each word, and duck the music under the voice.”*
+
+> *“Find five 20–45 second clips in this stream that would work as Shorts.”*
+
+> *“Turn this interview into a 60-second vertical explainer. Open on the capsize.”*
+
+> *“Make an orange 3D car drive over a ramp, then brake. Orbit the camera.”*
+
+CraftAI sees the project the way you do. It can inspect frames, read transcripts, measure a reference video's pacing and loudness, and render a section to check its own work. [See what to ask for](docs/guide/craftai.md#what-to-ask-for)
+
+## Build a plugin
+
+```sh
+npm ci --prefix packages/plugin-sdk --ignore-scripts
+node scripts/build-plugin-sdk.cjs
+node packages/plugin-sdk/dist/cli.cjs create ../my-extension \
+  --id studio.hello --name "Hello" --publisher Studio
+```
+
+Scaffold, type-check, build, validate and pack with the `clipcraft-plugin` CLI, then install the archive in **Settings → Plugins**. A trusted extension gets a typed `ExtensionContext` for the timeline, media, captions, exports, views, commands, services and more.
+
+[Your first extension](packages/plugin-sdk/README.md) · [Creative packs](docs/sdk/creative-packs.md) · [API reference](docs/sdk/api.md) · [Examples](examples/extensions/README.md)
 
 ## Documentation
 
-[Editor handbook](docs/README.md) · [Extension API](docs/design/plugin-extension-api.md) · [Open the searchable local manual](docs/reader/README.md) · [Contributor index](docs/contributors/README.md) · [Contributor instructions](AGENTS.md)
+| | |
+| --- | --- |
+| [**User guide**](docs/README.md) | Editing, CraftAI, plugins, settings, shortcuts and troubleshooting. |
+| [**Build plugins**](docs/sdk/README.md) | Tutorials, the CLI and the full extension API. |
+| [**Contributors**](docs/contributors/README.md) | Architecture, file formats, agent contracts and [contributor instructions](AGENTS.md). |
+| [**Offline docs site**](docs/reader/README.md) | Build a searchable HTML version of all of the above with light and dark themes. |
 
 ## License and attribution
 

@@ -14,7 +14,10 @@ await context.media.release({id: item.id});
 
 Import copies and inspects the file; a picture that does not decode is
 refused. Supported suffixes: png, jpg, jpeg, webp, bmp, gif, mp4, mov, m4v, mkv,
-webm, avi, wav, mp3, m4a, aac, ogg, opus, flac, aiff. `insert` places the clip on the track you name, or
+webm, avi, wav, mp3, m4a, aac, ogg, opus, flac, aiff and glb. A `.glb` file is
+inspected as a self-contained 3D model: its artifact has `type: 'model'` and lists
+its named `animations`. Models are used by CraftAI's 3D scenes, so `insert` and
+`preview` refuse them. `insert` places the clip on the track you name, or
 refuses if that track is occupied at that time or locked; it never moves other
 clips. On the main track use `index` instead of `start_sec`. Items live as long
 as the activation; inserted media is kept by the project. GIFs use the native
@@ -52,7 +55,7 @@ Use a new filename with the matching suffix. To deliver a file your extension al
 the export hooks and returns verified metadata. WebM uses VP9/Opus; MP4/MOV
 support H.264/H.265, and Matroska also supports VP9. Select `format`, or infer it
 from `file_path`; an explicit suffix mismatch rejects. One export runs at a time.
-See [native export formats](../design/plugin-extension-exports.md#native-containers-and-codecs).
+See [native export formats](reference/exports.md#native-containers-and-codecs).
 `files.publish` copies a finished file to its destination with a
 checksum; it never overwrites unless `overwrite: true`, and never leaves a
 partial file.
@@ -67,6 +70,6 @@ and compiles through the actual GPU. It works on Home; compile errors reject wit
 diagnostics and leave the extension running. Packages declare GLSL ES 3 fragment
 functions in their manifest using `fragment` in place of `expression`. Native
 preview/export, parameter controls, dependency pinning and Undo remain shared.
-See [authored GLSL](../design/plugin-glsl.md) and the SDK workbench example.
+See [authored GLSL](reference/glsl.md) and the SDK workbench example.
 
-[Extension API index](../design/plugin-extension-api.md) · [Type declarations](../../packages/plugin-sdk/src/extension.d.ts)
+[Extension API index](api.md) · [Type declarations](../../packages/plugin-sdk/src/extension.d.ts)

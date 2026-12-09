@@ -1,34 +1,67 @@
+// Sidebar groups and pages, in reading order. A third element { collapsed: true } keeps a group
+// closed until one of its pages is open. Pages reached only through links are rendered too.
 export const sections = [
-  ['Documentation', [
+  ['Get started', [
     ['Overview', 'docs/README.md'],
+    ['Install and tour', 'docs/guide/getting-started.md'],
+    ['Your first edit', 'docs/guide/first-edit.md'],
   ]],
-  ['Editor handbook', [
-    ['Your first edit', 'docs/editor/first-edit.md'],
-    ['Projects and media', 'docs/editor/media-projects.md'],
-    ['Timeline editing', 'docs/editor/timeline.md'],
-    ['Picture and motion', 'docs/editor/picture-motion.md'],
-    ['Audio and narration', 'docs/editor/audio.md'],
-    ['Titles and captions', 'docs/editor/titles-captions.md'],
-    ['Working with CraftAI', 'docs/editor/craftai.md'],
-    ['Export and delivery', 'docs/editor/export.md'],
+  ['Edit video', [
+    ['Projects and media', 'docs/guide/media-projects.md'],
+    ['Project templates', 'docs/guide/templates.md'],
+    ['Timeline editing', 'docs/guide/timeline.md'],
+    ['Picture and motion', 'docs/guide/picture-motion.md'],
+    ['Motion graphics and 3D', 'docs/guide/graphics.md'],
+    ['Audio and narration', 'docs/guide/audio.md'],
+    ['Titles and captions', 'docs/guide/titles-captions.md'],
+    ['Export and delivery', 'docs/guide/export.md'],
   ]],
-  ['Plugins and SDK', [
-    ['Install and manage plugins', 'docs/design/plugin-system.md'],
-    ['Build your first extension', 'packages/plugin-sdk/README.md'],
+  ['CraftAI', [
+    ['Working with CraftAI', 'docs/guide/craftai.md'],
+    ['Editorial workflow', 'docs/guide/editorial.md'],
+    ['External agents', 'docs/guide/external-agents.md'],
+  ]],
+  ['Plugins', [
+    ['Install and manage plugins', 'docs/guide/plugins.md'],
+    ['Poly Haven 3D models', 'docs/guide/poly-haven.md'],
+    ['VoiceStudio voices', 'docs/guide/voicestudio.md'],
+  ]],
+  ['Reference', [
+    ['Settings', 'docs/guide/settings.md'],
+    ['Keyboard shortcuts', 'docs/guide/shortcuts.md'],
+    ['Troubleshooting', 'docs/guide/troubleshooting.md'],
+  ]],
+  ['Build plugins', [
+    ['Overview', 'docs/sdk/README.md'],
+    ['Your first extension', 'packages/plugin-sdk/README.md'],
     ['Create a creative pack', 'docs/sdk/creative-packs.md'],
     ['CLI and packaging', 'docs/sdk/authoring.md'],
+    ['Development sessions', 'docs/sdk/reference/development-sessions.md'],
   ]],
   ['API reference', [
-    ['Context index', 'docs/design/plugin-extension-api.md'],
+    ['Context index', 'docs/sdk/api.md'],
     ['Projects and timeline', 'docs/sdk/project-editing.md'],
     ['Media and export', 'docs/sdk/media-export.md'],
     ['Actions and views', 'docs/sdk/ui.md'],
     ['Commands and services', 'docs/sdk/services-hooks.md'],
     ['Lifecycle and diagnostics', 'docs/sdk/runtime.md'],
-    ['Capability keys', 'docs/design/plugin-sdk.md'],
+    ['Capability keys', 'docs/sdk/capabilities.md'],
+    ['Compatibility', 'docs/sdk/reference/compatibility.md'],
   ]],
-  ['Project', [
+  ['Contributors', [
     ['Contributor index', 'docs/contributors/README.md'],
+    ['Project structure', 'docs/architecture/project-structure.md'],
+    ['Design system', 'docs/design/DESIGN-SYSTEM.md'],
+    ['Project history', 'docs/history/README.md'],
     ['Project README', 'README.md'],
-  ]],
+  ], { collapsed: true }],
 ];
+
+// The landing page (the first page above): hero picture, video and buttons.
+export const home = {
+  eyebrow: 'Desktop video editor · CraftAI · Plugin SDK',
+  image: 'screenshots/editor.png',
+  imageAlt: 'The ClipCraft editor with a four-shot project, titles, a 3D graphic and music on the timeline',
+  video: '',
+  actions: [['Get started', 'guide/getting-started.md', 'primary'], ['Build a plugin', 'sdk/README.md', 'secondary']],
+};

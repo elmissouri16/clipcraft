@@ -38,6 +38,8 @@ clipcraft-plugin pack <dist-folder> <new-archive.tgz>
 ```
 
 `--template`, `--app-version`, `--json`, `--help` and `--version` are available.
+`--template` accepts `extension` (the default), `effect`, `transition`,
+`export-preset`, `content-pack`, `text-style-pack`, `color-pack` and `motion-pack`.
 Strict Node type checks use the SDK's compiler configuration without rewriting
 the author's configuration. The compiler and bundler both use the project's
 `paths` aliases. The entry must provide a named `activate` function.
@@ -91,7 +93,7 @@ Supported pack formats include WAV/MP3/OGG, WOFF2/TTF/OTF and CUBE. Effect and
 transition definitions use bounded expressions or GLSL ES 3 fragment functions.
 Saved project references pin exact asset and package fingerprints. Use
 `rendering.list` to discover installed definitions and `rendering.validate` to
-check parameters and compile on the host GPU. [GLSL contract](../design/plugin-glsl.md)
+check parameters and compile on the host GPU. [GLSL contract](reference/glsl.md)
 
 The app's creative browser previews, favorites and applies these contributions.
 Temporary author previews cannot become saved project dependencies. The separate
@@ -130,7 +132,7 @@ live only under `tests/fixtures/plugins/legacy`.
 The repository's `docs/design/plugin-extension-*.md` documents describe each
 host contract and its evidence. Older recipe design documents are historical.
 
-See [compatibility, storage and distribution policy](../design/plugin-sdk-compatibility.md)
+See [compatibility, storage and distribution policy](reference/compatibility.md)
 for exact update, rollback, uninstall, recovery and trust behavior.
 
 ## Verify the SDK checkout

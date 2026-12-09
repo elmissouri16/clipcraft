@@ -35,7 +35,7 @@ In `../review-preset/plugin.json`, replace `contributes.exportPresets` with this
 ]
 ```
 
-Here `fps: 0` keeps the project frame rate. The size cap fits the longest edge to 720 pixels when scaling down, so a landscape 16:9 project can produce **720 × 406** after even rounding. Check the actual dimensions in the export summary. In CRF mode the quality target controls H.264 encoding. The manifest also supplies a bitrate for bitrate mode. [Export settings and size resolution](../export/EXPORT-QUALITY.md)
+Here `fps: 0` keeps the project frame rate. The size cap fits the longest edge to 720 pixels when scaling down, so a landscape 16:9 project can produce **720 × 406** after even rounding. Check the actual dimensions in the export summary. In CRF mode the quality target controls H.264 encoding. The manifest also supplies a bitrate for bitrate mode. [Export settings and size resolution](../architecture/export-quality.md)
 
 ## Package and try it
 
@@ -52,9 +52,9 @@ Install the archive in **Settings → Plugins → Installed**. Open a landscape 
 
 | To share | Template or contract |
 | --- | --- |
-| An effect or transition with adjustable parameters | Scaffold `effect` or `transition`. Follow the [expression and shader contract](../design/plugin-glsl.md). |
-| Licensed sounds and fonts | Scaffold `content-pack`. Declare assets and attribution in the [content pack manifest](../design/plugin-content-packs.md). |
+| An effect or transition with adjustable parameters | Scaffold `effect` or `transition`. Follow the [expression and shader contract](reference/glsl.md). |
+| Licensed sounds and fonts | Scaffold `content-pack`. Declare assets and attribution in the [content pack manifest](reference/content-packs.md). |
 | A title treatment, grade or motion preset | Use `text-style-pack`, `color-pack` or `motion-pack`. Inspect the [working creative examples](../../examples/plugin-showcase/README.md). |
-| A custom video, audio or metadata track | Declare [track and clip types](../design/plugin-custom-timeline.md) and describe their inspector fields and rendering behavior. |
+| A custom video, audio or metadata track | Declare [track and clip types](reference/custom-timeline.md) and describe their inspector fields and rendering behavior. |
 
 Place source assets under `src/assets`, declare their packaged `assets/…` paths and include licenses. Use the [packaging guide](authoring.md) for portable filenames, supported formats, size limits and distribution.

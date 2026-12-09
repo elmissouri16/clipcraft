@@ -41,7 +41,7 @@ to get the current `documentId` and `projectRevision`. Pass both to
 `timeline.apply({documentId, projectRevision, operations})` to create, change,
 move or remove tracks and to create, update, duplicate, split or remove clips.
 An invalid operation rejects the whole batch. Inside preparation hooks the
-batch joins the private draft. See the [operation schemas and worked example](../design/plugin-custom-timeline.md#editing-api)
+batch joins the private draft. See the [operation schemas and worked example](reference/custom-timeline.md#editing-api)
 and the [runnable SDK workbench](../../examples/extensions/sdk-workbench/README.md).
 
 ## Editing with the editor's tools
@@ -171,4 +171,4 @@ and Undo cannot run inside save/export hooks or managed agent edits. Undo uses t
 real history stack with a native commit reservation and creates no replacement
 edit. No available Undo returns `{applied: false}`.
 
-[Extension API index](../design/plugin-extension-api.md) · [Type declarations](../../packages/plugin-sdk/src/extension.d.ts)
+[Extension API index](api.md) · [Type declarations](../../packages/plugin-sdk/src/extension.d.ts)

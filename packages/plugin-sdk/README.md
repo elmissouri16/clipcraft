@@ -107,7 +107,7 @@ In **Settings → Plugins → Installed**, install the archive. Confirm its iden
 | Add controls or a custom panel | [Actions, controls and views](../../docs/sdk/ui.md) |
 | Create a package of presets or licensed assets | [Creative pack tutorial](../../docs/sdk/creative-packs.md) |
 | Publish a package or diagnose a failed build | [CLI and packaging](../../docs/sdk/authoring.md) |
-| Find a method or test a host capability | [Extension API reference](../../docs/design/plugin-extension-api.md) · [Capability keys](../../docs/design/plugin-sdk.md) |
+| Find a method or test a host capability | [Extension API reference](../../docs/sdk/api.md) · [Capability keys](../../docs/sdk/capabilities.md) |
 | Start from working code | [Runnable extension examples](../../examples/extensions/README.md) |
 
 <a id="online-media-sources"></a>

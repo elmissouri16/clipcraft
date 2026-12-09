@@ -2,7 +2,7 @@
 
 The `render` command accepts optional `{format: 'mp4' | 'mov' | 'mkv' | 'webm'}`
 when invoked through `commands.execute`. Omitted format exports MP4. WebM uses
-native VP9/Opus; see the [export contract](../../../docs/design/plugin-extension-exports.md).
+native VP9/Opus; see the [export contract](../../../docs/sdk/reference/exports.md).
 
 This optional general Node extension opens two independent sandboxed views. The
 views retain their drafts/counters while switching tabs, and inspect the current
@@ -20,11 +20,11 @@ node packages/plugin-sdk/dist/cli.cjs pack examples/extensions/workbench/dist /t
 
 Install the archive in Settings > Plugins and trust its Node access. Open its
 views through the extension toolbar actions or the panel workbench. The complete
-view/message/lifecycle contract is in `docs/design/plugin-extension-views.md`.
+view/message/lifecycle contract is in `docs/sdk/reference/views.md`.
 Run "Show a workspace message" from its Commands section to see host-rendered
 feedback with an action that opens the session-notes view. Dismissal leaves the
 workspace as it is; message lifecycle details are in
-`docs/design/plugin-extension-messages.md`.
+`docs/sdk/reference/messages.md`.
 
 UI source is under `src/assets`, copied into the package's `assets` tree. Node
 source is `src/extension.ts`. A UI framework can be compiled separately into the
@@ -39,7 +39,7 @@ Run "Render the current project" from Commands with a project open to export an
 MP4 to Downloads under a unique name. It uses the native export UI and the
 project's current quality settings, runs export preparation hooks, reports managed
 job progress and supports Cancel. The result contains the actual saved path.
-The general API is documented in `docs/design/plugin-extension-exports.md`.
+The general API is documented in `docs/sdk/reference/exports.md`.
 
 "Inspect the last project event" reports the latest observed document revision
 and its source. It uses a typed `project.changed` listener with explicit initial

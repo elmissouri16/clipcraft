@@ -23,7 +23,7 @@ sandbox or a vendor-specific SDK permission.
 The service uses `services.register` plus the generic `ui.registerIntegration`
 point `ai.engines`. Its manifest contains no `aiProviders` contribution. The full
 application-side contract is documented in
-`docs/design/plugin-extension-ai.md` in the repository.
+`docs/sdk/reference/ai-engines.md` in the repository.
 
 Stop, disable or remove the package to make it unavailable. An explicitly selected
 engine stays selected so a conversation is never silently sent to another service.

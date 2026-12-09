@@ -19,7 +19,7 @@ the GIF export extension and select its range, size and frame rate.
 Extensions use `exports.render` for native video output. They can supply a range
 inside the renderable timeline, request progress, cancel a render and inspect the
 finished file's dimensions, duration and codecs. The output path suffix must
-match the container. [Extension export reference](../design/plugin-extension-exports.md)
+match the container. [Extension export reference](../sdk/reference/exports.md)
 
 The export timing and platform observations below were recorded on 2026-11-06.
 
@@ -51,4 +51,4 @@ Full battery: 124 PASS / 12 FAIL of 136 suites, with no new failing suite compar
 
 Final focused checks passed for ETA/retries/cache behavior, live-encode cancellation, atomic publication, native agent callbacks, live model catalogs, permissions, and actual UI behavior. The latest real-app run passed 15 checks, including minimizing during export and embedding the cover. Renderer compilation, structure and whitespace checks passed. No installer was built.
 
-Logs, source hashes, measurements and compatibility evidence: [export-experience-validation.json](export-experience-validation.json).
+Logs, source hashes, measurements and compatibility evidence: [export-experience-validation.json](../history/architecture/export-experience-validation.json).

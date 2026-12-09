@@ -1,12 +1,12 @@
 # SDK development validation
 
-> The subsequent [fresh-cache followup](plugin-sdk-cache-followup.md) adds the
+> The subsequent [fresh-cache followup](../history/plugins/sdk-cache-followup.md) adds the
 > required online `sdk:cache` preparation after a clean Linux install exposed
 > missing registry metadata. It records corrected Mac/Linux checks. Initial
 > evidence below remains unchanged; SDK v1 and release remain on hold.
 
 App 2.0.0, SDK 0.8.0 and host API 1 remain unchanged. This follows the
-[full application regression](plugin-extension-full-regression.md). It adds a
+[full application regression](../history/plugins/extension-full-regression.md). It adds a
 repeatable local SDK check and a nonpublishing GitHub Actions workflow. SDK v1
 and production release remain on hold.
 
@@ -59,7 +59,7 @@ cancelled matrix cannot produce a successful aggregate. See GitHub's
 and [dependency pinning guidance](https://docs.github.com/en/actions/how-tos/secure-your-work/lock-workflow-dependencies).
 
 The first draft was local and uncommitted. The later
-[remote acceptance](plugin-remote-acceptance.md) records its actual GitHub runs.
+[remote acceptance](../history/plugins/remote-acceptance.md) records its actual GitHub runs.
 Required-check configuration is separate; this report does not claim that
 branch protection is configured.
 
@@ -101,7 +101,7 @@ application battery was not rerun in this stage.
 ## Remaining acceptance
 
 > The remote matrix has since run and passed, after two Windows-only failures
-> were fixed; see [remote acceptance](plugin-remote-acceptance.md). The text
+> were fixed; see [remote acceptance](../history/plugins/remote-acceptance.md). The text
 > below is the record as of 2026-11-17.
 
 Remote matrix execution and any required-check configuration remain pending.

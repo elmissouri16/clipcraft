@@ -8,7 +8,7 @@ and retained versions. The renderer presents host-validated contributions. The
 Node host owns activation, and the editor applies validated project edits with
 Undo. Authored HTML views communicate with their activation through the view
 message bridge. [Manifest validator](../../shared/pluginManifest.mjs) ·
-[Node host](../design/plugin-extension-host.md) · [Views](../design/plugin-extension-views.md)
+[Node host](../sdk/reference/extension-host.md) · [Views](../sdk/reference/views.md)
 
 An interrupted removal appears as **Removal pending**. **Retry removal**
 resumes cleanup for that fingerprint. A damaged inventory has a separate

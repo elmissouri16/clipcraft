@@ -37,7 +37,7 @@ The `custom-scene` command discovers its exact installed types and creates a
 native visual track with a two-second Signal field shader clip in one Undo
 step. Select it to edit typed properties, drag/trim it, split/duplicate it, then
 save/reopen or export. The manifest also demonstrates media-backed visual/audio
-types and metadata notes. See the [custom timeline contract](../../../docs/design/plugin-custom-timeline.md).
+types and metadata notes. See the [custom timeline contract](../../../docs/sdk/reference/custom-timeline.md).
 
 The command first runs its owned `scene-review` hook point. Its typed participant
 results can approve or refuse scene creation. The optional

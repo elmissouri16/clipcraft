@@ -1,6 +1,6 @@
 // Edits an extension makes through context.editor.tools.run are its own in history and project
 // events ({ kind: 'extension', extensionId }), so it can tell them from other edits (the check in
-// docs/design/plugin-extension-api.md, section 3.10). CraftAI's own edits stay 'agent'.
+// docs/sdk/api.md, section 3.10). CraftAI's own edits stay 'agent'.
 // Usage: node tests/unit/plugins/test-editor-tools-origin.mjs
 import assert from 'node:assert/strict';
 globalThis.window = { api: {} };

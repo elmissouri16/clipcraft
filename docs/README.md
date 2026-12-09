@@ -1,34 +1,51 @@
-# ClipCraft documentation
+# ClipCraft Docs
 
-Edit a video from local footage, work with CraftAI on the same timeline, or extend the editor with a creative pack or a Node plugin.
+Edit video on a real timeline, let CraftAI cut, caption and design with you, and extend the editor with creative packs and Node plugins. Everything CraftAI makes stays editable.
 
 ## Start here
 
-| Guide | What you will do |
+| Guide | What you'll do |
 | --- | --- |
-| [Your first edit](editor/first-edit.md) | Assemble two shots, add a title and export an MP4. |
-| [Use a plugin](design/plugin-system.md) | Install a package and find its tools in the editor. |
-| [Build an extension](../packages/plugin-sdk/README.md) | Write a toolbar command that changes the timeline. |
-| [Create a pack](sdk/creative-packs.md) | Share a named export preset with another editor. |
+| [Get started](guide/getting-started.md) | Install ClipCraft, tour the editor and learn where your work is saved. |
+| [Your first edit](guide/first-edit.md) | Assemble two shots, add a title and export an MP4. |
+| [Working with CraftAI](guide/craftai.md) | Connect an assistant and direct your first AI edit. |
+| [Build your first extension](../packages/plugin-sdk/README.md) | Write a toolbar command that changes the timeline. |
 
-## Editor handbook
+## Edit video
 
-| Guide | What you will learn |
+| Guide | What you'll learn |
 | --- | --- |
-| [Projects, media and recording](editor/media-projects.md) | Choose a format, bring in footage, record a screen, collect credits and move a project between machines. |
-| [Timeline editing](editor/timeline.md) | Place and trim clips, close gaps, manage layers, keep linked sound in sync and reuse a selection. |
-| [Picture and motion](editor/picture-motion.md) | Reframe a shot, animate a move, apply a mask, grade footage and control transitions. |
-| [Audio and narration](editor/audio.md) | Choose between extracting and detaching sound, preserve a mix, shape fades, clean dialogue and add a voiceover. |
-| [Titles and captions](editor/titles-captions.md) | Create a title, animate words, generate or import timed captions and control typography. |
-| [Working with CraftAI](editor/craftai.md) | Set up an agent, review a source range, direct an edit and revise a generated graphic. |
-| [Export and delivery](editor/export.md) | Choose a container and codec, check the render extent and deliver a video or an audio-only mix. |
+| [Projects, media and recording](guide/media-projects.md) | Choose a format, import footage, use online media and credits, record a screen. |
+| [Project templates](guide/templates.md) | Turn an edit into a reusable layout and fill one in with new photos and titles. |
+| [Timeline editing](guide/timeline.md) | Place and trim clips, manage layers, keep linked sound in sync and ripple safely. |
+| [Picture and motion](guide/picture-motion.md) | Reframe, mask, key, stabilize, track, animate, grade and add transitions. |
+| [Motion graphics and 3D](guide/graphics.md) | Generate editable charts, lower thirds and 3D scenes with physics. |
+| [Audio and narration](guide/audio.md) | Separate sound, shape the mix, clean dialogue and add a voice-over. |
+| [Titles and captions](guide/titles-captions.md) | Style and animate text, generate captions locally or in the cloud, import SRT. |
+| [Export and delivery](guide/export.md) | Choose a format and quality, export audio, or hand off a portable project folder. |
 
-## Plugin developers
+## Edit with CraftAI
 
-Start with the [extension tutorial](../packages/plugin-sdk/README.md) or the [pack tutorial](sdk/creative-packs.md). Use the [API reference](design/plugin-extension-api.md) for method signatures, examples and failure conditions. The [capability index](design/plugin-sdk.md) maps features to their runtime keys. The [CLI guide](sdk/authoring.md) covers packaging and distribution.
+| Guide | What you'll learn |
+| --- | --- |
+| [Working with CraftAI](guide/craftai.md) | Providers, workspaces, attachments, what to ask for and how to review it. |
+| [Editorial workflow](guide/editorial.md) | Plans, editing styles, rough-cut comparisons, beat revisions and review. |
+| [External agents](guide/external-agents.md) | Drive ClipCraft from Claude Code, Codex, OpenCode or any MCP client. |
 
-## Contributors
+## Plugins
 
-For code layout, development commands and implementation history, see the [contributor index](contributors/README.md).
+| Guide | What you'll learn |
+| --- | --- |
+| [Install and manage plugins](guide/plugins.md) | Install, trust, update and remove creative packs and extensions. |
+| [Poly Haven 3D models](guide/poly-haven.md) | Let CraftAI search and use free CC0 models in 3D scenes. |
+| [VoiceStudio voices](guide/voicestudio.md) | Connect local voices for narration and voice cloning. |
+| [Build plugins](sdk/README.md) | Tutorials, the CLI and the full extension API reference. |
 
-[Build and open the local documentation reader](reader/README.md)
+## Reference
+
+| Page | What's in it |
+| --- | --- |
+| [Settings](guide/settings.md) | Every settings page and what it controls. |
+| [Keyboard shortcuts](guide/shortcuts.md) | Default keys and how to remap them. |
+| [Troubleshooting](guide/troubleshooting.md) | Fixes for setup, media, captions, CraftAI and export problems. |
+| [Contributor documentation](contributors/README.md) | Architecture, file formats, agent contracts and development checks. |

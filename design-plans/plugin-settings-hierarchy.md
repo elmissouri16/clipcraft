@@ -234,7 +234,7 @@ their existing exact destination, executable and integrity information.
 ## Design documentation
 
 After acceptance and real-app validation, record the Plugins task organization
-and disclosure rules in `docs/design/plugin-system.md` and the v14 settings usage
+and disclosure rules in `docs/guide/plugins.md` and the v14 settings usage
 guidance in `docs/design/DESIGN-SYSTEM.md`. Keep those decisions separate from SDK
 feature completion and release certification. Do not edit those documents during
 this audit.
@@ -261,7 +261,7 @@ selected-option styles, creation and maintenance reachability. Captures were
 inspected. Renderer build, localization, smoke syntax, structure and whitespace
 checks passed. Earlier failed fixture assertions are retained with their fixes.
 
-Evidence: `settingsHierarchy` in `docs/design/plugin-validation.json` and
+Evidence: `settingsHierarchy` in `docs/history/plugins/validation.json` and
 `/tmp/clipcraft-settings-current/verification.json`. This is macOS development
 verification; release/platform/native-focus/performance gates are separate.
 Versions remain app 2.0.0 / SDK 0.8.0; no installer, commit, push or publication.
@@ -281,7 +281,7 @@ updates. Paused previews draw on demand; playback limits automatic redraws to
 24 fps and buffer size to 1280×720. Hidden views stop their sample work. Project
 media, saved parameters, Apply/Undo, installed-package ownership and SDK versions
 retain their existing contracts. Exact verification is recorded under
-`previewWorkspace` in `docs/design/plugin-validation.json` after the frozen run.
+`previewWorkspace` in `docs/history/plugins/validation.json` after the frozen run.
 
 Final preview regression: 94 PASS / 0 FAIL. The native preview workflow passed
 67 checks plus 6 restart checks; the settings design suite passed 23 checks in

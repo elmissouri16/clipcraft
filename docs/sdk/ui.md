@@ -154,7 +154,7 @@ kept after closing: store what matters in `configuration`.
 Native actions also support custom vector icons, order and live availability;
 `registerAction` returns an updatable registration. `ui.registerInspector`
 registers native fields bound directly to the selected clip's properties, with
-normal Undo and stale-target/lock checks. See [native controls](../design/plugin-extension-native-controls.md)
+normal Undo and stale-target/lock checks. See [native controls](reference/native-controls.md)
 and the [source example](../../examples/extensions/native-properties/README.md).
 
 Move the existing page without losing its local state:
@@ -176,6 +176,6 @@ also move pages; the workbench picker can bring floating/overlay views back.
 Overlay geometry is normalized to the player stage or timeline viewport and must
 fit inside it. Overlays are interactive editor UI; export content uses rendering
 APIs. Floating/modal pixel dimensions apply only to those windows. Close releases
-the page; Stop removes all windows. See the [destination contract](../design/plugin-open-extension-surfaces.md).
+the page; Stop removes all windows. See the [destination contract](reference/open-surfaces.md).
 
-[Extension API index](../design/plugin-extension-api.md) · [Type declarations](../../packages/plugin-sdk/src/extension.d.ts)
+[Extension API index](api.md) · [Type declarations](../../packages/plugin-sdk/src/extension.d.ts)

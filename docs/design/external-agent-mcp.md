@@ -1,7 +1,7 @@
 # External agents over MCP: ClipCraft as a tool server
 
 Status: implemented on `feat/external-mcp` (2026-11-09); user guide in
-[`docs/agents/external-mcp.md`](../agents/external-mcp.md). Verified with the real Claude Code
+[`docs/guide/external-agents.md`](../guide/external-agents.md). Verified with the real Claude Code
 2.1.319 (it connects to the running app with what Install writes), Codex 0.167.0 (it reads the
 written server) and OpenCode 2.2.6 (its CLI writes the entry). Not yet done: a full editing session
 driven by a real agent, and a packaged build. The four decisions below were taken as recommended.
@@ -190,7 +190,7 @@ The project retains its authored timing, layout, text styles, and animation.
    `complete_edit`, interruption, per-edit budget).
 4. **UI:** indicator, Disconnect, activity session, CraftAI disabled while connected, Settings
    section.
-5. **Verification in the real app** (below), then the user docs in `docs/agents/external-mcp.md`
+5. **Verification in the real app** (below), then the user docs in `docs/guide/external-agents.md`
    and `project-structure.md` (`npm run test:structure`).
 
 ## Verification

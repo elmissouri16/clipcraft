@@ -52,4 +52,4 @@ preferences, encrypted keys and destination consent. Only enabled, intact versio
 can send requests; a missing selected version remains explicitly unavailable.
 Plugin providers neither participate in nor leave through automatic fallback.
 Their model lists and vision flags are declared metadata; they do not trigger
-remote catalog requests. See [the author and security contract](../design/plugin-ai-providers.md).
+remote catalog requests. See [the author and security contract](../history/plugins/ai-providers.md).

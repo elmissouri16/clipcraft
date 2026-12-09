@@ -49,9 +49,9 @@ await context.hooks.register('project.willSave', async () => { /* may edit: beco
 configuration. `project.didOpen`, `project.didCreate` and `project.didClose` are
 read-only notifications after a completed transition; failures are logged without
 reversing it. Close preparation can veto or cancel a project switch or normal
-quit. See [document lifecycle hooks](../design/plugin-document-lifecycle-hooks.md) for
+quit. See [document lifecycle hooks](reference/document-lifecycle-hooks.md) for
 snapshot, preservation and quit behavior. Unknown native names reject.
-Extensions can also [define typed custom points](../design/plugin-custom-hooks.md)
+Extensions can also [define typed custom points](reference/custom-hooks.md)
 through `hooks.define`, subscribe using `hooks.register(name, contract, handler,
 options?)`, and discover current definitions with `hooks.list`.
 
@@ -73,7 +73,7 @@ Use `services.register` for an ordinary service, or `registerTyped` and
 `call` or `stream` registered services. A streaming method returns an async
 iterable directly or a promise that resolves to one. Pass `{signal}` to cancel opening the stream or waiting for its next
 chunk. The app exposes its selected AI connection through the
-`clipcraft.ai` service. [Application services](../design/plugin-extension-host-services.md)
+`clipcraft.ai` service. [Application services](reference/host-services.md)
 
 To put a service into an editor workflow, register it and call
 `ui.registerIntegration({id, title, point, service})` during activation.
@@ -82,7 +82,7 @@ To put a service into an editor workflow, register it and call
 | --- | --- | --- |
 | `voice.engines` | Voice settings, Text to speech and CraftAI voice tools | [VoiceStudio](../../examples/extensions/voicestudio/README.md) |
 | `ai.engines` | Assistant settings and CraftAI's model and tool loop | [Local AI provider](../../examples/extensions/local-ai-provider/README.md) |
-| `media.sources` | Online Media and Audio browsers and CraftAI media search | [Media source methods and bundled examples](#online-media-sources) |
+| `media.sources` | Online Media and Audio browsers and CraftAI media search. Sources of kind `model` appear only in CraftAI's 3D asset search. | [Media source methods and bundled examples](#online-media-sources) |
 
 ## Online media sources
 
@@ -96,7 +96,7 @@ await context.ui.registerIntegration({
 });
 ```
 
-`describe` returns supported kinds, category choices, filter support and connection
+`describe` returns supported kinds (`photo`, `video`, `music`, `sfx`, `trolls` or `model`), category choices, filter support and connection
 status. `search` returns a page with stable item IDs and license metadata. The host
 passes the selected item back to its source for preview and download. A visual
 item's `thumb` identifies its thumbnail. `preview` returns a local image or audio
@@ -105,7 +105,7 @@ file under `context.extension.storagePath/media-cache`. `download` uses
 The editor stores the imported media independently of the extension. Implement
 `source` and declare `sourceLinks` to resolve an original HTTPS attribution page.
 Network requests should honor the service call's abort signal. Register native
-secret settings for API keys. See the four [shipped media source packages](../../electron/bundled-media).
+secret settings for API keys. See the [shipped media source packages](../../electron/bundled-media): Openverse, Pixabay, Soundza and MyInstants are installed automatically, and Poly Haven is a `model` source installed by hand. [Poly Haven](../guide/poly-haven.md)
 
 
-[Extension API index](../design/plugin-extension-api.md) · [Type declarations](../../packages/plugin-sdk/src/extension.d.ts)
+[Extension API index](api.md) · [Type declarations](../../packages/plugin-sdk/src/extension.d.ts)
