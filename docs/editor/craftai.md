@@ -20,6 +20,22 @@ Review the proposed source times and preview. Ask the agent to place the selecte
 
 For a long interview, the agent can index portions of the source and reuse completed analysis. Check which ranges it inspected before treating a suggestion as the best passage in the entire recording. [Source discovery](../agents/source-discovery.md)
 
+## Compare two narrated openings
+
+> Use Action first for this opening. Keep the same narration in both options. Show the key action while the line is spoken, and hold until I can see the result.
+
+Review the planned cues and source ranges in the **Edit plan** card. In **Review** mode, approve the plan, play both rough cuts and choose the one to apply. Set the playhead in an empty range or at the end of the main track to place it. To use the same style in another project, ask for **Action first** in the new brief. [Editorial plans and review](../agents/editorial-agent.md)
+
+Open **Editing style** in the Agent panel to save the current approved plan as
+a named style. Edit the pacing, captions, picture, graphics and sound rules,
+then select that style when making a new plan in another project. Approved
+plans keep the version you originally approved.
+
+To revise one part of a cut, ask for a specific change such as “Show the gate
+opening sooner in this beat.” Play the **Beat revision** comparison and choose
+**Apply this revision**. Ask for a finishing pass on the same range to check
+the crop, captions and mix using the encoded preview.
+
 ## Direct and review changes
 
 - Give the agent selected clips, a range, a reference image or a video when the request depends on a particular subject or cut.

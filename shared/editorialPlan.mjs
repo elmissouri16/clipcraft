@@ -14,15 +14,42 @@ const evidence = value => (Array.isArray(value) ? value.slice(0, 8) : []).flatMa
   return media_id && source ? [{ media_id, ...source, note: clean(row.note, 200) }] : [];
 });
 
+const ACTION_FIRST_V1 = Object.freeze({
+  id: 'action-first', version: 1,
+  pacing: 'Open on visible action. Keep setup, movement and payoff readable. Cut after the payoff or to a clearer view.',
+  captions: 'Group by meaning. Move captions and titles clear of the subject and its movement.',
+  picture: 'Use a stable crop that keeps every part needed to understand the action. Use a title, graphic or zoom when it improves comprehension.',
+  audio: 'Keep narration clear, keep useful source sound, and use a quiet music bed when it supports the scene.',
+});
+
+export const EDITORIAL_STYLE_FIELDS = ['pacing', 'captions', 'picture', 'graphics', 'audio'];
+
+export function normalizeStyleProfile(value) {
+  if (value === ACTION_FIRST_V1.id || (value?.id === ACTION_FIRST_V1.id && value.version === ACTION_FIRST_V1.version)) return ACTION_FIRST_V1;
+  if (typeof value?.id !== 'string' || !/^style-[a-f0-9-]{36}$/.test(value.id) || !Number.isSafeInteger(value.version) || value.version < 1) return null;
+  const name = clean(value.name, 80);
+  const rules = Object.fromEntries(EDITORIAL_STYLE_FIELDS.map(key => [key, clean(value[key], 280)]));
+  return name && Object.values(rules).some(Boolean) ? { id: value.id, version: value.version, name, ...rules } : null;
+}
+
+export function editorialStyleContext(project) {
+  const profile = normalizeStyleProfile(project?.editorialStyle);
+  return profile ? `User-selected style for new plans. Follow the current brief. Use this style ID in propose_edit_plan. ${JSON.stringify(profile)}` : '';
+}
+
 export function normalizePlan(a = {}) {
+  const style = normalizeStyleProfile(a.style_profile);
   return {
     goal: clean(a.goal, 300), audience: clean(a.audience, 240), promise: clean(a.promise, 300),
     platform: PLATFORMS.includes(a.platform) ? a.platform : undefined, target_duration_sec: seconds(a.target_duration_sec),
     hook: clean(a.hook, 300),
+    ...(style ? { style_profile: style } : {}),
     story: (Array.isArray(a.story) ? a.story : []).slice(0, 20).flatMap(s => {
       const note = clean(s?.note, 240);
+      const window = range(s);
+      const beats = normalizePlannedBeats(s);
       return note ? [{ title: clean(s.title, 100), note,
-        ...(range(s) || {}), evidence: evidence(s.evidence) }] : [];
+        ...(window || {}), evidence: evidence(s.evidence), ...(beats?.length ? { beats } : {}) }] : [];
     }).map((chapter, i) => ({ chapter_id: 'chapter-' + (i + 1), ...chapter })),
     cuts: list(a.cuts, 12), visuals: list(a.visuals, 12), audio: list(a.audio, 8),
     captions: clean(a.captions, 240), questions: list(a.questions, 4, 240),
@@ -39,26 +66,54 @@ export const ROUGH_CUT_MAX_SECONDS = 30;
 export const ROUGH_CUT_MAX_BEATS = 12;
 export const isRoughCutPreviewId = id => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
 
+export function normalizeBeatRevision(value, saved = false) {
+  const { id, plan_id, chapter_id, beat_id, clip_id, signature: base, result_signature, before_preview_id, after_preview_id } = value || {};
+  if (![id, plan_id, chapter_id, beat_id, clip_id].every(validId)) return null;
+  const reason = clean(value.reason, 300);
+  const source = value.source && { media_id: clean(value.source.media_id, 160), start_sec: seconds(value.source.start_sec) };
+  const { scale } = value;
+  if (!reason || (value.source !== undefined && (!source?.media_id || source.start_sec === undefined)) ||
+    (scale !== undefined && (!Number.isFinite(scale) || scale < .05 || scale > 10)) || (!source && scale === undefined)) return null;
+  const window = range(value);
+  if (saved && (!window || window.end_sec - window.start_sec > 30 || !signature(base) ||
+    !isRoughCutPreviewId(before_preview_id) || !isRoughCutPreviewId(after_preview_id) || before_preview_id === after_preview_id)) return null;
+  return { id, plan_id, chapter_id, beat_id, clip_id, reason, ...(source ? { source } : {}), ...(scale === undefined ? {} : { scale }),
+    ...(saved ? { ...window, signature: base, before_preview_id, after_preview_id, ...(signature(result_signature) ? { result_signature } : {}) } : {}) };
+}
+
 export function normalizeRoughCutSource(value) {
   const media_id = clean(value?.media_id, 160), window = range(value);
   return media_id && window ? { media_id, ...window } : null;
 }
 
-export function normalizeRoughCutBeats(value, narration) {
-  if (value === undefined) return [];
-  if (!narration || !Array.isArray(value) || value.length < 1 || value.length > ROUGH_CUT_MAX_BEATS) return null;
-  const duration = narration.end_sec - narration.start_sec;
+function normalizeCueBeats(value, duration, planned = false) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > ROUGH_CUT_MAX_BEATS) return null;
   const beats = value.map(beat => {
     const { id, kind = 'reveal' } = beat || {};
     const at_sec = seconds(beat?.at_sec), min_hold_sec = seconds(beat?.min_hold_sec);
     const line = clean(beat?.line, 160), visual = clean(beat?.visual, 200);
     if (!validId(id) || !line || !visual || !['hook', 'reveal'].includes(kind)
       || !(at_sec < duration) || !(min_hold_sec > 0 && min_hold_sec <= ROUGH_CUT_MAX_SECONDS)) return null;
-    return { id, kind, at_sec, min_hold_sec, line, visual };
+    const source = planned && normalizeRoughCutSource(beat.source);
+    if (planned && (at_sec + min_hold_sec > duration + 1e-6 || (beat.source !== undefined && !source))) return null;
+    const payoff_at_sec = seconds(beat.payoff_at_sec);
+    if (beat.payoff_at_sec !== undefined && !(payoff_at_sec < duration)) return null;
+    return { id, kind, at_sec, min_hold_sec, line, visual, ...(payoff_at_sec !== undefined ? { payoff_at_sec } : {}), ...(source ? { source } : {}) };
   });
   if (beats.some(beat => !beat) || new Set(beats.map(beat => beat.id)).size !== beats.length
     || beats.filter(beat => beat.kind === 'hook').length > 1) return null;
   return beats.sort((a, b) => a.at_sec - b.at_sec);
+}
+
+export function normalizePlannedBeats(chapter) {
+  if (chapter?.beats === undefined) return [];
+  const window = range(chapter);
+  return window && clean(chapter.note, 240) ? normalizeCueBeats(chapter.beats, window.end_sec - window.start_sec, true) : null;
+}
+
+export function normalizeRoughCutBeats(value, narration) {
+  if (value === undefined) return [];
+  return narration ? normalizeCueBeats(value, narration.end_sec - narration.start_sec) : null;
 }
 
 export function normalizeRoughCutRecipe(value) {
@@ -66,7 +121,10 @@ export function normalizeRoughCutRecipe(value) {
   if (!title || !reason || !Array.isArray(value.shots) || !value.shots.length || value.shots.length > ROUGH_CUT_MAX_SHOTS) return null;
   const shots = value.shots.map(shot => {
     const source = normalizeRoughCutSource(shot), reason = clean(shot?.reason, 240);
-    return source && reason ? { ...source, reason, ...(typeof shot.mute_source === 'boolean' ? { mute_source: shot.mute_source } : {}) } : null;
+    const { fit, focus_x, focus_y } = shot || {};
+    if ((fit !== undefined && !['fill', 'fit'].includes(fit)) || [focus_x, focus_y].some(n => n !== undefined && (!Number.isFinite(n) || n < 0 || n > 1))) return null;
+    return source && reason ? { ...source, reason, ...(typeof shot.mute_source === 'boolean' ? { mute_source: shot.mute_source } : {}),
+      ...(fit !== undefined ? { fit } : {}), ...(focus_x !== undefined ? { focus_x } : {}), ...(focus_y !== undefined ? { focus_y } : {}) } : null;
   });
   if (shots.some(shot => !shot)) return null;
   let reveals;
@@ -75,8 +133,10 @@ export function normalizeRoughCutRecipe(value) {
     reveals = value.reveals.map(reveal => {
       const { beat_id, shot_index } = reveal || {}, visible = range(reveal);
       const shot = Number.isInteger(shot_index) && shots[shot_index];
+      const payoff_sec = seconds(reveal?.payoff_sec);
+      if (reveal?.payoff_sec !== undefined && !(payoff_sec >= visible?.start_sec && payoff_sec < visible?.end_sec)) return null;
       return validId(beat_id) && shot && visible && visible.start_sec >= shot.start_sec && visible.end_sec <= shot.end_sec
-        ? { beat_id, shot_index, ...visible } : null;
+        ? { beat_id, shot_index, ...visible, ...(payoff_sec !== undefined ? { payoff_sec } : {}) } : null;
     });
     if (reveals.some(reveal => !reveal) || new Set(reveals.map(reveal => reveal.beat_id)).size !== reveals.length) return null;
   }
@@ -97,22 +157,94 @@ export function roughCutBeatTiming(recipe, beats = [], timelineStart = 0) {
   const marks = new Map((recipe.reveals || []).map(reveal => [reveal.beat_id, reveal]));
   return beats.map(beat => {
     const at = timelineStart + beat.at_sec, mark = marks.get(beat.id);
-    const base = { beat_id: beat.id, kind: beat.kind, cue_sec: seconds(at), target_hold_sec: beat.min_hold_sec };
+    const target = beat.payoff_at_sec === undefined ? undefined : seconds(timelineStart + beat.payoff_at_sec);
+    const base = { beat_id: beat.id, kind: beat.kind, cue_sec: seconds(at), target_hold_sec: beat.min_hold_sec,
+      ...(target !== undefined ? { payoff_target_sec: target } : {}) };
     if (!mark) return { ...base, status: 'unmapped' };
     const start = starts[mark.shot_index] + mark.start_sec - recipe.shots[mark.shot_index].start_sec;
     const end = starts[mark.shot_index] + mark.end_sec - recipe.shots[mark.shot_index].start_sec;
     const hold = Math.max(0, end - Math.max(at, start));
     const delay = Math.round((start - at) * 1e6) / 1e6;
+    const payoff = mark.payoff_sec === undefined ? undefined : seconds(start + (mark.payoff_sec - mark.start_sec));
+    const review = recipe.payoff_reviews?.find(row => row.beat_id === beat.id);
     return { ...base, shot_index: mark.shot_index, visible_start_sec: seconds(start), visible_end_sec: seconds(end), offset_sec: delay,
+      ...(payoff !== undefined ? { payoff_sec: payoff, payoff_offset_sec: Math.round((payoff - (target ?? at)) * 1e6) / 1e6,
+        payoff_hold_sec: seconds(end - payoff) } : {}),
+      ...(review ? { payoff_review: { ...review, time_sec: seconds(timelineStart + review.time_sec) } } : {}),
       hold_after_cue_sec: seconds(hold), status: end <= at + 1e-6 ? 'ended_before_cue' : delay > 0 ? 'starts_after_cue'
         : hold + 1e-6 < beat.min_hold_sec ? 'short_hold' : 'covers_cue' };
   });
 }
 
+export function roughCutPayoffIssues(timing, fps = 30) {
+  const tolerance = Math.max(.1, 2 / fps);
+  return timing.filter(row => row.payoff_target_sec !== undefined).flatMap(row => {
+    const { beat_id, payoff_sec, payoff_target_sec, payoff_offset_sec, payoff_review } = row;
+    const issue = payoff_sec === undefined ? 'unmapped' : payoff_offset_sec > tolerance + 1e-6 ? 'late'
+      : payoff_offset_sec < -tolerance - 1e-6 ? 'early' : !payoff_review ? 'unreviewed'
+        : Math.abs(payoff_review.time_sec - payoff_target_sec) > 1 / fps + 1e-6 ? 'target_unverified'
+          : !payoff_review.visible ? 'absent_in_sample' : null;
+    return issue ? [{ beat_id, issue, payoff_offset_sec, payoff_sec, payoff_target_sec }] : [];
+  });
+}
+
+// Align marked action without changing the chapter length, shot order, narration or source evidence.
+export function alignRoughCutPayoffs(recipe, beats, media, fps = 30) {
+  const timing = roughCutBeatTiming(recipe, beats), sources = new Map(media.map(item => [item.id, item]));
+  const original = [0], offsets = [], lower = [0], upper = [0];
+  const unchanged = { recipe, adjustments: [] };
+  let anchored = false;
+  recipe.shots.forEach((shot, index) => {
+    const start = original[index], end = start + shot.end_sec - shot.start_sec;
+    original.push(end);
+    const cues = timing.filter(row => row.shot_index === index && row.payoff_target_sec !== undefined && row.payoff_sec !== undefined);
+    const source = sources.get(shot.media_id);
+    const video = source?.type === 'video' && Number.isFinite(source.duration);
+    const shift = cues.length && video ? Math.round(cues[0].payoff_offset_sec * fps) / fps : 0;
+    const offset = shot.start_sec - start + (cues.every(row => Math.abs(row.payoff_offset_sec - shift) <= 1 / fps + 1e-6) ? shift : 0);
+    offsets.push(offset);
+    anchored ||= Math.abs(offset - (shot.start_sec - start)) > 1e-6;
+    const marks = (recipe.reveals || []).filter(mark => mark.shot_index === index);
+    lower[index] = Math.max(lower[index], video ? -offset : start);
+    upper[index] = Math.min(upper[index], video ? Math.min(...marks.map(mark => mark.start_sec - offset)) : start);
+    lower.push(video ? Math.max(...marks.map(mark => mark.end_sec - offset)) : end);
+    upper.push(video ? source.duration - offset : end);
+  });
+  if (!anchored) return unchanged;
+  const last = original.length - 1, minShot = 1 / fps;
+  lower[last] = Math.max(lower[last], original[last]);
+  upper[last] = Math.min(upper[last], original[last]);
+  for (let i = last - 1; i >= 0; i--) upper[i] = Math.min(upper[i], upper[i + 1] - minShot);
+  const cuts = [0];
+  if (lower[0] > 1e-6 || upper[0] < -1e-6) return unchanged;
+  for (let i = 1; i <= last; i++) {
+    const earliest = Math.max(lower[i], cuts[i - 1] + minShot);
+    if (earliest > upper[i] + 1e-6) return unchanged;
+    cuts.push(Math.min(upper[i], Math.max(earliest, original[i])));
+  }
+  const adjustments = [];
+  const shots = recipe.shots.map((shot, index) => {
+    const start_sec = seconds(Math.max(0, cuts[index] + offsets[index])), end_sec = seconds(cuts[index + 1] + offsets[index]);
+    if (Math.abs(shot.start_sec - start_sec) <= 1e-6 && Math.abs(shot.end_sec - end_sec) <= 1e-6) return shot;
+    adjustments.push({ shot_index: index, start_sec, end_sec });
+    return { ...shot, start_sec, end_sec };
+  });
+  return { recipe: { ...recipe, shots }, adjustments };
+}
+
 function normalizeRoughCutVariant(value) {
   const recipe = normalizeRoughCutRecipe(value) || normalizeRoughCutRecipe({ ...value, reveals: undefined });
   if (!recipe || !validId(value.id) || !isRoughCutPreviewId(value.preview_id) || !signature(value.source_signature)) return null;
-  return { id: value.id, ...recipe, preview_id: value.preview_id, source_signature: value.source_signature };
+  const seen = new Set();
+  const payoff_reviews = (Array.isArray(value.payoff_reviews) ? value.payoff_reviews : []).slice(0, ROUGH_CUT_MAX_BEATS).flatMap(row => {
+    const time_sec = seconds(row?.time_sec), observed = clean(row?.observed, 240);
+    if (!recipe.reveals?.some(mark => mark.beat_id === row?.beat_id && mark.payoff_sec !== undefined) || seen.has(row.beat_id) ||
+      !(time_sec < recipe.duration_sec) || typeof row.visible !== 'boolean' || !observed) return [];
+    seen.add(row.beat_id);
+    return [{ beat_id: row.beat_id, time_sec, visible: row.visible, observed }];
+  });
+  return { id: value.id, ...recipe, preview_id: value.preview_id, source_signature: value.source_signature,
+    ...(payoff_reviews.length ? { payoff_reviews } : {}) };
 }
 
 function normalizeRoughCutChapter(value) {
@@ -167,7 +299,9 @@ export function normalizeEditorialPlan(value) {
     const cuts = normalizeRoughCutChapter(value.rough_cuts?.[chapter_id]);
     return cuts ? [[chapter_id, cuts]] : [];
   }));
-  return { version: 1, approved, proposal, checkpoints, ...(Object.keys(rough_cuts).length ? { rough_cuts } : {}) };
+  const beat_revision = normalizeBeatRevision(value.beat_revision, true);
+  return { version: 1, approved, proposal, checkpoints, ...(Object.keys(rough_cuts).length ? { rough_cuts } : {}),
+    ...(beat_revision && beat_revision.plan_id === approved?.id ? { beat_revision } : {}) };
 }
 
 // A portable fingerprint of the visible/audible timeline, excluding chat, cache
@@ -295,6 +429,7 @@ export function editorialPlanContext(project) {
     plan_id: approved.id, goal: approved.plan.goal, audience: approved.plan.audience, promise: approved.plan.promise,
     hook: approved.plan.hook, visuals: approved.plan.visuals.slice(0, 4), audio: approved.plan.audio.slice(0, 3),
     captions: approved.plan.captions,
+    ...(approved.plan.style_profile ? { style_profile: approved.plan.style_profile } : {}),
     chapters: chapters.map(c => {
       const chosen = state.rough_cuts?.[c.chapter_id]?.selection;
       return { chapter_id: c.chapter_id, status: c.status, ...(chosen ? { selected_cut: chosen.variant.title } : {}) };

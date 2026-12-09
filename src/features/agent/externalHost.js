@@ -9,6 +9,7 @@ import { projectRevision } from './context.js';
 import { TEMPLATE_PROJECT_DECLARATIONS, listSavedTemplates } from './templateTools.js';
 import { SAVE_PROJECT_DECLARATION } from './fileTools.js';
 import { validateToolCall } from '../../../shared/toolArguments.mjs';
+import { resolveEditorialPlan } from '../../../shared/editorialPlan.mjs';
 
 const S = { type: 'STRING' };
 export const PROJECT_TOOLS = [
@@ -22,6 +23,8 @@ export const PROJECT_TOOLS = [
   { name: 'open_project', description: 'Open a project in the editor by its id from list_projects, or by the path of a .clipcraft.json file. The current project is saved first.', parameters: { type: 'OBJECT', properties: { id: S, path: { ...S, description: 'Absolute path of a project file.' } } } },
   SAVE_PROJECT_DECLARATION,
   { name: 'close_project', description: 'Save the open project and return to Home.', parameters: { type: 'OBJECT', properties: {} } },
+  { name: 'approve_edit_plan', description: 'Ask the user in this chat to approve the current pending plan by its plan_id. Present the proposal first. Continue editing only after this tool confirms approval.',
+    parameters: { type: 'OBJECT', properties: { plan_id: S }, required: ['plan_id'] } },
 ];
 const PROJECT_NAMES = new Set(PROJECT_TOOLS.map((tool) => tool.name));
 const NO_PROJECT = 'No project is open. Call open_project, create_project, or create_project_from_template.';
@@ -37,7 +40,8 @@ export function externalTools(provider) {
   return { catalog, tools: [...PROJECT_TOOLS, ...tools.filter(tool => !PROJECT_NAMES.has(tool.name))] };
 }
 export const externalInstructions = () => `${nativeSystemPrompt()}
-ClipCraft runs as a desktop app and you edit the project open in it while the user watches. Call get_status first. Use list_projects, open_project or create_project when no project is open. To use an existing edit as a base, open it and call duplicate_project before making changes. Each change you make is part of an edit that complete_edit validates; the user can undo each validated edit as one step. If a result says the project changed, the user edited it: read get_project and continue from the current timeline.`;
+ClipCraft runs as a desktop app and you edit the project open in it while the user watches. Call get_status first. Use list_projects, open_project or create_project when no project is open. To use an existing edit as a base, open it and call duplicate_project before making changes. Each change you make is part of an edit that complete_edit validates; the user can undo each validated edit as one step. If a result says the project changed, the user edited it: read get_project and continue from the current timeline.
+If a proposed edit plan is awaiting approval, summarize it for the user and use approve_edit_plan to request confirmation in this chat. Wait for a confirmed result before editing. If chat confirmation is unavailable, use the ClipCraft approval card.`;
 
 // app: what App.jsx provides (getters, never stale): screen(), project(), loadVersion(), dispatch,
 // settle, pilotApp, provider(), craftBusy(), projects { list, create, duplicate, open, save, close, status },
@@ -92,7 +96,27 @@ export function createExternalHost(app) {
         context: nativeRequestContext(projectRevision(project), project, app.pilotApp.getEditorialMode?.()) } : {}) };
   };
 
-  async function projectCall(name, args) {
+  async function approvePlan({ plan_id }, confirmation) {
+    if (app.screen() !== 'editor') return { error: NO_PROJECT };
+    const p = app.project(), loadVersion = app.loadVersion();
+    if (confirmation && (confirmation.projectId !== p.id || confirmation.loadVersion !== loadVersion || confirmation.planId !== plan_id)) {
+      return { error: 'The open project changed. Check get_status and read the current plan.' };
+    }
+    // The same plan may have been approved in the editor while confirmation was open.
+    if (p.editorialPlan?.approved?.id === plan_id && !p.editorialPlan.proposal) return { ok: true, status: 'approved', plan_id, approved_by: p.editorialPlan.approved.approved_by };
+    resolveEditorialPlan(p, plan_id, true);
+    if (!confirmation) return { approval_request: { projectId: p.id, loadVersion, planId: plan_id },
+      project_name: String(p.name || 'Untitled').slice(0, 140), goal: p.editorialPlan.proposal.plan.goal };
+    app.dispatch({ type: 'resolveEditorialPlan', projectId: p.id, expected: p.editorialPlan, planId: plan_id, approve: true });
+    await app.settle();
+    const current = app.project();
+    if (app.loadVersion() !== loadVersion || current.id !== p.id || current.editorialPlan?.approved?.id !== plan_id || current.editorialPlan.proposal) {
+      return { error: 'The proposal or editor state changed. Read the current plan and try again.' };
+    }
+    return { ok: true, status: 'approved', plan_id, approved_by: 'user' };
+  }
+
+  async function projectCall(name, args, planApproval) {
     if (name === 'get_status') return status();
     if (name === 'list_projects') return { projects: await app.projects.list(args.query) };
     if (TEMPLATE_PROJECT_DECLARATIONS.some(tool => tool.name === name)) {
@@ -101,6 +125,7 @@ export function createExternalHost(app) {
       if (name === 'list_project_templates') return listSavedTemplates(window.api, args);
     }
     if (app.craftBusy()) return { error: CRAFT_BUSY };
+    if (name === 'approve_edit_plan') return approvePlan(args, planApproval);
     // Leaving the project ends the open edit; its changes stay (and can be undone).
     const pendingNote = edit?.host.pendingValidation() ? { note: 'The previous project had changes not validated with complete_edit; they were kept.' } : {};
     if ((name === 'save_project' || name === 'duplicate_project') && app.screen() !== 'editor') return { error: NO_PROJECT };
@@ -150,12 +175,12 @@ export function createExternalHost(app) {
   // One call at a time, in arrival order: edit boundaries and project switches never interleave.
   // A call canceled while it still waits its turn never runs.
   const withdrawn = new Set();
-  function call({ callId, name, args, client: from, session: sessionId }) {
+  function call({ callId, name, args, client: from, session: sessionId, planApproval }) {
     if (from?.name) client = from;
     if (typeof sessionId === 'string' && sessionId && sessionId !== session.id) session = { id: sessionId, searchResults: new Map() };
     const run = () => {
       if (withdrawn.delete(callId)) return { error: 'The call was canceled before it ran.', canceled: true };
-      return PROJECT_NAMES.has(name) ? projectCall(name, args || {}) : editorCall({ callId, name, args: args || {} });
+      return PROJECT_NAMES.has(name) ? projectCall(name, args || {}, planApproval) : editorCall({ callId, name, args: args || {} });
     };
     const task = queue.then(run).catch((error) => ({ error: error.message || 'The call failed.' }));
     queue = task.then(() => {}, () => {});

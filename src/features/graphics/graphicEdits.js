@@ -2,6 +2,7 @@
 // the inspector closes. A late render never replaces a newer edit, another project, or Undo.
 import { renderGraphicMedia, swapGraphicActions } from './graphicMedia.js';
 import { videoLayout } from '../../state/store.js';
+import { SCENE3D_MODE } from '../../../shared/scene3d.mjs';
 
 export function graphicDraftRows(project) {
   return [...videoLayout(project.videoClips).map(row => ({ ...row, track: 'video' })),
@@ -29,17 +30,19 @@ export function createGraphicEdits({ getProject, getGesture = () => false, dispa
       const p = getProject(), row = graphicDraftRows(p).find(row => row.clip.id === job.id);
       const m = p.media.find(m => m.id === row.clip.mediaId), g = m.graphic;
       try {
-        const out = await render({ api, project: p, code: g.code, fonts: g.fonts || [], inputs: job.draft.inputs,
-          duration_sec: row.clip.out, start_sec: row.start, name: m.name, requestId: job.requestId });
+        const out = await render({ api, project: p, renderer: g.renderer, code: g.code, fonts: g.fonts || [], inputs: job.draft.inputs,
+          duration_sec: g.renderer === SCENE3D_MODE ? job.draft.duration_sec : row.clip.out,
+          start_sec: row.start, name: m.name, requestId: job.requestId });
         if (job.canceled || !matches(job)) return;
         if (out.error) throw Error(out.error);
         const current = getProject(), clip = graphicDraftRows(current).find(row => row.clip.id === job.id).clip;
         const action = swapGraphicActions(current, row.track, clip, out.media);
         // A trim/speed edit may happen while settings are pending. Preserve the current source
         // interval; the new render covers it, rather than resetting the timeline adjustment.
-        Object.assign(action.actions[1].patch, { in: clip.in, out: clip.out });
+        const end = g.renderer === SCENE3D_MODE ? Math.min(clip.out, out.media.duration) : clip.out;
+        Object.assign(action.actions[1].patch, { in: clip.in, out: end });
         const coverage = action.actions.find(a => a.type === 'extendVideoTo');
-        if (coverage) coverage.end = clip.start + (clip.out - clip.in) / (clip.speed || 1);
+        if (coverage) coverage.end = clip.start + (end - clip.in) / (clip.speed || 1);
         dispatch({ ...action, transient: true });
         // Let React publish the new project before export takes its snapshot.
         await new Promise(resolve => setTimeout(resolve, 0));

@@ -53,12 +53,28 @@ class MediaAnalysis {
       limitations:'Visual shot boundaries only. Continuous action, subjects, speech meaning and gradual changes require inspection. Descriptions are observations of sampled frames, not proof of every moment.'};
     if(signal?.aborted)throw abortError();this.write(key,value);return {...value,cached:false};
   }
-  annotate(analysisId,shotId,{description,tags=[],evidence,provider,model}){
+  annotate(analysisId,shotId,{description,tags=[],evidence,provider,model,action}){
     if(!/^[a-f0-9]{64}$/.test(analysisId))throw new Error('Unknown media analysis.');
     const value=this.read(analysisId),shot=value?.shots.find(s=>s.id===shotId);
     if(!shot)throw new Error('Unknown shot. Analyse the current source again.');
     if(typeof description!=='string'||!description.trim()||description.length>2000||!Array.isArray(tags)||tags.length>20||tags.some(t=>typeof t!=='string'||t.length>80))throw new Error('Provide a description up to 2000 characters and up to 20 short tags.');
     if(!Array.isArray(evidence)||!evidence.length)throw new Error('Inspect a source frame from this shot before describing it.');
+    if (action !== undefined) {
+      const { label, start_sec, end_sec, payoff_sec } = action || {};
+      if (typeof label !== 'string' || !label.trim() || label.length > 240 || !Number.isFinite(start_sec) || !Number.isFinite(end_sec) ||
+        start_sec < shot.start_sec || end_sec > shot.end_sec || end_sec <= start_sec ||
+        (payoff_sec !== undefined && (!Number.isFinite(payoff_sec) || payoff_sec < start_sec || payoff_sec >= end_sec))) {
+        throw Error('Describe the action and a range inside the original shot. A payoff must be inside the action range.');
+      }
+      const times = [...new Set(evidence.map(frame => frame.source_time_sec))].filter(time => time >= start_sec && time < end_sec).sort((a, b) => a - b);
+      if (times.length < 2 || (payoff_sec !== undefined && (!times.some(time => time < payoff_sec) || !times.some(time => time >= payoff_sec && time - payoff_sec <= .25)))) {
+        throw Error('Inspect two different frames inside the action. For a payoff, include a frame before it and one within 0.25s after it.');
+      }
+      const entry = { label: label.trim(), start_sec, end_sec, ...(payoff_sec === undefined ? {} : { payoff_sec }),
+        sampled_at_sec: times, evidence, provider, model };
+      const previous = (Array.isArray(shot.actions) ? shot.actions : []).filter(row => row.label !== entry.label || Math.abs(row.start_sec - start_sec) > .05);
+      shot.actions = [...previous.slice(-11), entry];
+    }
     shot.observation={description:description.trim(),tags,evidence,provider,model,kind:'sampled_frame_observation'};this.write(analysisId,value);return shot;
   }
 }

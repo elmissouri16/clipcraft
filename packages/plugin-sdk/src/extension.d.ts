@@ -34,8 +34,8 @@ export interface ExtensionInputOptions {title:string;prompt?:string;value?:strin
 export interface ExtensionMessage {message:string;detail?:string;kind?:'info'|'warning'|'error';actions?:{id:string;title:string}[];timeoutMs?:number}
 export interface Disposable {dispose():void|Promise<void>}
 export interface JobContext {signal:AbortSignal;progress(fraction:number,message?:string):Promise<void>}
-export interface MediaArtifact {readonly id:string;readonly name:string;readonly type:'image'|'video'|'audio';readonly duration:number;readonly width:number;readonly height:number;readonly hasAudio:boolean;readonly hasVideo:boolean;readonly bytes:number}
-export type MediaSourceKind = 'photo' | 'video' | 'music' | 'sfx' | 'trolls';
+export interface MediaArtifact {readonly id:string;readonly name:string;readonly type:'image'|'video'|'audio'|'model';readonly duration:number;readonly width:number;readonly height:number;readonly hasAudio:boolean;readonly hasVideo:boolean;readonly bytes:number;readonly animations?:ReadonlyArray<{index:number;name:string;duration?:number}>}
+export type MediaSourceKind = 'photo' | 'video' | 'music' | 'sfx' | 'trolls' | 'model';
 export interface MediaSourceDescription {
   kinds: MediaSourceKind[];
   configured?: boolean;

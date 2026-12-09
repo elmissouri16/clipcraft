@@ -17,8 +17,42 @@ function RoughCutBeats({ beats, timing }) {
           start: row.visible_start_sec.toFixed(2), end: row.visible_end_sec.toFixed(2),
           hold: row.hold_after_cue_sec.toFixed(2), target: row.target_hold_sec.toFixed(2),
         })}</div>}
+        {row.payoff_sec !== undefined ? <div className="rough-cut-beat-timing">{t('plan.payoff_timing', {
+          time: row.payoff_sec.toFixed(2), target: (row.payoff_target_sec ?? row.cue_sec).toFixed(2),
+          delta: new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, signDisplay: 'exceptZero' }).format(row.payoff_offset_sec),
+        })}</div> : row.payoff_target_sec !== undefined && <div className="rough-cut-beat-timing">{t('plan.payoff_unmapped')}</div>}
+        {row.payoff_review && <div className="rough-cut-beat-timing" dir="auto">{t(row.payoff_review.visible ? 'plan.payoff_seen' : 'plan.payoff_unseen', {
+          time: row.payoff_review.time_sec.toFixed(2),
+        })} {row.payoff_review.observed}</div>}
       </li>;
     })}</ul>
+  </details>;
+}
+
+export function BeatRevisionPreview({ revision, stale, applied, disabled, onApply }) {
+  const { before_preview_id: before, after_preview_id: after } = revision;
+  const [files, setFiles] = useState(null);
+  useEffect(() => {
+    let live = true;
+    Promise.resolve(window.api.agentRoughCutPreviews?.([before, after])).then(
+      paths => { if (live) setFiles(paths || {}); }, () => { if (live) setFiles({}); },
+    );
+    return () => { live = false; };
+  }, [before, after]);
+  return <details className="chapter-rough-cuts" open={!stale && !applied}>
+    <summary><strong>{t(applied ? 'plan.beat_revision_applied' : 'plan.beat_revision')}</strong> <time>{activityTime(revision.start_sec)}–{activityTime(revision.end_sec)}</time></summary>
+    <p dir="auto">{revision.reason}</p>
+    <div className="rough-cut-options" onPlayCapture={event => {
+      for (const video of event.currentTarget.querySelectorAll('video')) if (video !== event.target && !video.paused) video.pause();
+    }}>
+      {[[before, 'plan.before_revision'], [after, 'plan.after_revision']].map(([id, label]) => <article className="rough-cut-option" key={id}>
+        <h4>{t(label)}</h4>
+        {files?.[id] ? <ToolOutput compact label={t(label)} artifact={{ file: files[id], review: true }} />
+          : <p role="status">{t(files ? 'plan.rough_cut_preview_missing' : 'plan.rough_cut_loading')}</p>}
+      </article>)}
+    </div>
+    {stale && !applied && <p role="status">{t('plan.beat_revision_stale')}</p>}
+    {!applied && <button type="button" className="btn btn-sm btn-primary beat-revision-apply" disabled={disabled || stale || !files?.[before] || !files?.[after]} onClick={onApply}>{t('plan.apply_beat_revision')}</button>}
   </details>;
 }
 

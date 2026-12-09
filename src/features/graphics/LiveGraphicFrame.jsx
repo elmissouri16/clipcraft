@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { resolveGraphicFonts } from './graphicFonts.js';
 import { graphicImageRefs } from './graphicImages.js';
+import { SCENE3D_MODE, sceneModelIds, graphicModelRefs, scene3dFrameCount } from '../../../shared/scene3d.mjs';
 import { graphicEdits } from './graphicEdits.js';
 
 export default function LiveGraphicFrame({ project, clip, media, time, clockRef, imageRef, redraw }) {
@@ -11,7 +12,10 @@ export default function LiveGraphicFrame({ project, clip, media, time, clockRef,
   const img = useRef(null);
   const attach = useCallback(node => { img.current = node; imageRef(node); }, [imageRef]);
   // The pictures a graphic uses are part of its sandbox session: choosing another one reopens it.
-  const pictureKey = graphicImageRefs(project, clip.graphicDraft?.inputs || media.graphic.inputs).map(r => r.id).join('|');
+  const three = media.graphic.renderer === SCENE3D_MODE;
+  const effective = clip.graphicDraft?.inputs || media.graphic.inputs;
+  const pictureKey = three ? JSON.stringify(sceneModelIds(effective.scene).map(id => [id, project.media.find(m => m.id === id)?.path]))
+    : graphicImageRefs(project, effective).map(r => r.id).join('|');
   useEffect(() => {
     let stopped = false, raf, side = 960, lastKey = '', slow = 0, failedInputs;
     const owner = `live-${clip.id}-${crypto.randomUUID()}`, api = window.api;
@@ -20,7 +24,8 @@ export default function LiveGraphicFrame({ project, clip, media, time, clockRef,
       if (stopped) return;
       const { project: p, clip: c, time: paused, clockRef: clock } = latest.current;
       const at = clock?.current?.time ?? paused, fps = p.fps || 30;
-      const frames = Math.max(1, Math.round(c.out * fps));
+      const sourceDuration = three ? c.graphicDraft.duration_sec : c.out;
+      const frames = three ? scene3dFrameCount(sourceDuration, fps) : Math.max(1, Math.round(sourceDuration * fps));
       const frame = Math.min(frames - 1, Math.max(0, Math.floor(((c.in || 0) + (at - c.start) * (c.speed || 1)) * fps)));
       const inputsKey = JSON.stringify(c.graphicDraft.inputs), key = `${frame}:${frames}:${inputsKey}`;
       if (at >= c.start && at < c.start + (c.out - c.in) / (c.speed || 1) && key !== lastKey && inputsKey !== failedInputs) {
@@ -48,11 +53,13 @@ export default function LiveGraphicFrame({ project, clip, media, time, clockRef,
     (async () => {
       try {
         if (!api.openLiveGraphic) throw Error('Restart ClipCraft to enable live graphics.');
-        const fonts = await resolveGraphicFonts(media.graphic.fonts || []);
+        const fonts = three ? { fonts: [], missing: [] } : await resolveGraphicFonts(media.graphic.fonts || []);
         if (stopped) return;
         if (fonts.missing.length) throw Error(`Fonts not bundled: ${fonts.missing.join(', ')}.`);
-        const out = await api.openLiveGraphic({ owner, code: media.graphic.code, fonts: fonts.fonts, images: graphicImageRefs(project, clip.graphicDraft?.inputs || media.graphic.inputs),
-          width: project.width, height: project.height, fps: project.fps || 30, duration_sec: clip.out, inputs: {} });
+        const out = await api.openLiveGraphic({ owner,
+          ...(three ? { renderer: SCENE3D_MODE, inputs: effective, model_refs: graphicModelRefs(project, effective.scene) }
+            : { code: media.graphic.code, fonts: fonts.fonts, images: graphicImageRefs(project, effective), inputs: {} }),
+          width: project.width, height: project.height, fps: project.fps || 30, duration_sec: three ? clip.graphicDraft.duration_sec : clip.out });
         if (stopped) { api.closeLiveGraphic(owner); return; }
         if (out.error) throw Error(out.error);
         raf = requestAnimationFrame(tick);

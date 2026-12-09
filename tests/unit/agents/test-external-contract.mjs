@@ -14,7 +14,7 @@ const names = (tools) => tools.map((t) => t.name);
 const PROJECT = names(PROJECT_TOOLS);
 
 await check('the external list excludes CraftAI-only plugin commands', () => {
-  assert.deepEqual(PROJECT, ['get_status', 'list_projects', 'list_project_templates', 'create_project_from_template', 'create_project', 'duplicate_project', 'open_project', 'save_project', 'close_project']);
+  assert.deepEqual(PROJECT, ['get_status', 'list_projects', 'list_project_templates', 'create_project_from_template', 'create_project', 'duplicate_project', 'open_project', 'save_project', 'close_project', 'approve_edit_plan']);
   for (const provider of ['claude-agent-sdk', 'codex-sdk']) {
     const native = names(nativeTools(provider, [], { pluginCommands:false }).tools);
     assert.ok(['list_project_templates', 'create_project_from_template', 'list_template_fields', 'fill_template_fields'].every(name => native.includes(name)));

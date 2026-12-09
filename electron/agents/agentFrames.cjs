@@ -13,6 +13,12 @@ const frameSize = (width, height) => {
   const scale = Math.min(1,1024/Math.max(width,height));
   return {width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))};
 };
+// FFmpeg seeks to the first frame at or after the requested time. The last
+// frame covers the rest of the container duration after its presentation time.
+function sourceSampleTime(media, time) {
+  if (media.type !== 'video' || !(media.fps > 0) || !Number.isFinite(media.duration)) return time;
+  return Math.min(time, Math.max(0, media.duration - 1 / media.fps - .000001));
+}
 async function planFrames(project, source, clipId, times, mediaId) {
   if(!project||!Array.isArray(project.media)||!Array.isArray(project.videoClips))throw new Error('Invalid editor project.');
   const p = project;
@@ -28,7 +34,7 @@ async function planFrames(project, source, clipId, times, mediaId) {
     const media=p.media.find(m=>m.id===mediaId&&['image','video'].includes(m.type));
     if(!media?.path)throw new Error('media_id must name an existing picture source.');
     if(times.some(t=>media.type==='image'?t!==0:t>=media.duration))throw new Error('Source times must be inside the media duration; static images use zero.');
-    return times.map(time=>({source,source_time_sec:time,media_id:media.id,media,...frameSize(media.width,media.height)}));
+    return times.map(time=>({source,source_time_sec:sourceSampleTime(media,time),media_id:media.id,media,...frameSize(media.width,media.height)}));
   }
   const main=videoLayout(p.videoClips).find(l=>l.clip.id===clipId && !l.clip.gap);
   const overlay=(p.overlayClips||[]).find(c=>c.id===clipId);
@@ -36,7 +42,7 @@ async function planFrames(project, source, clipId, times, mediaId) {
   const media=clip && p.media.find(m=>m.id===clip.mediaId && ['image','video'].includes(m.type));
   if (!media?.path) throw new Error('clip_id must name an existing picture clip.');
   if (times.some(t=>t<start || t>=start+clipLen(clip))) throw new Error('Frame times must be inside the selected clip on the timeline.');
-  return times.map(time=>({source,time_sec:time,source_time_sec:clip.in+(time-start)*(clip.speed||1),clip_id:clipId,media_id:media.id,media,...frameSize(media.width,media.height)}));
+  return times.map(time=>({source,time_sec:time,source_time_sec:sourceSampleTime(media,clip.in+(time-start)*(clip.speed||1)),clip_id:clipId,media_id:media.id,media,...frameSize(media.width,media.height)}));
 }
 async function sourceFrame(plan, signal) {
   checkStop(signal);

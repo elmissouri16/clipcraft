@@ -35,14 +35,17 @@ const TITLES={
   search_sounds:t('activity.finding_audio'),add_sound:t('activity.adding_audio'),list_voices:t('activity.finding_a_voice'),add_voiceover:t('activity.generating_narration'),add_narration:t('activity.generating_narration'),
   set_filter:t('activity.applying_a_filter'),set_effects:t('activity.applying_clip_effects'),add_effect:t('activity.adding_an_effect_layer'),set_color:t('activity.adjusting_color'),set_compositing:t('activity.compositing_the_picture'),
   add_transition:t('activity.joining_two_shots'),set_aspect_ratio:t('activity.changing_video_format'),set_transform:t('activity.positioning_the_picture'),zoom:t('activity.adding_a_zoom'),add_keyframes:t('activity.building_motion'),move_along_path:t('activity.moving_along_a_path'),graphics_guide:t('activity.reading_the_graphics_guide'),add_graphic:t('activity.drawing_a_motion_graphic'),edit_graphic:t('activity.redrawing_a_motion_graphic'),
+  get_3d_graphic:t('activity.reading_the_graphics_guide'),preview_3d_graphic:t('activity.inspecting_the_picture'),add_3d_graphic:t('activity.drawing_a_motion_graphic'),edit_3d_graphic:t('activity.redrawing_a_motion_graphic'),
   set_animation:t('activity.animating_the_picture'),motion_guide:t('activity.planning_motion'),track_subject:t('activity.following_a_subject'),pin_to_subject:t('activity.attaching_to_a_subject'),
   add_media:t('activity.placing_media'),list_local_media:t('activity.finding_files'),import_media:t('activity.importing_media'),search_stock:t('activity.finding_stock_media'),add_stock:t('activity.adding_stock_media'),
+  search_3d_assets:t('activity.finding_stock_media'),import_3d_asset:t('activity.importing_media'),
   add_scene:t('activity.creating_a_background'),generate_image:t('activity.generating_a_scene_image'),generate_images:t('activity.generating_scene_images'),inspect_frames:t('activity.inspecting_the_picture'),
   edit_guide:t('activity.reading_the_editing_playbook'),log_footage:t('activity.logging_the_footage'),remove_fillers:t('activity.removing_filler_words'),remove_retakes:t('activity.removing_retakes'),
   find_highlights:t('activity.finding_the_strongest_moments'),propose_edit_plan:t('plan.edit_plan'),critique_edit:t('activity.reviewing_the_edit'),get_beats:t('activity.finding_the_beat'),
   get_edit_plan:t('plan.reading_saved_plan'),update_chapter_checkpoint:t('plan.saving_chapter_progress'),
   propose_chapter_rough_cuts:t('plan.rendering_rough_cuts'),
   choose_chapter_rough_cut:t('plan.saving_cut_choice'),apply_chapter_rough_cut:t('plan.applying_chosen_cut'),review_chapter_join:t('plan.reviewing_chapter_join'),
+  preview_beat_revision:t('plan.beat_revision'),apply_beat_revision:t('plan.apply_beat_revision'),
   review_section:t('activity.reviewing_a_rendered_section'),record_narration_review:t('activity.checking_narration_visuals'),complete_edit:t('activity.checking_the_completed_edit'),export_video:t('activity.exporting_the_video'),export_project_folder:t('export.exporting_project_folder'),undo:t('activity.undoing_this_request'),
 };
 const LANES=[['videoClips','activity.main_track'],['overlayClips','activity.overlay'],['audioClips','edit-plan-card.audio'],['textClips','tts.text'],['effectClips','library.effects']];
@@ -77,6 +80,7 @@ function activity(name,args={},project={},result) {
     case 'transcribe':case 'add_captions':description=join([sourceAudio(a.source),a.language?human(a.language):'',a.style_id?human(a.style_id):'',a.words_per_caption?tn('activity.words_per_caption',a.words_per_caption):'']);break;
     case 'search_sounds':case 'search_stock':case 'web_search':description=join([a.kind?human(a.kind):'',a.query?`“${clean(a.query)}”`:'']);break;
     case 'add_keyframes':description=join([clip,human(a.property),count(a.keys?.length,'activity.motion_points'),a.easing?human(a.easing):'']);break;
+    case 'add_3d_graphic':case 'edit_3d_graphic':
     case 'add_graphic':case 'edit_graphic':description=join([a.name||clip,Number.isFinite(a.duration_sec)?`${a.duration_sec}s`:'',Array.isArray(a.fonts)&&a.fonts.length?a.fonts.join(', '):'',a.inputs?count(Object.keys(a.inputs).length,'activity.inputs'):'']);break;
     case 'move_along_path':description=join([clip,count(a.points?.length,'activity.waypoints'),a.orient?t('activity.facing_the_way_it_moves'):'']);break;
     case 'set_animation':description=join([clip,a.in?t('activity.in_easing',{value:human(a.in)}):'',a.out?t('activity.out_easing',{value:human(a.out)}):'',a.combo?human(a.combo):'']);break;
@@ -99,8 +103,13 @@ function activity(name,args={},project={},result) {
     case 'list_project_templates':description=clean(a.query);break;
     case 'create_project_from_template':description=clean(r.name||a.name);break;
     case 'export_subtitles':description=join([t('activity.srt_subtitle_file'),a.path?basename(a.path):'']);break;
-    case 'inspect_frames':case 'get_storyboard':description=join([a.source==='clip'?t('activity.source_before_edits'):a.source==='media'?t('activity.library_source'):t('activity.composed_timeline'),count((a.times_sec||a.source_times_sec)?.length,'activity.frames'),(a.times_sec||a.source_times_sec||[]).map(activityTime).join(', ')]);break;
-    case 'review_section':description=join([range,t(a.narration_beats?.length ? 'activity.checking_narration_visuals' : 'activity.local_picture_and_audio_measurements')]);break;
+    case 'inspect_frames':case 'get_storyboard': {
+      const times = a.media_samples?.flatMap(sample => sample.source_times_sec || []) || a.times_sec || a.source_times_sec || [];
+      description = join([a.source === 'clip' ? t('activity.source_before_edits') : a.source === 'media' || a.media_samples ? t('activity.library_source') : t('activity.composed_timeline'),
+        count(times.length, 'activity.frames'), times.map(activityTime).join(', ')]);
+      break;
+    }
+    case 'review_section':description=join([range,t(a.finishing ? 'plan.finishing_review' : a.narration_beats?.length ? 'activity.checking_narration_visuals' : 'activity.local_picture_and_audio_measurements')]);break;
     case 'review_chapter_join':description=join([r?.join?.left_title,r?.join?.right_title,Number.isFinite(r?.join?.at_sec)?activityTime(r.join.at_sec):'']);break;
     case 'complete_edit':description=t('activity.timeline_integrity_and_sampled_visual_checks');break;
     case 'export_project_folder':case 'export_video':description=join([a.name||project.name,range,

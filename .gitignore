@@ -14,3 +14,6 @@ release/
 
 # Bundled media extensions ship their authored CommonJS entries directly.
 !electron/bundled-media/*/dist/
+
+# Locally bundled Three.js sandbox entry
+/electron/graphics/generated/

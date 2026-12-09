@@ -5,10 +5,10 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const KINDS = ['photo', 'video', 'music', 'sfx', 'trolls'];
+const KINDS = ['photo', 'video', 'music', 'sfx', 'trolls', 'model'];
 const short = value => typeof value === 'string' && value.length > 0 && value.length <= 240;
 const usable = entry => entry.kind === 'integration' && entry.point === 'media.sources';
-const mediaType = kind => kind === 'photo' ? 'image' : kind === 'video' ? 'video' : 'audio';
+const mediaType = kind => kind === 'photo' ? 'image' : kind === 'video' || kind === 'model' ? kind : 'audio';
 function description(entry, value) {
   if (!Array.isArray(value?.kinds) || !value.kinds.length || value.kinds.some(kind => !KINDS.includes(kind))) throw Error('Invalid media source kinds.');
   const categories = {};
@@ -127,6 +127,10 @@ class MediaSources {
       const dest = path.join(this.directory, hash.digest('hex') + path.extname(verified.path));
       await fsp.mkdir(this.directory, {recursive:true});
       await publishFile(verified.path, dest);
+      signal?.throwIfAborted();
+      if (verified.type === 'model') {
+        return {type:'model', path:dest, name:verified.name, size:verified.size, animations:verified.animations, credit};
+      }
       const [probed] = await this.probe([dest]);
       if (probed.error) throw Error(probed.error);
       signal?.throwIfAborted();

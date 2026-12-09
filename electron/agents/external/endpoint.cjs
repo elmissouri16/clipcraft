@@ -17,7 +17,7 @@ const MAX_BODY = 4 * 1024 * 1024;
 const textResult = (text, isError = false) => ({ ...(isError ? { isError: true } : {}), content: [{ type: 'text', text }] });
 const errorResult = (error) => textResult(JSON.stringify({ error }), true);
 
-// onCall(call, owner) -> MCP result, call: { id, name, args, signal, progress(value, message) }.
+// onCall(call, owner) -> MCP result, call: { id, name, args, signal, progress(value, message), confirm?(message) }.
 // approve(client) -> boolean (may ask the user). isCraftBusy() -> boolean.
 // limits: { toolCallTimeoutMs, takeoverMs, sessionIdleMs }.
 class ExternalEndpoint extends EventEmitter {
@@ -150,6 +150,7 @@ class ExternalEndpoint extends EventEmitter {
     session.lastSeen = Date.now();
     const refusal = await this.claim(session);
     if (refusal) return textResult(refusal, true);
+    if (extra.signal?.aborted) return errorResult('Stopped.');
     const id = crypto.randomUUID(), controller = new AbortController();
     const abort = () => controller.abort();
     extra.signal?.addEventListener('abort', abort, { once: true });
@@ -157,10 +158,16 @@ class ExternalEndpoint extends EventEmitter {
     this.emit('status');
     const token = request.params?._meta?.progressToken;
     const progress = token === undefined ? () => {} : (value, message) => extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: value, ...(message ? { message: String(message).slice(0, 300) } : {}) } }).catch(() => {});
+    const confirm = session.server.getClientCapabilities()?.elicitation?.form ? async (message) => {
+      const reply = await session.server.elicitInput({ mode: 'form', message, requestedSchema: { type: 'object', properties: {} } }, {
+        relatedRequestId: extra.requestId, signal: controller.signal, timeout: 120000,
+      });
+      return reply.action === 'accept';
+    } : undefined;
     let timer;
     try {
       const timeout = new Promise((resolve) => { timer = setTimeout(() => { controller.abort(); resolve(errorResult(`${request.params.name} did not finish within ${this.limits.toolCallTimeoutMs / 60000} minutes.`)); }, this.limits.toolCallTimeoutMs); });
-      const run = Promise.resolve().then(() => this.onCall({ id, name: String(request.params.name || ''), args: request.params.arguments || {}, signal: controller.signal, progress }, session));
+      const run = Promise.resolve().then(() => this.onCall({ id, name: String(request.params.name || ''), args: request.params.arguments || {}, signal: controller.signal, progress, confirm }, session));
       return (await Promise.race([run, timeout])) || errorResult('The tool returned no result.');
     } catch (error) {
       return errorResult(error.message || 'The call failed.');

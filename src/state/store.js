@@ -4,8 +4,9 @@ import {effectParameters} from '../../shared/pluginEffects.mjs';
 import {supportsFullSeekProxy} from '../../shared/mediaPreview.mjs';
 import {PROPERTY_OPERATIONS} from '../../shared/pluginProperties.mjs';
 import {resolveStyle} from '../features/text/style.js';
+import {frameCrop} from '../features/preview/visual.js';
 import {LIFECYCLE_OPERATIONS} from '../../shared/pluginLifecycle.mjs';
-import { chapterRoughCuts, editorialTimelineSignature, normalizeEditorialPlan, resolveEditorialPlan, roughCutBeatTiming, selectChapterRoughCut } from '../../shared/editorialPlan.mjs';
+import { chapterRoughCuts, editorialPlanView, editorialTimelineSignature, normalizeBeatRevision, normalizeEditorialPlan, normalizeStyleProfile, resolveEditorialPlan, roughCutBeatTiming, selectChapterRoughCut } from '../../shared/editorialPlan.mjs';
 import {
   newGap, clipLen, authoredClipTime, clipEffectTime, layerOf, LAYER_STATE_DEFAULTS, layerKey, layerStateOf,
   isLayerLocked, AUDIO_LANES, anySolo, layerSounds, transitionDur, videoLayout,
@@ -161,6 +162,7 @@ export function normalizeProject(p) {
     snapping: p.snapping ?? true,
     craftAI: normalizeChatSessions(p.craftAI),
     ...(Object.hasOwn(p, 'editorialPlan') ? { editorialPlan: normalizeEditorialPlan(p.editorialPlan) } : {}),
+    ...(Object.hasOwn(p, 'editorialStyle') ? { editorialStyle: normalizeStyleProfile(p.editorialStyle) } : {}),
   };
   return restoreLegacyLinkedAudio(normalized);
 }
@@ -390,10 +392,12 @@ export function roughCutClips(project, recipe, narration, prefix) {
     used.set(item.id, item);
     return item;
   };
-  const videoClips = recipe.shots.map((shot, index) => ({
-    ...newVideoClip(`${prefix}-shot-${index + 1}`, mediaFor(shot, false)), in: shot.start_sec, out: shot.end_sec,
-    muted: shot.mute_source ?? !!narration,
-  }));
+  const videoClips = recipe.shots.map((shot, index) => {
+    const media = mediaFor(shot, false);
+    const fill = shot.fit === 'fill' || (shot.fit === undefined && (shot.focus_x !== undefined || shot.focus_y !== undefined));
+    return { ...newVideoClip(`${prefix}-shot-${index + 1}`, media), in: shot.start_sec, out: shot.end_sec,
+      muted: shot.mute_source ?? !!narration, ...(fill ? { crop: frameCrop(media, project.width, project.height, shot.focus_x, shot.focus_y) } : {}) };
+  });
   const audioClips = [];
   if (narration) {
     const item = mediaFor(narration, true);
@@ -448,6 +452,50 @@ export function planChapterCutPlacement(p, { chapterId, planId, variantId, at, i
     ...(selection.beats?.length ? { beat_timing: roughCutBeatTiming(selection.variant, selection.beats, exact) } : {}) };
 }
 
+export function planBeatRevision(p, request) {
+  const edit = normalizeBeatRevision(request);
+  const { approved, proposal, chapters = [] } = editorialPlanView(p);
+  const chapter = chapters.find(item => item.chapter_id === edit?.chapter_id);
+  const beat = chapter?.beats?.find(item => item.id === edit?.beat_id);
+  const layout = videoLayout(p.videoClips), row = layout.find(item => item.clip.id === edit?.clip_id);
+  if (!edit || !approved || approved.id !== edit.plan_id || proposal || !beat || !row || row.clip.gap || row.clip.disabled ||
+    !Number.isFinite(chapter.start_sec) || !Number.isFinite(chapter.end_sec)) throw Error('Choose a main shot and a timed beat in the current approved plan.');
+  if (isLayerLocked(p, 'video', 0) || layerStateOf(p, 'video', 0).hidden) throw Error('Show and unlock the main video track.');
+  const { clip, start, end } = row, cue = chapter.start_sec + (beat.payoff_at_sec ?? beat.at_sec);
+  const epsilon = 1e-6;
+  if (cue < start - epsilon || cue >= end || start < chapter.start_sec - epsilon || end > chapter.end_sec + epsilon ||
+    chapters.some(other => other !== chapter && other.start_sec < end - epsilon && other.end_sec > start + epsilon) ||
+    chapter.beats.some(other => other !== beat && chapter.start_sec + Math.min(other.at_sec, other.payoff_at_sec ?? Infinity) < end - epsilon &&
+      chapter.start_sec + Math.max(other.at_sec + other.min_hold_sec, (other.payoff_at_sec ?? 0) + 1 / (p.fps || 30)) > start + epsilon)) {
+    throw Error('This shot reaches another beat or chapter. Select a shot contained in the intended beat’s chapter.');
+  }
+  let next = clip;
+  if (edit.source) {
+    const media = p.media.find(item => item.id === edit.source.media_id), previous = p.media.find(item => item.id === clip.mediaId);
+    if (!media?.path || media.missing || media.type !== 'video' || !Number.isFinite(media.duration) || clip.linkId ||
+      (previous?.hasAudio && !clip.muted && (clip.volume ?? 1) > 0) || clip.pin || clip.track?.points?.length ||
+      Object.values(clip.keyframes || {}).some(keys => keys?.length)) {
+      throw Error('Use an available video source and a shot with independent narration. Tracked or linked shots need a separate edit.');
+    }
+    const out = edit.source.start_sec + (clip.out - clip.in);
+    if (!(out <= media.duration + epsilon)) throw Error('The replacement source must fit the shot’s existing duration.');
+    // Keep every program-time position. An imported alternate must not add source audio.
+    next = { ...next, mediaId: media.id, in: edit.source.start_sec, out, muted: true };
+  }
+  if (edit.scale !== undefined) {
+    if (clip.pin || clip.anim) throw Error('This shot has an authored motion or pin. Edit that motion before setting a static zoom.');
+    const { scale: _keys, ...keyframes } = next.keyframes || {};
+    next = { ...next, transform: { ...next.transform, scale: edit.scale }, keyframes };
+  }
+  if (JSON.stringify(next) === JSON.stringify(clip)) throw Error('Choose a revision that changes this shot.');
+  const updated = { ...p, videoClips: p.videoClips.map(item => item.id === clip.id ? next : item) };
+  if (videoLayout(updated.videoClips).some((item, index) => Math.abs(item.start - layout[index].start) > epsilon ||
+    Math.abs(item.end - layout[index].end) > epsilon)) throw Error('This revision would move a neighboring cut.');
+  const start_sec = Math.max(0, start - .5), end_sec = Math.min(exportDuration(p), end + .5);
+  if (end_sec - start_sec > 30) throw Error('Choose a shorter shot so the edited shot and both joins can be previewed.');
+  return { edit, project: updated, start_sec, end_sec, cue_sec: cue, shot_start_sec: start, shot_end_sec: end };
+}
+
 // The "Original" format: the first picture on an empty main track sets the canvas shape (a tall phone
 // video makes a 9:16 project), unless a format was picked by hand. The canvas fields that change, or {}.
 export function canvasFor(p, m) {
@@ -494,6 +542,11 @@ function reduceProjectInner(p, a) {
       return Object.entries(a.patch || {}).every(([key,value]) => JSON.stringify(p[key]) === JSON.stringify(value)) ? p : { ...p, ...a.patch };
     case 'applyChapterCut':
       try { return planChapterCutPlacement(p, a).project; } catch { return p; }
+    case 'applyBeatRevision': {
+      const saved = p.editorialPlan?.beat_revision;
+      if (p.id !== a.projectId || saved?.id !== a.id || saved.signature !== editorialTimelineSignature(p)) return p;
+      try { return planBeatRevision(p, saved).project; } catch { return p; }
+    }
     case 'addMedia':
       return a.items.length ? { ...p, media: [...p.media, ...a.items] } : p;
     case 'relinkMedia': {
@@ -524,7 +577,7 @@ function reduceProjectInner(p, a) {
     }
     case 'addToTimeline': {
       const m = p.media.find((x) => x.id === a.mediaId);
-      if (!m) return p;
+      if (!m || m.type === 'model') return p;
       // A motion graphic is a full-frame overlay drawn over the video, never a main-track shot.
       if (m.graphic) return reduceProject(p, { type: 'addOverlayClip', mediaId: m.id, clipId: a.clipId, at: Number.isFinite(a.at) ? a.at : 0 });
       if (m.type === 'video' || m.type === 'image') {
@@ -556,7 +609,7 @@ function reduceProjectInner(p, a) {
       // half size by default (Hamza, 2026-11-03: a new overlay lands in the middle, never
       // dropped over a corner). x/y are frame fractions from the centre, so 0/0 is centred.
       const m = p.media.find((x) => x.id === a.mediaId);
-      if (!m || m.type === 'audio') return p;
+      if (!m || m.type === 'audio' || m.type === 'model') return p;
       // A motion graphic is drawn at canvas size: it covers the whole frame.
       const clip = { ...newVideoClip(a.clipId, m), start: Math.max(0, a.at), transform: { scale: m.graphic ? 1 : 0.5, x: 0, y: 0 },
         ...(a.layer != null && { layer: a.layer }), ...(m.graphic && a.graphicRole && { graphicRole: a.graphicRole }) };
@@ -2985,7 +3038,9 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     if (a.projectId !== p.id || a.expected !== p.editorialPlan) return state;
     let value;
     if (a.type !== 'setEditorialPlan') {
-      if (state.agentEdit || state.gestureStart || a.agentToken) return state;
+      // Plan approval changes saved metadata only. A pending external timeline
+      // validation can stay open while the user approves or dismisses the brief.
+      if (state.gestureStart || a.agentToken || a.type === 'selectChapterRoughCut' && state.agentEdit) return state;
       try {
         value = a.type === 'selectChapterRoughCut' ? selectChapterRoughCut(p, a) : resolveEditorialPlan(p, a.planId, a.approve);
       } catch { return state; }

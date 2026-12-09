@@ -7,6 +7,7 @@
 //
 // cases.json: [{ id, brief, media: [absolute paths], platform?, language?, provider?, model?,
 //   approve_plan? (default true), follow_ups?: [text], timeout_sec?, speech_metrics? (default true),
+//   library_only?, editorial_mode?: review | autonomous,
 //   expect?: { ratio, min_duration_sec, max_duration_sec, target_duration_sec, captions, hook_title,
 //              music, max_fillers, max_retakes, min_score, plan_proposed } }]
 // Real provider runs use the account behind that provider; nothing is pushed or uploaded by this script.
@@ -105,7 +106,10 @@ async function runCases() {
   const scored = results.filter(r => Number.isFinite(r.score));
   const summary = { created: new Date().toISOString(), out, mean_score: scored.length ? Math.round(scored.reduce((n, r) => n + r.score, 0) / scored.length * 10) / 10 : null,
     cases: results.map(r => ({ id: r.id, score: r.score ?? null, critique_score: r.critique_score ?? null, expectations: r.expectations_total ? `${r.expectations_passed}/${r.expectations_total}` : null,
-      seconds: r.seconds ?? null, steps: r.steps ?? null, provider: r.provider, model: r.model, error: r.error ? r.error.split('\n')[0] : undefined, failed_checks: (r.checks || []).filter(c => !c.pass).map(c => c.name), dir: r.dir })) };
+      seconds: r.seconds ?? null, steps: r.steps ?? null, provider: r.provider, model: r.model, render: r.render, openings: r.openings,
+      ...(r.token_usage ? { token_usage: { ...r.token_usage, uncachedInputTokens: Math.max(0, r.token_usage.inputTokens - r.token_usage.cachedInputTokens) } } : {}),
+      ...(r.token_phases ? { token_phases: r.token_phases } : {}),
+      error: r.error ? r.error.split('\n')[0] : undefined, failed_checks: (r.checks || []).filter(c => !c.pass).map(c => c.name), dir: r.dir })) };
   fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify(summary, null, 2));
   console.log(`\nMean score: ${summary.mean_score ?? 'n/a'} · summary: ${path.join(out, 'summary.json')}`);
   const previous = opt('compare');

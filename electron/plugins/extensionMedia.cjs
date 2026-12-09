@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const {pipeline} = require('node:stream/promises');
 const {Transform} = require('node:stream');
 const {inspect} = require('../media/inspectArtifact.cjs');
-const SUFFIXES = new Set(['.png','.jpg','.jpeg','.webp','.bmp','.gif','.mp4','.mov','.mkv','.webm','.avi','.m4v','.wav','.mp3','.m4a','.aac','.ogg','.flac','.aiff','.opus']);
+const SUFFIXES = new Set(['.png','.jpg','.jpeg','.webp','.bmp','.gif','.mp4','.mov','.mkv','.webm','.avi','.m4v','.wav','.mp3','.m4a','.aac','.ogg','.flac','.aiff','.opus','.glb']);
 const MAX_BYTES = 512 * 1024 * 1024;
 const check = signal => { if (signal?.aborted) throw Object.assign(Error('Extension media operation canceled'), {name:'AbortError'}); };
 
@@ -56,7 +56,13 @@ class ExtensionMedia {
         await fsp.writeFile(file, input.bytes, {flag:'wx',signal:importSignal});
       }
       check(importSignal);
-      const metadata = await this.inspectFile(file, importSignal);
+      let metadata;
+      if (suffix === '.glb') {
+        const {size, animations} = await require('../graphics/scene3d.cjs').inspectModel(file);
+        metadata = {type:'model', size, animations, width:0, height:0, duration:0, hasAudio:false, hasVideo:false};
+      } else {
+        metadata = await this.inspectFile(file, importSignal);
+      }
       const {size: bytes} = await fsp.stat(file);
       check(importSignal);this.assertOwner(job);
       const name = typeof input.name === 'string' ? input.name : path.basename(input.path);

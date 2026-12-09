@@ -10,7 +10,7 @@ module.exports = async (win, app, dir) => {
   const shot = async name => fs.writeFileSync(path.join(dir, name + '.png'), (await win.capturePage()).toPNG());
   const settings = require('../../electron/system/settings.cjs'), local = require('../../electron/agents/localAgents.cjs'), { clipboard, dialog, nativeImage } = require('electron');
   const { ffmpegPath } = require('../../electron/media/ffmpeg.cjs');
-  const original = { run: local.runEditorNative, status: local.status, dialog: dialog.showOpenDialog, writeImage: clipboard.writeImage };
+  const original = { run: local.runEditorNative, status: local.status, dialog: dialog.showOpenDialog, write: clipboard.write };
   let createdWindows = 0;
   const countWindow = () => { createdWindows++; };
   const source = path.join(dir, 'reference.png');
@@ -117,7 +117,10 @@ module.exports = async (win, app, dir) => {
 
     // Intercept only the OS write so the test can verify the actual image without changing the user's clipboard.
     let copied;
-    clipboard.writeImage = image => { copied = image; };
+    clipboard.write = async ([item]) => {
+      const png = await item.getType('image/png');
+      copied = nativeImage.createFromBuffer(Buffer.from(await png.arrayBuffer()));
+    };
     app.on('browser-window-created', countWindow);
     const fixture = { id: 'annotation-test', name: 'Annotation project', width: 320, height: 180, fps: 24, ratio: '16:9',
       media: [{ id: 'still', name: 'Picture', path: source, type: 'image', width: 320, height: 180 }],
@@ -253,6 +256,6 @@ module.exports = async (win, app, dir) => {
     check('late captures cannot reopen markup over a replacement project', await q('!document.querySelector(".frame-annotation")'));
     check('no unexpected renderer errors', result.errors.every(error => error.includes('ERR_FILE_NOT_FOUND')));
   } catch (error) { result.error = error.stack; await shot('failure'); }
-  finally { local.runEditorNative = original.run; local.status = original.status; dialog.showOpenDialog = original.dialog; clipboard.writeImage = original.writeImage; app.off('browser-window-created', countWindow); }
+  finally { local.runEditorNative = original.run; local.status = original.status; dialog.showOpenDialog = original.dialog; clipboard.write = original.write; app.off('browser-window-created', countWindow); }
   fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 2)); app.exit(result.error ? 1 : 0);
 };

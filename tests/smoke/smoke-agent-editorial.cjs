@@ -66,8 +66,11 @@ module.exports = async (win, app, dir) => {
         outcomes.log = await call('log_footage', { include_scenes: false, language: 'en' });
         outcomes.plan = await call('propose_edit_plan', { goal: 'A tight short that opens on the question', platform: 'tiktok', target_duration_sec: 20,
           audience: 'First-time editors', promise: 'Explain why edits fail', visuals: ['White titles over the original footage'],
+          style_profile: 'action-first',
           hook: 'Open on “Why do edits fail?”', story: [{ title: 'Opening', start_sec: 0, end_sec: 2, note: 'Hook: the question',
-            evidence: [{ media_id: 'mv', start_sec: 10.2, end_sec: 12 }] },
+            evidence: [{ media_id: 'mv', start_sec: 10.2, end_sec: 12 }],
+            beats: [{ id: 'question', kind: 'hook', at_sec: 0, line: 'Why do edits fail?', visual: 'The opening question’s payoff shot', min_hold_sec: .7,
+              source: { media_id: 'mv', start_sec: 10.2, end_sec: 11.5 } }] },
           { title: 'Explanation', start_sec: 2, end_sec: 5, note: 'Setup without the false start' }],
           cuts: ['Remove the false start and hesitations', 'Tighten pauses over 0.8 s'], audio: ['Music bed under speech, cut on the beat'], captions: 'Bold, 3 words per caption' });
         outcomes.blocked = await call('add_text', { text: 'Before approval' });
@@ -96,7 +99,6 @@ module.exports = async (win, app, dir) => {
       outcomes.roughCuts = await call('propose_chapter_rough_cuts', {
         plan_id: outcomes.approved.approved.plan_id, chapter_id: 'chapter-1',
         narration: { media_id: 'mv', start_sec: 10.2, end_sec: 12 },
-        beats: [{ id: 'question', kind: 'hook', at_sec: 0, line: 'Why do edits fail?', visual: 'The opening question’s payoff shot', min_hold_sec: .7 }],
         alternatives: [
           { title: 'Question first', reason: 'Put the main question on screen before the setup.', shots: [payoff, setup],
             reveals: [{ beat_id: 'question', shot_index: 0, start_sec: 10.2, end_sec: 11.5 }] },
@@ -129,6 +131,7 @@ module.exports = async (win, app, dir) => {
     check('footage log found sentences and fillers' + (result.real_speech ? '' : ' and a false start'), outcomes.log.sentences_total >= 2 && outcomes.log.fillers.count >= 1 && (result.real_speech || outcomes.log.retakes.length >= 1));
     if (!result.real_speech) check('editorial transcription asks for verbatim speech', result.verbatim_requested === true);
     check('plan card shows goal, hook and timed story', await q(`(()=>{const c=document.querySelector('.edit-plan');return c.textContent.includes('A tight short')&&c.textContent.includes('Why do edits fail')&&c.querySelectorAll('.plan-story li').length===2&&!!c.querySelector('time')})()`));
+    check('plan card shows the style and the source-timed shot choice', await q(`(()=>{const c=document.querySelector('.edit-plan');const beat=c.querySelector('.plan-beat');return c.textContent.includes('Action first')&&beat?.textContent.includes('payoff shot')&&beat.textContent.includes('00:10.2')})()`));
     check('planning made no timeline edit', await q('window.__fve.history().past.length===0'));
     check('approval is enforced in the editor host', outcomes.blocked?.approval_required === true);
     const card = await q('(()=>{const c=document.querySelector(".edit-plan").getBoundingClientRect(),l=document.querySelector(".pilot-list").getBoundingClientRect();return {left:c.left>=l.left,right:c.right<=l.right+1,width:c.width}})()');
@@ -156,6 +159,20 @@ module.exports = async (win, app, dir) => {
     check('CraftAI saves the requested editable timeline without exporting video',
       outcomes.nativeSave.file === nativeFile && savedNativeProject.id === 'editorial' &&
       JSON.stringify(savedNativeProject.videoClips) === await q('JSON.stringify(window.__fve.rawProject().videoClips)'));
+    const exportSettings = await q('JSON.stringify(window.__fve.rawProject().exportSettings)');
+    const evaluator = require('./smoke-agent-eval.cjs');
+    result.evaluation_movie = await evaluator.renderEvaluationMovie(q, dir);
+    const evaluation = await probe(result.evaluation_movie.file);
+    check('the evaluator saves an actual MP4 with the edited duration and audio',
+      result.evaluation_movie.file === path.join(dir, 'final.mp4') && evaluation.type === 'video' && evaluation.hasAudio &&
+      result.evaluation_movie.metadata.vcodec === 'h264' && result.evaluation_movie.metadata.duration === evaluation.duration &&
+      Math.abs(evaluation.duration - edited) < .1);
+    check('evaluation export preserves saved export preferences', exportSettings === await q('JSON.stringify(window.__fve.rawProject().exportSettings)'));
+    result.evaluation_openings = await evaluator.saveOpeningComparisons(q, dir, savedNativeProject);
+    const openingFiles = result.evaluation_openings[0].variants.map(variant => variant.file);
+    check('the evaluator preserves both encoded openings and their shared source narration',
+      result.evaluation_openings[0].narration.media_id === 'mv' && openingFiles.length === 2 &&
+      (await Promise.all(openingFiles.map(file => probe(file)))).every(opening => opening.type === 'video' && opening.hasAudio));
     check('CraftAI can save again to the newly bound file', outcomes.boundSave?.saved && outcomes.boundSave.file === nativeFile);
     check('CraftAI protects an existing unrelated project file',
       /already exists/.test(outcomes.overwrite?.error) && fs.readFileSync(protectedFile, 'utf8') === 'Other project');
@@ -163,7 +180,7 @@ module.exports = async (win, app, dir) => {
       outcomes.approved.approved.plan_id === outcomes.plan.plan_id && outcomes.checkpoint?.chapter.status === 'reviewed');
     assert.ok(outcomes.roughCuts?.ok, outcomes.roughCuts?.error);
     check('CraftAI receives encoded narration cue frames from both alternatives',
-      outcomes.nativeCutImages === outcomes.roughCuts.frames.length && outcomes.nativeCutImages > 1 &&
+      outcomes.nativeCutImages === outcomes.roughCuts.sheet_ids?.length && outcomes.nativeCutImages === 2 && outcomes.roughCuts.frames.length >= outcomes.nativeCutImages &&
       outcomes.roughCuts.variants.every(variant => outcomes.roughCuts.frames.some(frame => frame.variant_id === variant.id &&
         frame.checkpoints.some(checkpoint => checkpoint.beat_id === 'question' && checkpoint.phase === 'cue'))));
     check('rough-cut rendering kept the live timeline intact', outcomes.beforeRoughCuts === await q('JSON.stringify(window.__fve.rawProject().videoClips)'));
@@ -242,7 +259,11 @@ module.exports = async (win, app, dir) => {
     assert.ok(enabled.ok, enabled.error);
     const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
     const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
-    mcp = new Client({ name: 'Editorial handoff fixture', version: '1.0' });
+    const { ElicitRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
+    let answerPlan = async () => ({ action: 'decline' });
+    const confirmations = [];
+    mcp = new Client({ name: 'Editorial handoff fixture', version: '1.0' }, { capabilities: { elicitation: { form: {} } } });
+    mcp.setRequestHandler(ElicitRequestSchema, async ({ params }) => { confirmations.push(params.message); return answerPlan(); });
     await mcp.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
       requestInit: { headers: { Authorization: `Bearer ${settings.externalToken()}` } },
     }));
@@ -264,6 +285,8 @@ module.exports = async (win, app, dir) => {
     const plan = (await call('get_edit_plan')).approved;
     check('MCP reads the approved brief, source evidence and reviewed opening after a real reopen',
       plan.plan_id === outcomes.plan.plan_id && plan.story[0].status === 'reviewed' && plan.story[0].evidence[0].media_id === 'mv');
+    check('MCP reopens the same style and timed source choice', plan.style_profile.id === 'action-first' &&
+      plan.style_profile.version === 1 && plan.story[0].beats[0].source.end_sec === 11.5 && plan.story[0].beats[0].min_hold_sec === .7);
     const reopening = (await call('get_edit_plan', { chapter_id: 'chapter-1' })).chapter.rough_cut;
     check('MCP resumes from the chosen ordered shots and original narration ranges',
       reopening.selection.variant.title === 'Setup first' && reopening.selection.variant.shots[0].start_sec === 0.3 &&
@@ -294,15 +317,29 @@ module.exports = async (win, app, dir) => {
     const stale = (await call('get_edit_plan', { chapter_id: 'chapter-2' })).chapter;
     check('the external agent can identify the changed title in the stale chapter',
       stale.clip_changes.some(change => change.track === 'text' && change.clip_id === added.clip_id && change.change === 'changed'));
+    assert.ok((await call('edit_text', { clip_id: added.clip_id, text: 'Why it works now' })).ok);
+    assert.equal((await call('get_status')).validation_pending, true);
     const revised = await call('propose_edit_plan', {
       goal: 'Revise the explanation for new editors', hook: 'Keep the opening question', story: [{ note: 'Make the explanation clearer' }],
     });
-    assert.equal(revised.status, 'awaiting_approval');
+    assert.equal(revised.approval_tool, 'approve_edit_plan');
     assert.equal((await call('add_text', { text: 'Before external approval' })).approval_required, true);
+    const refused = await call('approve_edit_plan', { plan_id: revised.plan_id });
+    check('declining in the external chat leaves the exact proposal pending', refused.code === 'plan_not_approved' &&
+      confirmations[0]?.includes(revised.plan.goal) && (await call('get_edit_plan')).pending.plan_id === revised.plan_id);
+    answerPlan = async () => ({ action: 'accept', content: {} });
+    const approvedInChat = await call('approve_edit_plan', { plan_id: revised.plan_id });
+    check('external chat confirmation approves the proposal as the user while edit validation remains open',
+      approvedInChat.status === 'approved' && approvedInChat.approved_by === 'user' &&
+      (await call('get_edit_plan')).approved.plan_id === revised.plan_id && (await call('get_status')).validation_pending && turn === 2);
+
+    const manual = await call('propose_edit_plan', { goal: 'Keep the latest explanation', hook: 'Keep the opening question', story: [{ note: 'Retain the clearer take' }] });
+    assert.equal(manual.status, 'awaiting_approval');
     await until('!!document.querySelector(".edit-plan .plan-actions .btn-primary")');
     await q('document.querySelector(".edit-plan .plan-actions .btn-primary").click()');
-    await until(`window.__fve.rawProject().editorialPlan?.approved?.id===${JSON.stringify(revised.plan_id)}`);
-    check('the same approval card works for an external proposal without starting CraftAI', turn === 2);
+    await until(`window.__fve.rawProject().editorialPlan?.approved?.id===${JSON.stringify(manual.plan_id)}`);
+    check('the editor card approves an external proposal while its earlier edit awaits validation',
+      (await call('get_status')).validation_pending && turn === 2);
 
     const switchToAutonomous = async () => {
       await until('!!document.querySelector(".pilot-approval-mode .dropdown-btn")');
@@ -316,6 +353,16 @@ module.exports = async (win, app, dir) => {
       goal: 'Unrequested replacement of the user brief', hook: 'Different opening', story: [{ note: 'New direction' }],
     });
     check('Autonomous mode still pauses before replacing a user-approved brief', protectedBrief.status === 'awaiting_approval');
+    answerPlan = async () => {
+      await q(`window.__fve.dispatch({ type: 'setProject', patch: { background: '#223344' } })`);
+      await until(`window.__fve.rawProject().background === '#223344'`);
+      return { action: 'accept', content: {} };
+    };
+    const changedPlan = await call('approve_edit_plan', { plan_id: protectedBrief.plan_id });
+    let afterChange = await call('get_edit_plan');
+    if (afterChange.project_changed_by_user) afterChange = await call('get_edit_plan');
+    check('a confirmation cannot approve a plan after the timeline changes', /timeline changed/.test(changedPlan.error) &&
+      afterChange.pending?.stale && afterChange.approved?.plan_id === manual.plan_id);
     await until(`[...document.querySelectorAll('.edit-plan button')].some(button=>button.textContent==='Dismiss proposal')`);
     await q(`[...document.querySelectorAll('.edit-plan button')].find(button=>button.textContent==='Dismiss proposal').click()`);
     await until('!window.__fve.rawProject().editorialPlan?.proposal');
@@ -328,7 +375,7 @@ module.exports = async (win, app, dir) => {
       story: [{ title: 'Hook', note: 'Open on the promise', start_sec: 0, end_sec: 3 }, { title: 'Context', note: 'Explain it', start_sec: 3, end_sec: 6 }] });
     assert.equal(auto.approved_by, 'autonomous', auto.error);
     const shotA = { media_id: 'mv', start_sec: 0, end_sec: 1, reason: 'Set the scene' };
-    const shotB = { media_id: 'mv', start_sec: 10, end_sec: 12, reason: 'Show the promise' };
+    const shotB = { media_id: 'mv', start_sec: 10, end_sec: 12, reason: 'Show the promise', fit: 'fill', focus_x: .35 };
     const hook = { id: 'hook', kind: 'hook', at_sec: .3, line: 'Why do edits fail?', visual: 'The establishing shot', min_hold_sec: .65 };
     const mark = { beat_id: hook.id, start_sec: 10.1, end_sec: 11.4 };
     const { content } = await mcp.callTool({ name: 'propose_chapter_rough_cuts', arguments: {
@@ -340,7 +387,7 @@ module.exports = async (win, app, dir) => {
     const compared = JSON.parse(content[0].text);
     assert.ok(compared.ok, compared.error);
     check('the external agent receives encoded frames and can compare when the reveal lands',
-      content.filter(part => part.type === 'image' && part.mimeType === 'image/jpeg').length === compared.frames.length &&
+      content.filter(part => part.type === 'image' && part.mimeType === 'image/jpeg').length === compared.sheet_ids?.length && compared.sheet_ids.length === 2 &&
       compared.frames.length > 1 && compared.variants[0].beat_timing[0].status === 'covers_cue' &&
       compared.variants[1].beat_timing[0].status === 'starts_after_cue');
     const variant_id = compared.variants[0].id;
@@ -407,9 +454,12 @@ module.exports = async (win, app, dir) => {
       'return kit.svg`<svg viewBox="0 0 ${width} ${height}">${bar}${block}</svg>`;}',
     });
     assert.ok(animated.ok, animated.error);
-    const visual = await call('review_section', { start_sec: 0, end_sec: 4, sample_times_sec: [0, 2.5] });
+    const visual = await call('review_section', { start_sec: 0, end_sec: 4, sample_times_sec: [0, 2.5], finishing: {} });
     assert.ok(visual.ok, visual.error);
     const { visual_layout: layout, subject_framing: framing } = visual.timeline;
+    check('finishing surfaces tracked framing and graphics covering the subject',
+      visual.finishing_review.checked_subject_frames > 0 &&
+      visual.finishing_review.findings.some(issue => issue.code === 'subject_covered_by_overlay'));
     result.visual_audit = { layout, framing };
     check('review detects a brief transparent progress-bar collision between requested stills',
       layout.available && layout.candidates.some(issue => issue.clips.some(c => c.clip_id === 'collision') && issue.start_sec === 1.1 && issue.end_sec === 1.3));
@@ -492,19 +542,21 @@ module.exports = async (win, app, dir) => {
         { id: 'context', mediaId: 'moving', in: 1.2, out: 3 }] };
     await q(`window.__fve.load(${JSON.stringify(narrated)})`);
     await until('window.__fve.rawProject().id === "narration-review"');
-    const actionBeat = { id: 'show-motion', start_sec: .23, end_sec: .97, line: 'The magenta square moves across the frame.',
+    const actionBeat = { id: 'show-motion', start_sec: .23, end_sec: .97, cue_sec: .23, line: 'The magenta square moves across the frame.',
       visual: 'The square is visible and its position changes across the samples.' };
-    const contextBeat = { id: 'explain-background', start_sec: 1.4, end_sec: 2.2, line: 'Now consider the setup.',
+    const contextBeat = { id: 'explain-background', start_sec: 1.4, end_sec: 1.8, line: 'Now consider the setup.',
       visual: 'A wide view establishes the background and the space around the square.' };
+    const resolutionBeat = { id: 'finish-background', start_sec: 1.85, end_sec: 2.2, line: 'The scene stays wide.',
+      visual: 'Hold the same wide scene until the line ends.' };
     const { content: beatContent } = await mcp.callTool({ name: 'review_section', arguments: {
-      start_sec: .021, end_sec: 2.5, narration_beats: [actionBeat, contextBeat],
+      start_sec: .021, end_sec: 2.5, narration_beats: [actionBeat, contextBeat, resolutionBeat], sample_times_sec: [.23, .93, 1.4, 1.75, 1.85, 2.15],
     } });
     const beatResult = JSON.parse(beatContent[0].text);
     assert.ok(beatResult.ok, beatResult.error);
     const evidence = beatResult.narration_review;
-    check('key spoken beats receive three timestamped encoded images each',
-      beatContent.filter(part => part.type === 'image').length === 6 &&
-      evidence.beats.every(beat => beat.samples.length === 3 &&
+    check('three spoken beats receive two timestamped encoded samples each in one image',
+      beatContent.filter(part => part.type === 'image').length === 1 && beatResult.sheet_cells?.length === 6 &&
+      evidence.beats.length === 3 && evidence.beats.every(beat => beat.samples.length === 2 &&
         beat.samples.every(sample => sample.time_sec >= beat.start_sec - 1 / 30 && sample.time_sec <= beat.end_sec &&
           beatResult.frames.some(frame => frame.id === sample.frame_id))));
     const pending = await call('complete_edit');
@@ -513,6 +565,7 @@ module.exports = async (win, app, dir) => {
     const recorded = await call('record_narration_review', { review_id: evidence.review_id, verdicts: [
       { id: actionBeat.id, verdict: 'mismatch', observed: 'The crop shows the background while the moving square is outside the frame.' },
       { id: contextBeat.id, verdict: 'supporting', observed: 'The wide view establishes the stage before explaining the movement.' },
+      { id: resolutionBeat.id, verdict: 'match', observed: 'The wide view holds across the line.' },
     ] });
     const failedMatch = await call('complete_edit');
     check('completion refuses an observed mismatch and accepts purposeful supporting footage',
@@ -532,6 +585,202 @@ module.exports = async (win, app, dir) => {
     let beatDone;
     for (let i = 0; i < 6 && !beatDone?.ready; i++) beatDone = await call('complete_edit');
     check('fresh picture evidence and a matching verdict clear the narration check', beatDone?.ready === true);
+
+    const gate = path.join(dir, 'gate.mp4');
+    execFileSync(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=0x202020:s=480x270:r=30:d=4',
+      '-vf', "drawbox=x=190:y=85:w=100:h=100:color=lime:t=fill:enable='gte(t,1.2)'", '-c:v', 'libx264', '-pix_fmt', 'yuv420p', gate]);
+    const [gateMedia, voiceMedia, musicMedia] = await q(`window.api.probePaths(${JSON.stringify([gate, speechFile, music])})`);
+    const gateProject = { id: 'gate-payoff', name: 'Gate demonstration', width: 480, height: 270, fps: 30, ratio: '16:9',
+      media: [{ ...gateMedia, id: 'gate' }, { ...voiceMedia, id: 'gate-voice' }, { ...musicMedia, id: 'gate-bed' }],
+      videoClips: [{ id: 'setup', mediaId: 'gate', in: 0, out: .5 }, { id: 'gate-shot', mediaId: 'gate', in: .2, out: 2.2 },
+        { id: 'ending', mediaId: 'gate', in: 2.8, out: 3.3 }],
+      audioClips: [{ id: 'voice', mediaId: 'gate-voice', start: 0, in: 0, out: 3, audioRole: 'narration', volume: .35 },
+        { id: 'bed', mediaId: 'gate-bed', start: 0, in: 0, out: 3, audioRole: 'music', volume: .65 },
+        { id: 'effect', mediaId: 'gate-bed', start: 0, in: 0, out: 3, audioRole: 'other', volume: .2 }], textClips: [], overlayClips: [] };
+    await q(`window.__fve.load(${JSON.stringify(gateProject)})`);
+    await until('window.__fve.rawProject().id === "gate-payoff"');
+    await switchToAutonomous();
+    const library = await call('analyze_scenes', { scope: 'media', media_ids: ['gate'] });
+    const gateScene = library.scenes.find(scene => scene.source_start_sec <= .9 && scene.source_end_sec > 1.3);
+    assert.ok(gateScene, 'the indicator stays inside one source shot');
+    const { content: sourceContent } = await mcp.callTool({ name: 'inspect_frames', arguments: { media_samples: [
+      { media_id: 'gate', source_times_sec: [.9, 1.2, 1.3] }, { media_id: 'gate-voice', source_times_sec: [1] },
+    ] } });
+    const seen = JSON.parse(sourceContent[0].text);
+    check('a multi-source frame batch sends one image and keeps source evidence mapped',
+      sourceContent.filter(part => part.type === 'image').length === 1 && seen.sheet_cells?.length === 4 && seen.frames[3].media_id === 'gate-voice');
+    const annotation = await call('annotate_scene', { analysis_id: gateScene.analysis_id, shot_id: gateScene.shot_id, media_id: 'gate',
+      description: 'The dark indicator turns green.', frame_ids: seen.frames.filter(frame => frame.media_id === 'gate').map(frame => frame.id),
+      action: { label: 'The gate indicator opens and turns green', start_sec: .85, end_sec: 1.8, payoff_sec: 1.2 } });
+    assert.ok(annotation.shot, annotation.error);
+    const found = await call('find_footage_actions', { query: 'the gate open', media_ids: ['gate'] });
+    const unrelated = await call('find_footage_actions', { query: 'gate closes', media_ids: ['gate'] });
+    check('action search returns an evidence-timed source result and rejects a different action on the same subject',
+      found.hits?.[0].payoff_sec === 1.2 && found.hits[0].sampled_at_sec.length >= 2 && !unrelated.hits?.length);
+
+    const gateArgs = { goal: 'Show when the gate opens', hook: 'Open on the dark indicator', style_profile: 'action-first', cuts: ['Hold the green indicator.'],
+      story: [{ note: 'Setup', start_sec: 0, end_sec: .5 }, { note: 'See the gate open', start_sec: .5, end_sec: 2.5,
+        beats: [{ id: 'gate-opens', at_sec: .1, payoff_at_sec: .6, min_hold_sec: .5, line: 'The gate opens.', visual: 'The indicator turns green' }] },
+      { note: 'Ending', start_sec: 2.5, end_sec: 3 }] };
+    const gatePlan = await call('propose_edit_plan', gateArgs);
+    assert.ok(gatePlan.plan_id, gatePlan.error);
+    const chapter_id = 'chapter-2';
+    const gateContext = { plan_id: gatePlan.plan_id, chapter_id, narration: { media_id: 'gate-voice', start_sec: 0, end_sec: 2 } };
+    const indicatorCut = (start, title) => ({ title, reason: 'Compare the green indicator.',
+        shots: [{ media_id: 'gate', start_sec: start, end_sec: start + 2, reason: 'Keep the gate indicator in view.' }],
+        reveals: [{ beat_id: 'gate-opens', shot_index: 0, start_sec: .7, end_sec: 1.8, payoff_sec: 1.2 }],
+    });
+    const control = indicatorCut(.6, 'Payoff on cue');
+    const gateCuts = await call('propose_chapter_rough_cuts', { ...gateContext, alternatives: [indicatorCut(.2, 'Payoff late'), control] });
+    assert.ok(gateCuts.ok, gateCuts.error);
+    const targetGreen = (file, sec) => {
+      const rgb = execFileSync(ffmpegPath, ['-v', 'error', '-ss', String(sec), '-i', file, '-frames:v', '1', '-vf', 'scale=2:2', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+      return rgb[1] > rgb[0] + 10;
+    };
+    const [late, onCue] = gateCuts.variants;
+    check('encoded rough cuts distinguish a payoff on cue from the same shot opening late',
+      late.beat_timing[0].payoff_offset_sec === .4 && onCue.beat_timing[0].payoff_offset_sec === 0 &&
+      !targetGreen(late.preview_path, .62) && targetGreen(onCue.preview_path, .62));
+    const frame = gateCuts.frames.find(item => item.variant_id === onCue.id && item.checkpoints.some(point => point.phase === 'payoff'));
+    const lateFrameProof = gateCuts.frames.find(item => item.variant_id === late.id && item.checkpoints.some(point => point.phase === 'payoff'));
+    const reviews = [{ variant_id: onCue.id, beat_id: 'gate-opens', frame_id: frame.id, visible: true, observed: 'The indicator is green.' },
+      { variant_id: late.id, beat_id: 'gate-opens', frame_id: lateFrameProof.id, visible: true, observed: 'The indicator turns green after the target cue.' }];
+    const rejectedBatch = await call('record_rough_cut_payoff', { chapter_id, comparison_id: gateCuts.comparison_id, reviews: [{ ...reviews[0] }, { ...reviews[1], frame_id: frame.id }] });
+    check('a mixed invalid payoff batch saves no verdicts', !!rejectedBatch.error &&
+      !(await call('get_edit_plan', { chapter_id })).chapter.rough_cut.comparison.variants[1].beat_timing[0].payoff_review);
+    const recordedPayoff = await call('record_rough_cut_payoff', { chapter_id, comparison_id: gateCuts.comparison_id, reviews });
+    check('the encoded payoff observation persists against its own variant', recordedPayoff.ok &&
+      (await call('get_edit_plan', { chapter_id })).chapter.rough_cut.comparison.variants[1].beat_timing[0].payoff_review.visible);
+    const focused = await call('propose_chapter_rough_cuts', { plan_id: gatePlan.plan_id, chapter_id, comparison_id: gateCuts.comparison_id, focus_beat_ids: ['gate-opens'] });
+    check('sampling another focus in the same request reuses the encoded cuts and keeps recorded verdicts', focused.ok &&
+      focused.variants.every((variant, i) => variant.preview_path === gateCuts.variants[i].preview_path && variant.beat_timing[0].payoff_review.visible));
+    const choice = { plan_id: gatePlan.plan_id, chapter_id, comparison_id: gateCuts.comparison_id, reason: 'Keep the result close to the cue.' };
+    const lateChoice = await call('choose_chapter_rough_cut', { ...choice, variant_id: late.id });
+    const onCueChoice = await call('choose_chapter_rough_cut', { ...choice, variant_id: onCue.id });
+    check('autonomous selection rejects the late sampled payoff and accepts the verified on-cue alternate',
+      lateChoice.payoff_issues?.[0].issue === 'late' && onCueChoice.ok);
+    const refinedResponse = await mcp.callTool({ name: 'propose_chapter_rough_cuts', arguments: {
+      ...gateContext, alternatives: [indicatorCut(.4, 'Payoff closer to cue'), control],
+    } }, undefined, { timeout: 120000 });
+    const refined = JSON.parse(refinedResponse.content[0].text);
+    assert.ok(refined.ok, refined.error);
+    const [closer, retained] = refined.variants;
+    check('refining one option keeps the verified control and only returns the changed option’s images',
+      refined.comparison_id !== gateCuts.comparison_id && closer.preview_path !== late.preview_path &&
+      retained.preview_path === onCue.preview_path && retained.reused_preview && retained.reviewed_beat_ids?.[0] === 'gate-opens' &&
+      retained.beat_timing[0].payoff_review.visible && refined.frames.length > 0 && refined.frames.every(item => item.variant_id === closer.id) &&
+      refinedResponse.content.filter(part => part.type === 'image').length === 1);
+    check('the changed option requires fresh proof and its encoded frame shows the competing timing',
+      !closer.beat_timing[0].payoff_review && closer.beat_timing[0].payoff_offset_sec === .2 &&
+      !targetGreen(closer.preview_path, .62) && targetGreen(closer.preview_path, .82));
+    const reframed = await call('propose_chapter_rough_cuts', { ...gateContext, alternatives: [indicatorCut(.4, 'Payoff closer to cue'), {
+      ...control, shots: [{ ...control.shots[0], fit: 'fill' }],
+    }] });
+    check('changing framing invalidates reuse and requests fresh evidence for the cue', reframed.ok &&
+      reframed.variants[1].preview_path !== retained.preview_path && !reframed.variants[1].beat_timing[0].payoff_review &&
+      reframed.frames.some(item => item.variant_id === reframed.variants[1].id));
+    result.payoff_fixture = { planned_sec: .6, late_sec: late.beat_timing[0].payoff_sec, on_cue_sec: onCue.beat_timing[0].payoff_sec };
+
+    const revision = await call('preview_beat_revision', { plan_id: gatePlan.plan_id, chapter_id, beat_id: 'gate-opens',
+      clip_id: 'gate-shot', source: { media_id: 'gate', start_sec: .6 }, reason: 'Make the indicator turn green sooner.' });
+    assert.ok(revision.ok, revision.error);
+    const originalGate = await q('window.__fve.rawProject()');
+    check('a beat revision renders the current shot and proposed shot without changing the timeline',
+      originalGate.videoClips[1].in === .2 && revision.frames.some(frame => frame.version === 'after') &&
+      revision.start_sec === 0 && revision.end_sec >= 2.99);
+    await until('document.querySelector(".beat-revision-apply")?.disabled === false');
+    await shot('beat-revision');
+    await q('document.querySelector(".beat-revision-apply").click()');
+    await until('window.__fve.rawProject().videoClips[1].in === .6');
+    const revisedGate = await q('window.__fve.rawProject()');
+    check('the user applies a reviewed beat revision without changing the surrounding shots or narration',
+      revisedGate.videoClips[1].out === 2.6 && JSON.stringify(revisedGate.audioClips) === JSON.stringify(originalGate.audioClips) &&
+      [0, 2].every(i => JSON.stringify(revisedGate.videoClips[i]) === JSON.stringify(originalGate.videoClips[i])));
+    await until('document.querySelector(".chapter-rough-cuts summary") && Array.from(document.querySelectorAll(".chapter-rough-cuts summary")).some(e=>e.textContent.includes("Beat revision applied"))');
+    await q('window.__fve.dispatch({type:"undo"})');
+    await until('window.__fve.rawProject().videoClips[1].in === .2');
+    await q('window.__fve.dispatch({type:"redo"})');
+    await until('window.__fve.rawProject().videoClips[1].in === .6');
+    const adjustedMix = await call('set_volume', { clip_id: 'effect', volume: .19 });
+    assert.ok(adjustedMix.changed, adjustedMix.error);
+    const finish = await call('review_section', { start_sec: 0, end_sec: 3, finishing: { music_margin_db: 24 } });
+    check('finishing plays the real encoded section, flags the music near narration, and identifies untracked shots',
+      finish.ok && finish.frames.length > 0 && finish.finishing_review.subjects_needing_review.length &&
+      finish.finishing_review.levels[0].music.status === 'measured' && finish.finishing_review.levels[0].source_sound.status === 'measured' &&
+      finish.finishing_review.findings.some(item => item.code === 'music_near_narration') && targetGreen(finish.artifact.path, 1.13));
+    const measuredCritique = await call('critique_edit', { speech: 'none' });
+    check('the critique uses the current encoded audio true peak',
+      Number.isFinite(finish.audio.loudness.true_peak_db) && measuredCritique.metrics.true_peak_db === finish.audio.loudness.true_peak_db);
+    assert.ok((await call('complete_edit')).ready);
+
+    await q('document.querySelector(".pilot-editorial-styles summary").click()');
+    await q('document.querySelector(".pilot-editorial-styles .plan-actions button").click()');
+    await q(`(()=>{const e=document.querySelector('.pilot-editorial-styles form input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'My gate series');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await q('document.querySelector(".pilot-editorial-styles form button").click()');
+    await until('window.__fve.rawProject().editorialStyle?.name === "My gate series"');
+    await q(`[...document.querySelectorAll('.pilot-editorial-styles button')].find(button=>button.textContent==='Edit saved style').click()`);
+    await q(`(()=>{const e=[...document.querySelectorAll('.pilot-editorial-styles form label')].find(label=>label.textContent.startsWith('Narration and sound')).querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,'Keep the hinge sound audible.');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await q('document.querySelector(".pilot-editorial-styles form button").click()');
+    await until('window.__fve.rawProject().editorialStyle?.version === 2');
+    const styleProject = await q('window.__fve.rawProject()');
+    await q(`window.__fve.load(${JSON.stringify({ ...gateProject, id: 'another-series-project' })})`);
+    await until('window.__fve.rawProject().id === "another-series-project"');
+    await q(`(()=>{const panel=document.querySelector('.pilot-editorial-styles');panel.open=true;const select=panel.querySelector('select');select.value=${JSON.stringify(styleProject.editorialStyle.id)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await until('window.__fve.rawProject().editorialStyle?.name === "My gate series"');
+    const reused = await call('propose_edit_plan', { goal: 'Another gate', hook: 'Show the result', story: [{ note: 'Show the gate opening' }] });
+    check('a profile saved from the approved project is selectable in a second project and becomes its plan snapshot',
+      reused.plan.style_profile.name === 'My gate series' && reused.plan.style_profile.pacing.includes('Hold the green indicator') &&
+      reused.plan.style_profile.audio === 'Keep the hinge sound audible.' && reused.plan.style_profile.version === 2);
+    await untilFn(() => JSON.parse(fs.readFileSync(path.join(dir, 'settings-test', 'settings.json'), 'utf8')).rendererPreferences?.['clipcraft.editorialStyles']?.includes('Keep the hinge sound audible.'), 'editing style is written to settings');
+
+    await q(`window.__fve.load(${JSON.stringify({ ...gateProject, id: 'batch-chapter-review' })})`);
+    await until('window.__fve.rawProject().id === "batch-chapter-review"');
+    await switchToAutonomous();
+    const batchPlan = await call('propose_edit_plan', { goal: 'Verify the sequence', hook: 'Start on the dark gate',
+      story: [{ note: 'One short demonstration', start_sec: 0, end_sec: 3, beats: [0.1, 0.8, 1.5, 2.55].map((at_sec, i) => ({
+        id: 'gate-step-' + i, at_sec, payoff_at_sec: at_sec + .15, min_hold_sec: .18,
+        line: 'Watch the gate.', visual: 'The indicator stays in view.',
+      })) }] });
+    assert.equal(batchPlan.approved_by, 'autonomous', batchPlan.error);
+    const activeBeats = batchPlan.plan.story[0].beats;
+    const { content: comparisonContent } = await mcp.callTool({ name: 'propose_chapter_rough_cuts', arguments: {
+      plan_id: batchPlan.plan_id, chapter_id: 'chapter-1', narration: { media_id: 'gate-voice', start_sec: 0, end_sec: 3 },
+      alternatives: [0, .3].map((start, index) => ({
+        title: `Gate comparison ${index + 1}`, reason: 'Compare when the indicator is visible.',
+        shots: [{ media_id: 'gate', start_sec: start, end_sec: start + 3, reason: 'Keep the indicator in frame.' }],
+        reveals: activeBeats.map(beat => ({ beat_id: beat.id, shot_index: 0, start_sec: start, end_sec: start + 3,
+          payoff_sec: start + beat.payoff_at_sec })),
+      })),
+    } });
+    const comparison = JSON.parse(comparisonContent[0].text);
+    const payoffFrames = comparison.frames?.flatMap(frame => frame.checkpoints.filter(cue => cue.phase === 'payoff_target')
+      .map(cue => ({ ...cue, frame })));
+    check('both encoded alternatives cover four planned payoff targets in one comparison',
+      comparison.ok && payoffFrames?.length === 8 && comparison.sheets.length === 4 &&
+      comparisonContent.filter(part => part.type === 'image').length === 4);
+    const payoffReviews = await call('record_rough_cut_payoff', {
+      chapter_id: 'chapter-1', comparison_id: comparison.comparison_id,
+      reviews: payoffFrames.map(({ beat_id, frame }) => {
+        const variant = comparison.variants.find(item => item.id === frame.variant_id);
+        const visible = targetGreen(variant.preview_path, frame.render_time_sec + .01);
+        return { beat_id, frame_id: frame.id, variant_id: variant.id, visible, observed: visible ? 'The indicator is green.' : 'The indicator is dark.' };
+      }),
+    });
+    check('one verdict batch saves eight encoded payoff observations', payoffReviews.ok && payoffReviews.reviews.length === 8);
+    const { content: chapterContent } = await mcp.callTool({ name: 'review_section', arguments: { chapter_id: 'chapter-1', start_sec: 0, end_sec: 3 } });
+    const review = JSON.parse(chapterContent[0].text);
+    check('one encoded chapter review attaches all four approved cues and finishing',
+      review.ok && review.finishing_review && review.narration_review.beats.length === 4 &&
+      chapterContent.filter(part => part.type === 'image').length === 2 && review.frames.length === 8 &&
+      review.narration_review.beats.every((beat, i) => beat.samples.length === 2 &&
+        beat.samples.some(sample => Math.abs(sample.time_sec - [0.25, .95, 1.65, 2.7][i]) < .034)));
+    const chapterPending = await call('complete_edit');
+    check('the chapter still requires an observed verdict for every approved cue', !chapterPending.ready && chapterPending.pending_count === 4);
+    const finalVerdicts = await call('record_narration_review', {
+      review_id: review.narration_review.review_id,
+      verdicts: review.narration_review.beats.map(({ id }) => ({ id, verdict: 'match', observed: 'The gate indicator is in view.' })),
+    });
+    check('one verdict batch clears all four chapter cues', finalVerdicts.ok && !finalVerdicts.pending_count && (await call('complete_edit')).ready);
 
     result.outcomes = { log: { sentences: outcomes.log.sentences_total, fillers: outcomes.log.fillers, retakes: outcomes.log.retakes }, fillers: outcomes.fillers.removed_count, retakes: outcomes.retakes.removed_count,
       silences: outcomes.silences.removed_count, bpm: outcomes.beats.bpm, critique: { score: outcomes.critique.score, issues: outcomes.critique.issues.map(i => i.code), lufs: outcomes.critique.metrics.integrated_lufs } };

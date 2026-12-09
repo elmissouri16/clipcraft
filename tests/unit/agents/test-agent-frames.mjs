@@ -10,7 +10,7 @@ import {runAgent} from "../../../src/features/agent/runAgent.js";
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cc-frame-test-'));
 const source=path.join(dir,'source.mp4');
 execFileSync(ff.ffmpegPath,['-y','-v','error','-f','lavfi','-i','color=blue:s=320x180:r=10:d=4','-pix_fmt','yuv420p',source]);
-const p={...emptyProject(),width:180,height:320,media:[{id:'m',path:source,type:'video',width:320,height:180,duration:4}],
+const p={...emptyProject(),width:180,height:320,media:[{id:'m',path:source,type:'video',width:320,height:180,duration:4,fps:10}],
   videoClips:[{id:'c',mediaId:'m',in:1,out:4,speed:2}]};
 const store=new frames.AgentFrames(async()=>{throw new Error('Not used');});
 try{
@@ -22,6 +22,8 @@ try{
   assert.equal(inspected.frames[0].path,undefined,'tool output contains handles rather than host paths or image bytes');
   const images=store.images(1,inspected.frames.map(f=>f.id));
   assert.ok(images.every(f=>fs.existsSync(f.path)&&fs.readFileSync(f.path)[0]===255));
+  const tail = await store.inspect(1, { project:p, source:'media', media_id:'m', source_times_sec:[3.97], revision:'r1' });
+  assert.ok(Math.abs(tail.frames[0].source_time_sec - 3.9) < .00001, 'the final source frame covers the requested tail');
   assert.throws(()=>store.images(2,[inspected.frames[0].id]),/expired/,'another renderer cannot retrieve frame files');
   for(const times of [[],Array(7).fill(0),[-1],[NaN],[1.5]])await assert.rejects(frames.planFrames(p,'timeline',null,times));
   const rainTail = { ...p, effectClips: [{ id: 'rain', fx: 'fx_rain', start: 1, duration: 3 }] };

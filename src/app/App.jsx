@@ -33,7 +33,7 @@ import { filterFx, isFilterFx } from "../features/effects/filters.js";
 import ContextMenu from "../components/ui/ContextMenu.jsx";
 import ErrorBoundary from "../components/ui/ErrorBoundary.jsx";
 import {
-  MessageSquarePlus, ScanLine, AudioLines, CircleAlert, ClipboardPaste, Copy, CopyPlus, Crop, Crosshair, Eraser, Eye, EyeOff, FileAudio, FlipHorizontal2, Gauge, Info, Layers, Link2, ListChecks, Loader2, Paintbrush, PanelBottom, Pin, PinOff, Pipette, Repeat, Rewind, RotateCcw, RotateCw, Scissors, ScissorsLineDashed, Snowflake, Sparkles, Split, Trash2, Unlink,
+  MessageSquarePlus, ScanLine, AudioLines, CircleAlert, ClipboardPaste, Copy, CopyPlus, Crop, Crosshair, Eraser, Eye, EyeOff, FileAudio, FlipHorizontal2, FolderOpen, Gauge, Info, Layers, Link2, ListChecks, Loader2, Paintbrush, PanelBottom, Pin, PinOff, Pipette, Repeat, Rewind, RotateCcw, RotateCw, Scissors, ScissorsLineDashed, Snowflake, Sparkles, Split, Trash2, Unlink,
 } from 'lucide-react';
 import { fillSlot, prepareTemplateFieldEdit, renderTemplateGraphic, templateCandidates, templateFields, withTemplateGraphicSources } from "../features/templates/templates.js";
 import { SaveTemplateDialog } from '../features/templates/components/TemplateDialog.jsx';
@@ -961,9 +961,12 @@ export default function App() {
   // same old folder follow when their files sit at the same relative place under the new folder. One Undo step.
   const locateMedia = async (id) => {
     const m = projectRef.current.media.find((x) => x.id === id);
-    if (!m || !window.api.locateMedia) return;
+    if (!m?.missing || !m.path || !window.api.locateMedia) return;
+    const still = projectStamp();
     const res = await window.api.locateMedia(m.path, projectRef.current.media.filter((x) => x.missing && x.id !== id).map((x) => x.path));
-    if (!res?.path) return;
+    if (!res?.path || !still()) return;
+    const current = projectRef.current.media.find((x) => x.id === id);
+    if (!current?.missing || current.path !== m.path) return;
     const others = projectRef.current.media.filter((x) => x.missing && x.id !== id && typeof res.moved?.[x.path] === 'string');
     dispatch({ type: 'relinkMedia', changes: [{ id, path: res.path }, ...others.map((x) => ({ id: x.id, path: res.moved[x.path] }))] });
   };
@@ -1689,6 +1692,7 @@ export default function App() {
     const extractHint = !(pic && m?.type === 'video') ? t('app.only_for_video_clips')
       : !m.hasAudio ? t('app.this_video_has_no_sound') : t('app.the_clip_is_muted_its_sound_is_off');
     const items = [
+      ...(m?.missing && m.path ? [{ label: t('library.locate'), icon: FolderOpen, onClick: () => locateMedia(m.id) }, 'sep'] : []),
       { label: t('keymap.copy'), icon: Copy, shortcut: 'Ctrl C', onClick: copy },
       { label: t('keymap.cut'), icon: Scissors, shortcut: 'Ctrl X', onClick: cut },
       { label: t('keymap.paste'), icon: ClipboardPaste, shortcut: 'Ctrl V', onClick: paste, disabled: !clipboard, hint: t('app.copy_a_clip_first') },
@@ -2771,6 +2775,13 @@ export default function App() {
       },
       // Test hook: exports immediately (no summary gate), resolving settings the same way.
       exportNow: async () => { await graphicEdits.flush(); const p = renderable(projectRef.current); return runExportFlow(p, resolveExport(p),undefined,undefined,false,{source:projectRef.current}); },
+      exportEvaluationMovie: async () => {
+        await graphicEdits.flush();
+        const source = projectRef.current, caps = await window.api.exportCaps();
+        const plan = draft => agentExportPlan(draft, { format: 'mp4', codec: 'h264' }, caps);
+        const { project, effective } = plan(source);
+        return runExportFlow(project, effective, undefined, undefined, false, { source, plan, inline: true });
+      },
       fxSelfTest: async () => (await import("../features/effects/selftest.js")).fxSelfTest(),
       duration: () => projectDuration(projectRef.current),
       // Test helper: give clips that name a template the template's full style (clip values win).

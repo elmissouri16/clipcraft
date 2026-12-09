@@ -10,9 +10,9 @@ export const SAVE_PROJECT_DECLARATION = {
 };
 export const FILE_DECLARATIONS = [
   SAVE_PROJECT_DECLARATION,
-  { name: 'list_local_media', description: 'List supported local media from paths supplied by the user. Folders use natural filename order, recursive optional. Paginated, limit 1–64. With no paths, let the user choose files or a folder (pick). Reports skipped/unreadable/truncated results.',
+  { name: 'list_local_media', description: 'List supported local media, including GLB models, by path. Folders use natural filename order, recursive optional. Paginated, limit 1–64. With no paths, let the user choose files or a folder (pick). Reports skipped/unreadable/truncated results.',
     parameters: { type: 'OBJECT', properties: FILE_ARGS } },
-  { name: 'import_media', description: 'Import user-supplied local files/folders into the project. Same paging as list_local_media. as library (default), main, overlay or audio. Timeline insertion preserves file order; optional start_sec/main_index. For as audio, set audio_role to narration, music or other if known. Never invent paths. With no paths, opens a file/folder chooser.',
+  { name: 'import_media', description: 'Import local files or folders by their known paths. Same paging as list_local_media. Use as library (default) for GLBs. Returns a model_id and animation names for 3D scenes. Main, overlay and audio placement preserve file order. Optional start_sec/main_index or audio_role. With no paths, open a file/folder chooser.',
     parameters: { type: 'OBJECT', properties: { ...FILE_ARGS, as: { ...S, enum: ['library', 'main', 'overlay', 'audio'] }, start_sec: N, main_index: I, audio_role: AUDIO_ROLE_PARAM } } },
 ];
 export function createFileTools(env) {
@@ -45,6 +45,7 @@ export function createFileTools(env) {
       if (audio_role !== undefined && (as !== 'audio' || !AUDIO_ROLE_PARAM.enum.includes(audio_role))) throw Error('Use audio_role narration, music or other with as audio.');
       const result = await job('import', fileArgs), imported = [];
       if (!result.items?.length) throw Error(result.failures?.[0]?.error || 'No supported, readable media was found in that page.');
+      if (as !== 'library' && result.items.some(item => item.type === 'model')) throw Error('Import GLB models with as library, then use their model_id in a 3D scene.');
       if (as === 'audio' && result.items.some(item => item.type !== 'audio')) throw Error('For as audio, choose audio files. Import video into the library and use extract_audio for its soundtrack.');
       for (const item of result.items) {
         const existing = project().media.find(m => m.path === item.path), media = existing || addProbed(item);
@@ -63,7 +64,8 @@ export function createFileTools(env) {
           start = videoLayout(project().videoClips).find(row => row.clip.id === placed.clip_id)?.end ?? start;
         } else start += clip ? clipLen(clip) : 0;
       }
-      const output = await after({ media: imported.map(m => ({ media_id: m.id, name: m.name, type: m.type, duration_sec: m.duration, width: m.width, height: m.height })),
+      const output = await after({ media: imported.map(m => ({ media_id: m.id, name: m.name, type: m.type,
+        ...(m.type === 'model' ? { model_id: m.id, animations: m.animations ?? [] } : { duration_sec: m.duration, width: m.width, height: m.height }) })),
         clips, failures: result.failures || [], warnings: result.warnings || [], total: result.total,
         next_offset: result.next_offset, truncated: result.truncated, export_duration_sec: exportDuration(project()) });
       if (result.failures?.length || result.warnings?.length) output.error = 'Some requested files could not be read. Imported items are listed; inspect failures/warnings before retrying or reporting completion.';

@@ -162,6 +162,24 @@ function parseLoudness(log) {
   return { integrated_lufs: num(/I:\s*(-?[\d.]+)\s*LUFS/), loudness_range_lu: num(/LRA:\s*(-?[\d.]+)\s*LU/), true_peak_db: num(/Peak:\s*(-?[\d.]+|-inf)\s*dBFS/) };
 }
 
+function measureFileLoudness(ffmpegPath, file, { start_sec, end_sec, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(aborted());
+    const bounded = end_sec !== undefined;
+    const filter = bounded ? `atrim=start=${start_sec ?? 0}:end=${end_sec},asetpts=PTS-STARTPTS,ebur128=peak=true` : 'ebur128=peak=true';
+    const child = spawn(ffmpegPath, ['-hide_banner', '-nostats', ...(bounded ? ['-t', String(end_sec)] : []),
+      '-i', file, '-map', '0:a:0', '-vn', '-af', filter, '-f', 'null', '-'], { windowsHide: true, ...(signal ? { signal } : {}) });
+    let log = '';
+    child.stderr.on('data', chunk => { log = (log + chunk).slice(-20000); });
+    child.on('error', error => reject(error.name === 'AbortError' ? aborted() : error));
+    child.on('close', code => {
+      if (signal?.aborted) return reject(aborted());
+      if (code !== 0) return reject(new Error(log.slice(-1500)));
+      resolve(parseLoudness(log));
+    });
+  });
+}
+
 function createRhythmService({ renderAudio, ffmpegPath }) {
   const withWav = async (project, opts, run) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clipcraft-rhythm-'));
@@ -177,16 +195,17 @@ function createRhythmService({ renderAudio, ffmpegPath }) {
       return withWav(project, opts, async wav => ({ ok: true, ...await analyzeInWorker(await decode(ffmpegPath, wav, { start, duration, signal: opts.signal }), { offset_sec: start }, opts.signal), analyzed_sec: duration }));
     },
     async loudness(project, opts = {}) {
-      return withWav(project, opts, wav => new Promise((resolve, reject) => {
-        if (opts.signal?.aborted) return reject(aborted());
-        const p = spawn(ffmpegPath, ['-hide_banner', '-nostats', '-i', wav, '-af', 'ebur128=peak=true', '-f', 'null', '-'], { windowsHide: true, ...(opts.signal ? { signal: opts.signal } : {}) });
-        let log = '';
-        p.stderr.on('data', d => { log = (log + d).slice(-20000); });
-        p.on('error', e => reject(e.name === 'AbortError' ? aborted() : e));
-        p.on('close', code => opts.signal?.aborted ? reject(aborted()) : code === 0 ? resolve({ ok: true, ...parseLoudness(log), note: 'Measured on the 16 kHz analysis mix; true peak is approximate.' }) : reject(new Error(log.slice(-1500))));
+      const { start_sec, end_sec } = opts;
+      const ranged = start_sec !== undefined || end_sec !== undefined;
+      if (ranged && (![start_sec, end_sec].every(Number.isFinite) || start_sec < 0 || end_sec <= start_sec || end_sec - start_sec > 30)) {
+        throw Error('Choose a valid loudness window of up to 30 seconds.');
+      }
+      return withWav(project, opts, async wav => ({
+        ok: true, ...await measureFileLoudness(ffmpegPath, wav, { start_sec, end_sec, signal: opts.signal }),
+        note: 'Measured on the 16 kHz analysis mix; true peak is approximate.',
       }));
     },
   };
 }
 
-module.exports = { createRhythmService, analyzeSamples, onsetEnvelope, estimateTempo, parseLoudness, SR };
+module.exports = { createRhythmService, analyzeSamples, onsetEnvelope, estimateTempo, parseLoudness, measureFileLoudness, SR };

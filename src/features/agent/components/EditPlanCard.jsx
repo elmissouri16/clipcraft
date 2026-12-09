@@ -13,10 +13,11 @@ function Section({ label, list }) {
   return <div className="plan-section"><span className="plan-label">{label}</span><ul>{values.map((v, i) => <li key={i} dir="auto">{v}</li>)}</ul></div>;
 }
 
-export default function EditPlanCard({ plan, label = 'plan.edit_plan', notice, actionable, onApprove, onChange, onDismiss }) {
+export default function EditPlanCard({ plan, mediaNames, label = 'plan.edit_plan', notice, actionable, onApprove, onChange, onDismiss }) {
   if (!plan || typeof plan !== 'object') return null;
   const story = Array.isArray(plan.story) ? plan.story.filter(s => s && text(s.note)) : [];
-  const meta = [PLATFORM[plan.platform] || '', Number.isFinite(plan.target_duration_sec) ? t('plan.seconds_target', { seconds: Math.round(plan.target_duration_sec) }) : ''].filter(Boolean);
+  const meta = [PLATFORM[plan.platform] || '', Number.isFinite(plan.target_duration_sec) ? t('plan.seconds_target', { seconds: Math.round(plan.target_duration_sec) }) : '',
+    plan.style_profile?.id === 'action-first' ? t('plan.action_first') : plan.style_profile?.name].filter(Boolean);
   return <section className="edit-plan" aria-label={t(label)}>
     <header><ClipboardList size={14} aria-hidden="true" /><b>{t(label)}</b>{meta.length > 0 && <span>{meta.join(' · ')}</span>}</header>
     {text(plan.goal) && <p className="plan-goal" dir="auto">{plan.goal}</p>}
@@ -30,6 +31,12 @@ export default function EditPlanCard({ plan, label = 'plan.edit_plan', notice, a
         <div>
           {s.title && <p dir="auto"><strong>{s.title}</strong></p>}
           <p dir="auto">{s.note}</p>
+          {s.beats?.map(beat => <div className="plan-beat" key={beat.id}>
+            <p dir="auto"><strong>{beat.line}</strong> · {t('plan.beat_time_hold', { time: activityTime(beat.at_sec), hold: `${beat.min_hold_sec}` })}</p>
+            <p dir="auto">{beat.visual}</p>
+            {beat.payoff_at_sec !== undefined && <small>{t('plan.payoff_target', { time: beat.payoff_at_sec.toFixed(2) })}</small>}
+            <small dir="auto">{beat.source ? `${mediaNames?.get(beat.source.media_id) || beat.source.media_id} · ${activityTime(beat.source.start_sec)}–${activityTime(beat.source.end_sec)}` : t('plan.beat_source_needed')}</small>
+          </div>)}
           {s.status && <small>{t('plan.chapter_' + s.status)}</small>}
           {s.checkpoint_note && <p dir="auto">{s.checkpoint_note}</p>}
           {s.missing?.length > 0 && <p dir="auto">{t('plan.outstanding_work', { items: s.missing.join(' · ') })}</p>}

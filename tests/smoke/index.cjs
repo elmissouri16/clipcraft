@@ -38,6 +38,7 @@ module.exports = async function smoke(win, app, dir) {
   if (process.env.FVE_SMOKE_MODE === 'plugin-settings') return require('./smoke-plugin-settings.cjs')(win,app,dir);
   if (process.env.FVE_SMOKE_MODE === 'plugin-authoring') return require('./smoke-plugin-authoring.cjs')(win,app,dir);
   if (process.env.FVE_SMOKE_MODE === 'media-sources') return require('./smoke-media-sources.cjs')(win,app,dir);
+  if (process.env.FVE_SMOKE_MODE === 'poly-haven') return require('./smoke-poly-haven.cjs')(win,app,dir);
   if (process.env.FVE_SMOKE_MODE === 'plugin-showcase') return require('./smoke-plugin-showcase.cjs')(win,app,dir);
   if (process.env.FVE_SMOKE_MODE === 'plugin-usability') return require('./smoke-plugin-usability.cjs')(win,app,dir);
   if (process.env.FVE_SMOKE_MODE === 'plugin-content-packs') return require('./smoke-plugin-content-packs.cjs')(win,app,dir);
@@ -59,6 +60,8 @@ module.exports = async function smoke(win, app, dir) {
   if (process.env.FVE_SMOKE_MODE === 'openverse') return require('./smoke-openverse.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'reference-video') return require('./smoke-reference-video.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'smooth-motion') return require('./smoke-smooth-motion.cjs')(win, app, dir);
+  if (process.env.FVE_SMOKE_MODE === 'graphics-3d-showcase') return require('./smoke-graphics-3d-showcase.cjs')(win, app, dir);
+  if (process.env.FVE_SMOKE_MODE === 'graphics-3d') return require('./smoke-graphics-3d.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'graphics') return require('./smoke-graphics.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'agent-selection') return require('./smoke-agent-selection.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'graphics-spike') return require('../spikes/graphics-capture.cjs')(win, app, dir);

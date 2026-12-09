@@ -22,6 +22,8 @@ assert.ok(review.video.black_candidates.some(r => r.start_sec <= 1.05 && r.end_s
 assert.ok(review.video.still_candidates.some(r => r.start_sec === 0 && r.end_sec >= .9));
 assert.ok(review.video.largest_frame_changes.some(r => Math.abs(r.time_sec - 1.5) < .1));
 assert.ok(review.audio.peak_dbfs < -4 && review.audio.peak_dbfs > -16, 'decoded AAC peaks include codec transient overshoot');
+assert.ok(Number.isFinite(review.audio.loudness.integrated_lufs) && review.audio.loudness.true_peak_db < -4,
+  'the encoded audio carries measured integrated loudness and true peak');
 assert.ok(review.audio.silence_candidates.some(r => r.start_sec <= 2.1 && r.end_sec >= 2.9));
 assert.ok(review.audio.levels[2].rms_dbfs - review.audio.levels[0].rms_dbfs > 10);
 assert.equal(review.frames.length, 3);for (const [i, frame] of review.frames.entries()) { assert.equal(frame.bytes[0], 255);assert.equal(frame.bytes[1], 216);fs.writeFileSync(path.join(dir, `sample-${i}.jpg`), frame.bytes); }

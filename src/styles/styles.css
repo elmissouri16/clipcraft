@@ -858,6 +858,14 @@ input.switch:checked::after { transform: translateX(16px); }
 .clip.overlay { background: #3b2a5c; flex-direction: column; align-items: stretch; }
 .clip.overlay .clip-label { position: absolute; top: 0; left: 0; z-index: 2; }
 .clip.overlay .filmstrip { opacity: 0.85; }
+.clip.missing-media {
+  background: repeating-linear-gradient(135deg, #4c2d20 0 7px, #583625 7px 14px);
+}
+.clip.missing-media .clip-label {
+  max-width: 100%; padding-inline: clamp(2px, (100% - 22px) / 2, 14px); color: #ffe4c0; background: #39241c;
+}
+.clip.missing-media .clip-label > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.clip-missing-badge { display: inline-flex; flex: none; align-items: center; gap: 4px; color: #ffcd80; font-weight: 600; }
 .asset-add.overlay { right: 34px; }
 
 /* Right-click menu */
@@ -1431,7 +1439,7 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; user-sel
 /* Trim affordances (I): generous edge grips with a visible grip on hover/selection, and
    the live readout chip shown while an edge is dragged. */
 .handle { width: 12px; max-width: 35%; } /* the two grips never cover each other on a tiny clip */
-.handle.left { border-radius: var(--r-sm) 0 0 var(--r-sm); }
+.handle.left { background: transparent; border-right: 0; border-radius: var(--r-sm) 0 0 var(--r-sm); }
 .handle.right { border-radius: 0 var(--r-sm) var(--r-sm) 0; }
 .clip:hover .handle, .clip.selected .handle { background: rgba(255, 255, 255, 0.88); }
 .clip:hover .handle::after, .clip.selected .handle::after {
@@ -2351,6 +2359,7 @@ button.save-state.error:hover { background: var(--hover); }
 .pilot-saved-plan { margin: 8px 0 4px; }
 .pilot-saved-plan > summary { color: var(--text); cursor: pointer; }
 .edit-plan .plan-story small { color: var(--text-3); }
+.edit-plan .plan-beat { margin-block: 6px; padding-inline-start: 8px; border-inline-start: 1px solid var(--border); overflow-wrap: anywhere; }
 .chapter-rough-cuts { margin: 10px 0 4px; border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; }
 .chapter-rough-cuts > summary, .rough-cut-shots > summary, .rough-cut-beats > summary { cursor: pointer; overflow-wrap: anywhere; }
 .chapter-rough-cuts > summary > span { display: block; color: var(--text-3); margin-top: 3px; }
@@ -2362,6 +2371,9 @@ button.save-state.error:hover { background: var(--hover); }
 .rough-cut-apply { margin-top: 8px; }
 .rough-cut-apply p { margin: 0 0 6px; overflow-wrap: anywhere; }
 .pilot-approval-mode { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--border); color: var(--text-2); }
+.pilot-editorial-styles { padding: 6px 10px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.pilot-editorial-styles label { display: grid; gap: 4px; margin-block: 6px; }
+.pilot-editorial-styles :is(input,select,textarea) { box-sizing: border-box; width: 100%; min-width: 0; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 4px 6px; font: inherit; }
 .rough-cut-shots, .rough-cut-beats { margin: 8px 0; }
 .rough-cut-shots ol, .rough-cut-beats ul { padding-inline-start: 20px; margin: 6px 0; }
 .rough-cut-shots time, .rough-cut-beat-timing { display: block; color: var(--text-3); font-size: 11px; }

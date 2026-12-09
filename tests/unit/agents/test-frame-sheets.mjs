@@ -13,7 +13,7 @@ import { captureVisualReview, nextVisualSamples } from '../../../src/features/ag
 
 const require = createRequire(import.meta.url);
 const { AgentFrames, sheetLayout } = require('../../../electron/agents/agentFrames.cjs');
-const { frameIds } = require('../../../electron/agents/toolResult.cjs');
+const { createToolCaller, frameIds } = require('../../../electron/agents/toolResult.cjs');
 const { ffmpegPath } = require('../../../electron/media/ffmpeg.cjs');
 const checks = [];
 const check = async (name, fn) => { await fn(); checks.push(name); };
@@ -65,6 +65,20 @@ try {
     assert.match(mainSource, /frames\.some\(f => f\.presentedVia\)\) throw Error\('Tracking needs the starting frame inspected on its own/);
   });
 
+  await check('native visual results compact metadata without changing images or evidence', async () => {
+    const raw = { ...inspected, sheet_id: sheet.id, sheet_cells: sheet.cells };
+    const args = { aliases: new Map(), validateToolCall: () => undefined, invoke: async () => raw, agentFrames: frames,
+      ownerId: 'owner', requestId: 'req-2', provider: 'codex-sdk' };
+    const native = await createToolCaller({ ...args, compactVision: true })('inspect_frames', {});
+    const external = await createToolCaller(args)('inspect_frames', {});
+    const nativeText = JSON.parse(native.content[0].text);
+    assert.deepEqual(native.content.slice(1), external.content.slice(1));
+    assert.ok(native.content[0].text.length < external.content[0].text.length);
+    assert.deepEqual(nativeText.frames.map(frame => [frame.id, frame.time_sec]), ids.map((id, time) => [id, time]));
+    assert.deepEqual(nativeText.sheet_cells, ids.map((id, i) => ({ cell: i + 1, id })));
+    assert.equal(frames.evidence('owner', ids, 'req-2')[0].presentedVia, sheet.id);
+  });
+
   // Renderer: which tools ask for a sheet.
   let state = { past: [], future: [], present: { ...normalizeProject({}), fps: 30, width: 1080, height: 1920, ratio: '9:16', media: [{ id: 'm', type: 'image', path: '/x.png', width: 1080, height: 1920 }],
     videoClips: [{ id: 'v', mediaId: 'm', in: 0, out: 10, speed: 1 }] } };
@@ -74,8 +88,8 @@ try {
     agentFrameSheet: async req => { sheetCalls.push(req.frame_ids); return { id: 'sheet-1', width: 864, height: 1024, cells: req.frame_ids.map((id, i) => ({ cell: i + 1, id, time_sec: i })) }; },
   };
   const runner = createToolRunner({ getProject: () => state.present, dispatch: a => { state = historyReducer(state, a); }, settle: async () => {}, api });
-  await check('explicit inspection keeps separate full-size frames', async () => {
-    const r = await runner.run('inspect_frames', { times_sec: [1, 2, 3] });
+  await check('requesting fine detail keeps separate full-size frames', async () => {
+    const r = await runner.run('inspect_frames', { times_sec: [1, 2, 3], sheet: false });
     assert.equal(r.sheet_id, undefined); assert.equal(sheetCalls.length, 0);
   });
   await check('completion checks get one sheet with per-cell times kept for coverage', async () => {

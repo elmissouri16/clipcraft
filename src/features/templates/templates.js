@@ -93,7 +93,7 @@ export async function renderTemplateGraphic(api, project, asset, edits, requestI
   const library = { ...project, width: dimensions.width, height: dimensions.height, fps: dimensions.fps,
     media: project.media.filter(item => !item.missing) };
   const rendered = await renderGraphicMedia({
-    api, project: library, code: graphic.code, inputs, fonts: graphic.fonts || [],
+    api, project: library, renderer: graphic.renderer, code: graphic.code, inputs, fonts: graphic.fonts || [],
     duration_sec: dimensions.duration, name: asset.name, requestId, agent,
     ...(frozen ? { stillAt: frozen.at ?? 0 } : {}),
   });

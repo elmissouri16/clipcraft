@@ -3,6 +3,7 @@
 const { spawn } = require('../system/childProcesses.cjs');
 const ff = require('../media/ffmpeg.cjs');
 const { sourceFrame } = require('./agentFrames.cjs');
+const { measureFileLoudness } = require('../audio/rhythm.cjs');
 const round = value => Math.round(value * 1000) / 1000;
 const db = value => Math.max(-120, Math.round(20 * Math.log10(Math.max(1e-6, value)) * 10) / 10);
 const stop = signal => { if (signal?.aborted) throw Object.assign(Error('Rendered review stopped.'), { name: 'AbortError' }); };
@@ -120,14 +121,17 @@ async function audioSignals(file, signal, duration = 30) {
   }
   return { decoded_seconds: round(count / samplesPerSecond), peak_dbfs: db(peak), rms_dbfs: db(Math.sqrt(squares / count)), near_clipping_samples: clipped, near_clipping_fraction: round(clipped / count), levels, silence_candidates: silence.slice(0, 12), measurement: 'decoded stereo sample levels; not true-peak or semantic listening' };
 }
-async function inspectRenderedVideo(file, { signal, sampleTimes, sampleFullFile = false } = {}) {
+async function inspectRenderedVideo(file, { signal, sampleTimes, sampleFullFile = false, chapterSamples = false } = {}) {
   stop(signal);
   const info = await ff.probe(file, { includeVideoLength: true });stop(signal);
   if (info.type !== 'video' || !(info.duration > 0) || info.fps > 60) throw Error('Review requires a rendered video at up to 60 fps.');
   const duration = Math.min(30, info.duration);
   const video = await videoSignals(file, info, signal, duration);
   video.picture_softness = await pictureSoftness(file, signal, duration);
-  const audio = info.hasAudio ? await audioSignals(file, signal, duration) : { has_audio: false, note: 'The rendered file has no audio stream.' };
+  const audio = info.hasAudio ? {
+    ...await audioSignals(file, signal, duration),
+    loudness: await measureFileLoudness(ff.ffmpegPath, file, { signal, end_sec: duration }),
+  } : { has_audio: false, note: 'The rendered file has no audio stream.' };
   const fps = info.fps || 30;
   const sampleDuration = sampleFullFile ? info.duration : duration;
   // Exports have a fixed frame grid. Container duration may round up or
@@ -139,16 +143,18 @@ async function inspectRenderedVideo(file, { signal, sampleTimes, sampleFullFile 
   const grid = Array.from({ length: 6 }, (_, i) => (lastFrame * i) / (5 * fps));
   const peaks = video.picture_softness.candidates.slice(0, 2).map(candidate => candidate.at_sec);
   const times = sampleTimes ?? [...new Set([grid[0], grid.at(-1), ...peaks, ...grid.slice(1, -1)])].slice(0, 6).sort((a, b) => a - b);
-  if (!Array.isArray(times) || !times.length || times.length > 6 || times.some(t => !Number.isFinite(t) || t < 0 || t >= sampleDuration)) {
-    throw Error(sampleFullFile ? 'Use one to six sample times inside the exported video.' : 'Use one to six sample times inside the reviewed first 30 seconds.');
+  const max = chapterSamples ? 24 : 6;
+  if (!Array.isArray(times) || !times.length || times.length > max || times.some(t => !Number.isFinite(t) || t < 0 || t >= sampleDuration)) {
+    throw Error(sampleFullFile ? 'Use one to six sample times inside the exported video.' : `Use 1–${max} sample times inside the reviewed first 30 seconds.`);
   }
   const sampleFrames = new Set(times.map(time => Math.min(lastFrame, Math.floor(time * fps + 1e-7))));
   const scale = Math.min(1, 768 / Math.max(info.width, info.height)), frames = [];
+  const width = Math.max(2, Math.round(info.width * scale)), height = Math.max(2, Math.round(info.height * scale));
   for (const frame of sampleFrames) {
     stop(signal);
     const time = frame / fps;
-    const bytes = await sourceFrame({ media: { ...info, path: file }, source_time_sec: Math.max(0, time - .001), source: 'media', width: Math.max(2, Math.round(info.width * scale)), height: Math.max(2, Math.round(info.height * scale)) }, signal);
-    frames.push({ bytes, render_time_sec: time });
+    const bytes = await sourceFrame({ media: { ...info, path: file }, source_time_sec: Math.max(0, time - .001), source: 'media', width, height }, signal);
+    frames.push({ bytes, render_time_sec: time, width, height });
   }
   stop(signal);
   return { video, audio, frames, reviewed_start_sec: 0, reviewed_end_sec: duration, full_file_duration_sec: info.duration, partial: info.duration > 30, limitations: [

@@ -6,7 +6,7 @@ import { withShortcut } from '../../../app/keymap.js';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight, ArrowLeftToLine, ArrowRightToLine, AudioLines, Copy, CopyPlus, Eye, EyeOff, Film, Flag, GripVertical, Layers, Link2, Lock, LockOpen, Magnet, Mic, MoreHorizontal, MousePointer2, Music, Pencil, Plus, Scissors, Slice,
-  Sparkles, Square, StretchHorizontal, Target, Trash2, Type, Undo2, Unlink, Volume2, VolumeX, Redo2, X, ZoomIn, ZoomOut, Captions, ScanLine, MessageSquarePlus, ChevronRight, Loader2,
+  Sparkles, Square, StretchHorizontal, Target, Trash2, TriangleAlert, Type, Undo2, Unlink, Volume2, VolumeX, Redo2, X, ZoomIn, ZoomOut, Captions, ScanLine, MessageSquarePlus, ChevronRight, Loader2,
 } from 'lucide-react';
 import { LAYERED, MIN_CLIP, clipLayer, effectObjects, exportDuration, findClipIn, findLinkPartner, formatTime, freeLen, isLayerLocked, layerCount, layerFree, layerName, layerOf, layerStateOf, playheadTrimTarget, prepareProjectAction, projectTransitionHandles, toFileUrl, trimActions, uid, videoLayout } from "../../../state/store.js";
 import { animById, animOf, keyTimes, moveKeys } from '../anim.js';
@@ -1012,7 +1012,8 @@ export default function Timeline({
         const len = freeLen('overlay', c);
         return (
           <Clip {...common} key={c.id} track="overlay" clip={c} start={c.start} length={len} row={stacks.overlay.rows[c.id]} rowH={rowOf('overlay')}
-            icon={<Layers size={12} />} label={m?.name ?? '?'} tags={lookTags('overlay', c)} onDown={(e, mode) => startFreeDrag(e, 'overlay', c, mode)}
+            icon={<Layers size={12} />} label={m?.name ?? t('app.clip')} missingMedia={!m || m.missing}
+            tags={lookTags('overlay', c)} onDown={(e, mode) => startFreeDrag(e, 'overlay', c, mode)}
             onKeyDrag={(e, t) => startKeyDrag(e, 'overlay', c, t, len, c.start)}>
             <Filmstrip m={m} clip={c} width={len * pps} pps={pps} start={c.start} viewport={viewport} />
           </Clip>
@@ -1039,7 +1040,7 @@ export default function Timeline({
             const m = mediaById[l.clip.mediaId];
             return (
               <Clip {...common} key={l.clip.id} track="video" clip={l.clip} start={l.start} length={l.end - l.start}
-                label={videoLabel(l.clip, m)} dropHere={drop?.clipId === l.clip.id} tags={lookTags('video', l.clip)}
+                label={videoLabel(l.clip, m)} missingMedia={!m || m.missing} dropHere={drop?.clipId === l.clip.id} tags={lookTags('video', l.clip)}
                 onDown={(e, mode) => startVideoDrag(e, l.clip, mode)}
                 onKeyDrag={(e, t) => startKeyDrag(e, 'video', l.clip, t, l.end - l.start, l.start)}>
                 <Filmstrip m={m} clip={l.clip} width={(l.end - l.start) * pps} pps={pps} start={l.start} viewport={viewport} />
@@ -1078,7 +1079,8 @@ export default function Timeline({
       } : null;
       return (
         <Clip {...common} key={c.id} track="audio" clip={c} start={c.start} length={freeLen('audio', c)} bg={bg} row={stacks.audio.rows[c.id]} rowH={rowOf('audio')}
-          icon={<Music size={12} />} label={m?.name ?? '?'} onDown={(e, mode) => startFreeDrag(e, 'audio', c, mode)} />
+          icon={<Music size={12} />} label={m?.name ?? t('app.clip')} missingMedia={!m || m.missing}
+          onDown={(e, mode) => startFreeDrag(e, 'audio', c, mode)} />
       );
     });
   };
@@ -1291,7 +1293,7 @@ function RecMeter({ analyserRef }) {
   return <span className="rec-meter" aria-hidden="true"><span className="rec-meter-fill" ref={fillRef} /></span>;
 }
 
-function Clip({ pps, selection, track, selTrack, clip, start, length, label, icon, bg, dropHere, onDown, row, rowH = ROW, children, onMenu, onToggle, tags, onKeyDrag, layerStateFor, agentMarks = NO_MARKS }) {
+function Clip({ pps, selection, track, selTrack, clip, start, length, label, icon, bg, missingMedia, dropHere, onDown, row, rowH = ROW, children, onMenu, onToggle, tags, onKeyDrag, layerStateFor, agentMarks = NO_MARKS }) {
   const st = selTrack || track;
   const selected = isSelected(selection, st, clip.id);
   // CraftAI: 'live' while a tool works on this clip, 'done' once this request changed it.
@@ -1299,23 +1301,35 @@ function Clip({ pps, selection, track, selTrack, clip, start, length, label, ico
   const agent = agentMarks.live.has(agentKey) || (agentMarks.liveCaptions && clip.caption) ? 'live' : agentMarks.done.has(agentKey) || (agentMarks.doneCaptions && clip.caption) ? 'done' : '';
   const lst = layerStateFor ? layerStateFor(st, clip) : null;
   const stacked = row !== undefined ? { top: HEAD_TITLE_H + row * rowH, bottom: 'auto', height: rowH - 4 } : null;
+  const width = Math.max(6, length * pps);
+  const missingLabel = missingMedia ? t('timeline.missing_media') : '';
+  const statusLabel = missingMedia ? `${missingLabel} · ${label}` : label;
   return (
-    <div className={`clip ${track} ${selected ? 'selected' : ''} ${dropHere ? 'drop-here' : ''} ${agent ? `agent-${agent}` : ''} ${clip.disabled ? 'off' : ''} ${clip.slot && !clip.gap ? 'replaceable' : ''} ${lst?.locked ? 'locked' : ''} ${lst?.hidden ? 'layer-hidden' : ''}`}
-      style={{ left: start * pps, width: Math.max(6, length * pps), ...stacked }}
+    <div className={`clip ${track} ${selected ? 'selected' : ''} ${dropHere ? 'drop-here' : ''} ${agent ? `agent-${agent}` : ''} ${clip.disabled ? 'off' : ''} ${clip.slot && !clip.gap ? 'replaceable' : ''} ${lst?.locked ? 'locked' : ''} ${lst?.hidden ? 'layer-hidden' : ''} ${missingMedia ? 'missing-media' : ''}`}
+      style={{ left: start * pps, width, ...stacked }}
       data-sel-track={st} data-sel-id={clip.id} data-agent={agent || undefined}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         // Ctrl / Shift + click adds the clip to the selection (or takes it out).
         if ((e.ctrlKey || e.shiftKey || e.metaKey) && onToggle) { e.stopPropagation(); onToggle(st, clip.id); return; }
         onDown(e, 'move');
-      }} title={clip.disabled ? t('timeline.label_deactivated', { label }) : label}
+      }} title={clip.disabled ? t('timeline.label_deactivated', { label: statusLabel }) : statusLabel}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onMenu?.(e, st, clip); }}>
-      {bg && <div className="clip-bg" style={bg} />}
-      {children}
+      {!missingMedia && bg && <div className="clip-bg" style={bg} />}
+      {!missingMedia && children}
       {agent === 'live' && agentKey === agentMarks.liveFirstKey && <span className="agent-chip" aria-hidden="true">{agentMarks.agent} · {agentMarks.liveTitle}</span>}
       {agent === 'done' && <span className="agent-mark" title={t('timeline.changed_by_agent', { agent: agentMarks.agent })} aria-hidden="true">✓</span>}
       <div className="handle left" onPointerDown={(e) => e.button === 0 && onDown(e, 'left')} />
-      <span className="clip-label">{clip.slot && !clip.gap && <span className="rep-badge" title={t('timeline.replaceable_people_put_their_own_video_her')}>⇄</span>}{icon}<bdi>{label}</bdi>
+      <span className="clip-label">
+      {missingMedia && (
+        <span className="clip-missing-badge">
+          <TriangleAlert size={12} aria-hidden="true" />
+          {width >= 120 && missingLabel}
+        </span>
+      )}
+      {clip.slot && !clip.gap && <span className="rep-badge" title={t('timeline.replaceable_people_put_their_own_video_her')}>⇄</span>}
+      {!missingMedia && icon}
+      {(!missingMedia || width >= 44) && <bdi>{label}</bdi>}
       {tags?.length > 0 && (
         <span className="clip-tags">
           {tags.map((tag) => (
@@ -1404,7 +1418,7 @@ function videoLabel(clip, m) {
   if ((clip.speed || 1) !== 1) tags.push(`${clip.speed}×`);
   // Effects are named badges on the clip (lookTags), not a count in the label.
   if (clip.muted) tags.push(t('timeline.muted'));
-  return [m?.name ?? '?', ...tags].join(' · ');
+  return [m?.name ?? t('app.clip'), ...tags].join(' · ');
 }
 
 function clamp(v, lo, hi) {

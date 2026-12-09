@@ -25,6 +25,7 @@ Use this index for architecture, implementation contracts, design history and de
 - [AI thinking controls](../agents/ai-thinking.md)
 - [Agent editing](../agents/agent-editing.md)
 - [Editorial agent: plans, transcript cuts, critique and beats](../agents/editorial-agent.md)
+- [Editorial quality research and roadmap](../agents/editorial-quality-roadmap.md)
 - [Long source clip discovery and reviewed preview cards](../agents/source-discovery.md)
 - [Optional native analysis subagents](../agents/analysis-subagents.md)
 - [Edit vocabulary and reference videos](../agents/edit-vocabulary.md)

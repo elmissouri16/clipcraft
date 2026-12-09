@@ -7,7 +7,7 @@ import { audioRevision } from './context.js';
 import { transcriptWords, sentences, findFillers, findRetakes, wordCuts, remapWords, hookCandidates, critiqueProject } from './editorial.js';
 import { audibleAudioRows, speechAudioRows } from './audioRoles.js';
 import { EDIT_GUIDE, EDIT_WORKFLOW, GUIDE_TOPICS } from './editGuide.js';
-import { CHAPTER_STATUSES, chapterRoughCuts, editorialPlanView, normalizePlan, updateChapterCheckpoint, validPlan } from '../../../shared/editorialPlan.mjs';
+import { CHAPTER_STATUSES, ROUGH_CUT_MAX_BEATS, chapterRoughCuts, editorialPlanView, normalizePlan, normalizePlannedBeats, normalizeStyleProfile, updateChapterCheckpoint, validPlan } from '../../../shared/editorialPlan.mjs';
 
 const S = { type: 'STRING' }, N = { type: 'NUMBER' }, B = { type: 'BOOLEAN' }, I = { type: 'INTEGER' };
 const SPEECH = { language: { ...S, description: 'en, ar, fr, es...; default auto' }, source: { ...S, enum: ['all', 'video', 'overlay', 'audio'] }, clip_ids: { type: 'ARRAY', items: S } };
@@ -39,12 +39,18 @@ export const EDITORIAL_DECLARATIONS = [
     parameters: { type: 'OBJECT', properties: { ...SPEECH, kinds: { type: 'ARRAY', items: { ...S, enum: ['restart', 'restart_cue', 'stutter'] } }, retake_ids: { type: 'ARRAY', items: S }, allow_estimated: B, dry_run: B }, required: [] } },
   { name: 'find_highlights', description: 'Rank sentences that could open the video or stand alone as a short (question, numbers, strong words, clean start). With clip_length_sec, also returns ready keep_ranges windows that start on a candidate and end on a sentence boundary. Heuristic candidates: read their text and judge them before using.',
     parameters: { type: 'OBJECT', properties: { ...SPEECH, limit: I, clip_length_sec: N }, required: [] } },
-  { name: 'propose_edit_plan', description: 'Save an edit brief. Follow the approval status returned. Skip for small fixes or when the user already approved the brief.',
+  { name: 'propose_edit_plan', description: 'Save a brief. For narrated picture-driven edits include timed beats and inspected shot ranges. Follow returned approval. Skip small fixes.',
     parameters: { type: 'OBJECT', properties: {
       goal: S, audience: S, promise: S, platform: { ...S, enum: PLATFORMS }, target_duration_sec: N, hook: S,
+      style_profile: { ...S, description: 'Use action-first, the user-selected project style ID, or none if requested. Omit to use the selected style.' },
       story: { type: 'ARRAY', maxItems: 20, items: { type: 'OBJECT', properties: { title: S,
         start_sec: { ...N, description: 'Proposed position in the edited timeline' }, end_sec: N, note: S,
         evidence: { type: 'ARRAY', maxItems: 8, items: { type: 'OBJECT', properties: { media_id: S, ...RANGE, note: S }, required: ['media_id', 'start_sec', 'end_sec'] } },
+        beats: { type: 'ARRAY', maxItems: ROUGH_CUT_MAX_BEATS, items: { type: 'OBJECT', properties: {
+          id: S, kind: { ...S, enum: ['hook', 'reveal'] }, at_sec: { ...N, description: 'Seconds from the chapter start.' },
+          line: S, visual: S, min_hold_sec: N, payoff_at_sec: { ...N, description: 'When the visible result should land, relative to chapter start.' },
+          source: { type: 'OBJECT', properties: { media_id: S, ...RANGE }, required: ['media_id', 'start_sec', 'end_sec'] },
+        }, required: ['id', 'at_sec', 'line', 'visual', 'min_hold_sec'] } },
       }, required: ['note'] } },
       cuts: { type: 'ARRAY', maxItems: 12, items: S }, visuals: { type: 'ARRAY', maxItems: 12, items: S },
       audio: { type: 'ARRAY', maxItems: 8, items: S }, captions: S, questions: { type: 'ARRAY', maxItems: 4, items: S },
@@ -62,7 +68,7 @@ export const EDITORIAL_DECLARATIONS = [
 ];
 export const EDITORIAL_TOOL_NAMES = EDITORIAL_DECLARATIONS.map(t => t.name);
 
-export function createEditorialTools({ project, dispatch, after, api, requestId, speech, sceneData, settle, isCanceled, savePlan, externalEditor, getEditorialMode }) {
+export function createEditorialTools({ project, dispatch, after, api, requestId, speech, sceneData, settle, isCanceled, savePlan, externalEditor, getEditorialMode, currentEncodedLoudness }) {
   // The words this request knows for the current audible timeline. After our
   // own cuts they are remapped instead of transcribing again.
   let known = null;
@@ -221,15 +227,29 @@ export function createEditorialTools({ project, dispatch, after, api, requestId,
     },
 
     async propose_edit_plan(a = {}) {
-      const plan = normalizePlan(a);
+      const p = project(), preferred = normalizeStyleProfile(p.editorialStyle);
+      const style = a.style_profile === undefined || a.style_profile === preferred?.id ? preferred : normalizeStyleProfile(a.style_profile);
+      if (a.style_profile !== undefined && a.style_profile !== 'none' && (typeof a.style_profile !== 'string' || !style)) return { error: 'Use action-first, the selected project style ID, or none.' };
+      const plan = normalizePlan({ ...a, style_profile: style });
       if (!validPlan(plan)) return { error: 'A plan needs goal, hook and at least one story step.' };
+      if (a.story.some((chapter, index) => chapter?.beats !== undefined && (index >= 20 || !normalizePlannedBeats(chapter)))) {
+        return { error: 'Timed beats need a chapter range, unique IDs, a line, a visual and a hold that fits inside the chapter.' };
+      }
       if (!savePlan) return { ok: true, status: 'awaiting_approval', plan,
         note: 'Review the proposed plan with the user before editing.' };
-      const p = project(), sources = new Map(p.media.map(m => [m.id, m]));
+      const sources = new Map(p.media.map(m => [m.id, m]));
       for (const chapter of plan.story) for (const source of chapter.evidence) {
         const item = sources.get(source.media_id);
         if (!item || item.type !== 'image' && Number.isFinite(item.duration) && source.end_sec > item.duration + 1e-6) {
           return { error: 'Use project media IDs and source times inside the original media for chapter evidence.' };
+        }
+      }
+      for (const chapter of plan.story) for (const beat of chapter.beats || []) {
+        if (!beat.source) continue;
+        const { media_id, start_sec, end_sec } = beat.source, item = sources.get(media_id);
+        if (!item || !['video', 'image'].includes(item.type) || (item.type === 'image'
+          ? start_sec !== 0 : !Number.isFinite(item.duration) || end_sec > item.duration + 1e-6)) {
+          return { error: `Use an original picture range for beat ${beat.id}. Omit source if suitable footage is still missing.` };
         }
       }
       const existing = p.editorialPlan?.approved;
@@ -246,6 +266,8 @@ export function createEditorialTools({ project, dispatch, after, api, requestId,
       });
       if (autonomous) return { ok: true, status: 'approved', approved_by: 'autonomous', plan_id: id, plan,
         note: 'The user enabled Autonomous editing. Follow the saved brief and continue through chapter edits and review.' };
+      if (externalEditor) return { ok: true, status: 'awaiting_approval', plan_id: id, plan, approval_tool: 'approve_edit_plan',
+        note: 'Present the proposal and call approve_edit_plan to ask for confirmation in this chat before editing.' };
       return { ok: true, status: 'awaiting_approval', plan_id: id, plan,
         note: protectedBrief
           ? 'The current brief was approved by the user. Ask them to approve this replacement in the Agent panel before editing.'
@@ -295,11 +317,19 @@ export function createEditorialTools({ project, dispatch, after, api, requestId,
         else speechNote = 'Speech checks skipped: no transcript for the current audio in this request (use speech "transcribe" to refresh).';
       }
       let loudness = null, loudNote;
-      if (a.measure_loudness !== false && api.agentLoudness) {
-        const res = await api.agentLoudness(renderable(project()), { requestId });
-        if (res?.ok) loudness = { integrated_lufs: res.integrated_lufs, true_peak_db: res.true_peak_db };
-        else if (res?.canceled) return { error: 'Review stopped.' };
-        else loudNote = `Loudness not measured: ${res?.error || 'unavailable'}`;
+      if (a.measure_loudness !== false) {
+        const encoded = currentEncodedLoudness?.();
+        if (encoded) {
+          loudness = encoded;
+          loudNote = 'Measured on the reviewed full encoded picture and audio.';
+        } else if (api.agentLoudness) {
+          const res = await api.agentLoudness(renderable(project()), { requestId });
+          if (res?.ok) {
+            loudness = { integrated_lufs: res.integrated_lufs };
+            loudNote = 'Loudness is estimated from the analysis mix. Use the encoded review for true peak.';
+          } else if (res?.canceled) return { error: 'Review stopped.' };
+          else loudNote = `Loudness not measured: ${res?.error || 'unavailable'}`;
+        }
       }
       const review = critiqueProject(project(), { words, loudness, target_duration_sec: a.target_duration_sec, platform: a.platform });
       return { score: review.score, issues: review.issues.slice(0, 20), more_issues: Math.max(0, review.issues.length - 20), metrics: review.metrics,

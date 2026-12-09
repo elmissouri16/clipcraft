@@ -34,6 +34,59 @@ prompt directs the agent to:
    Export inspection samples pictures across the delivered file. Continuous
    local picture and audio diagnostics still cover the first 30 seconds.
 
+### Action-led openings
+
+Ask CraftAI to use the **Action first** style for footage where visible action
+drives the story. The plan saves that profile with the project. It favors
+stable framing, enough time to read each action, captions clear of movement,
+and narration supported by useful source sound.
+
+For each important line, the plan card shows the visual to find, the cue time
+relative to the chapter start, the minimum hold, and the candidate's original
+source range. A beat without a candidate displays **Footage still needed**.
+The chapter comparison carries those approved cue timings forward. Each
+alternative marks where the action is visible in its own footage, and both
+previews use the same narration. Play them before choosing a cut.
+
+Use `payoff_at_sec` for the chapter-relative moment the result should become
+readable. Each rough-cut variant can mark its own original source `payoff_sec`.
+Use `align_payoffs` to align those marks when the available source ranges allow
+it. The chapter duration, shot order, narration and marked evidence stay in
+place. Include shot framing in the recipe so the preview and applied cut use
+the same crop. Compare the numbered encoded samples before and at the target,
+then submit the verdicts together with `record_rough_cut_payoff`. In Autonomous
+mode, a late sample alone cannot verify the requested cue. Correct the cut or
+record the exception. Review mode leaves the choice with the user.
+
+When refining one alternative in the same editing request, keep the stronger
+recipe and its cue marks as submitted. The comparison can reuse its encoded
+preview and exact cue verdicts, and return new frames for the changed option
+and any cues still awaiting review.
+
+`find_footage_actions` retrieves action ranges saved with `annotate_scene`.
+Record an action only after inspecting different raw source frames. An
+`inspect_frames` batch can return up to six source samples in one sheet. To mark
+a payoff, include samples just before and after it. The search returns unobserved
+ranges separately. Inspect tighter ordered frames or play the source when an
+action is ambiguous.
+
+For a local correction, `preview_beat_revision` renders before and after with
+the surrounding joins. It can change the trim or source of one independently
+narrated shot at its current duration, or adjust its static scale. The edit
+protects other timed beats and chapters. The Agent panel applies a reviewed
+proposal in Review mode. Autonomous mode uses `apply_beat_revision`. The
+preview expires when the timeline changes, and applying it is one Undo step.
+
+Set `finishing` on `review_section` to add a timestamped finishing report to
+the encoded clip. It includes tracked framing, text and subject overlap,
+encoded audio problems and local narration, music and source-sound levels.
+Label audio roles before measuring. Pass the approved `chapter_id` and its
+current start and end to review picture, narration cues, and finishing in
+one encoded section up to 30 seconds. Each planned cue needs a verdict. Use
+`beat_ids` to recheck the cues affected by a later change. True peak is
+measured on the encoded preview. Listen to the preview and inspect any
+untracked action areas before signing off.
+
 ### Automatic layout and subject checks
 
 `review_section` reports timestamped overlaps among native titles, captions,

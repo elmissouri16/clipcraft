@@ -14,7 +14,7 @@ import { defaultSpeech, engineVoices, extensionEnginesOf, resolveSpeechEngine, e
 import { projectRevision, audioRevision } from './context.js';
 import { prepareCaptionSegments } from "../text/subtitles.js";
 import { newValidationIssues, validateAgentProject, verifyActionResults } from './validation.js';
-import { projectScenes, filterScenes, storyboardSamples } from './sceneMap.js';
+import { projectScenes, filterScenes, findObservedActions, storyboardSamples } from './sceneMap.js';
 import { captionPlayback, cropWordTiming } from '../text/timing.js';
 import { EDITING_DECLARATIONS, createEditingTools } from './editingTools.js';
 import { FILE_DECLARATIONS, createFileTools } from './fileTools.js';
@@ -57,13 +57,13 @@ const N = { type: 'NUMBER' };
 const B = { type: 'BOOLEAN' };
 const SPEECH = { language: { ...S, description: 'en, ar, fr, es...; default auto' }, source: { ...S, enum: ['all', 'video', 'overlay', 'audio'], description: 'Audible mix by default. Select a track family or clip_ids to isolate speech from music.' },
   clip_ids: { type: 'ARRAY', items: S }, engine: { ...S, enum: ['local', 'cloud'] }, provider: { ...S, description: 'Cloud transcription: groq, openai, deepgram, elevenlabs' }, model: S };
-const NON_MUTATING = new Set(['list_project_templates', 'list_template_fields', 'create_project_from_template', 'list_plugin_commands', ...DISCOVERY_READS, 'delegate_video_analysis', 'analyze_reference', 'graphics_guide', 'analyze_scenes', 'get_storyboard', 'annotate_scene', 'inspect_frames', 'get_project', 'list_options',
+const NON_MUTATING = new Set(['list_project_templates', 'list_template_fields', 'create_project_from_template', 'list_plugin_commands', ...DISCOVERY_READS, 'delegate_video_analysis', 'analyze_reference', 'graphics_guide', 'get_3d_graphic', 'search_3d_assets', 'preview_3d_graphic', 'analyze_scenes', 'get_storyboard', 'annotate_scene', 'inspect_frames', 'get_project', 'list_options',
   'motion_guide', 'transcribe', 'search_sounds', 'list_voices', 'search_stock', 'export_video', 'export_project_folder', 'save_project', 'review_section', 'record_narration_review', 'list_local_media', 'export_subtitles', 'load_tools', 'recall_context',
   'edit_guide', 'log_footage', 'find_highlights', 'get_edit_plan', 'propose_edit_plan', 'update_chapter_checkpoint', 'propose_chapter_rough_cuts',
-  'choose_chapter_rough_cut', 'review_chapter_join', 'critique_edit', 'get_beats']);
+  'choose_chapter_rough_cut', 'record_rough_cut_payoff', 'preview_beat_revision', 'find_footage_actions', 'review_chapter_join', 'critique_edit', 'get_beats']);
 // Our own audio planner's message (electron/media/ffmpeg.cjs analysisAudioPlan) when nothing is audible.
 const NOTHING_AUDIBLE = /^No audible clips in the selected \w+ source\./;
-const REQUIRED_PROOF = new Set([...DISCOVERY_READS, 'inspect_frames', 'get_storyboard', 'analyze_scenes', 'annotate_scene', 'transcribe', 'export_video', 'export_project_folder', 'export_subtitles', 'review_section', 'review_chapter_join', 'log_footage', 'get_beats']);
+const REQUIRED_PROOF = new Set([...DISCOVERY_READS, 'inspect_frames', 'get_storyboard', 'analyze_scenes', 'transcribe', 'export_video', 'export_project_folder', 'export_subtitles', 'review_section', 'review_chapter_join', 'log_footage', 'get_beats', 'preview_beat_revision']);
 const PIXELS = { type: 'INTEGER', minimum: 2 };
 const EXPORT_OPTIONS = { name: S, quality: S, codec: S,
   resolution: { ...N, description: 'Longest-side cap. 0 uses the project size.' },
@@ -99,8 +99,9 @@ export const TOOL_DECLARATIONS = [
   ...GRAPHICS_DECLARATIONS,
   {
     name:'inspect_frames',
-    description:'Look at 1–6 actual frames with the configured vision-capable model. source timeline shows composition; clip shows raw source at timeline times_sec. source media inspects library footage using media_id and source_times_sec before insertion. Clip requires clip_id. Read-only.',
-    parameters:{type:'OBJECT',properties:{source:S,clip_id:S,media_id:S,times_sec:{type:'ARRAY',items:N},source_times_sec:{type:'ARRAY',items:N}}},
+    description:'Inspect up to six actual frames. For discovery or motion, batch media_samples (one or several library files) in a numbered sheet. Use sheet:false for fine detail or tracking. source timeline shows composition, clip shows raw footage at timeline times_sec, media uses source_times_sec.',
+    parameters:{type:'OBJECT',properties:{source:S,clip_id:S,media_id:S,times_sec:{type:'ARRAY',items:N},source_times_sec:{type:'ARRAY',items:N},sheet:B,
+      media_samples:{type:'ARRAY',minItems:1,maxItems:6,items:{type:'OBJECT',properties:{media_id:S,source_times_sec:{type:'ARRAY',minItems:1,maxItems:6,items:N}},required:['media_id','source_times_sec']}}}},
   },
   {
     name: 'analyze_scenes', description: 'Detect cached visual shot boundaries, then map source shots onto the LIVE timeline. scope timeline (default) or media library. Query searches previously observed descriptions/tags and current transcript/captions, not inferred filenames. Paginated; boundaries alone do not describe scene meaning.',
@@ -111,8 +112,14 @@ export const TOOL_DECLARATIONS = [
     parameters: { type: 'OBJECT', properties: { ...{ scope: S, media_ids: { type: 'ARRAY', items: S }, clip_ids: { type: 'ARRAY', items: S }, threshold: N, min_scene_sec: N, start_sec: N, end_sec: N, query: S, offset: { type: 'INTEGER' }, limit: { type: 'INTEGER' } }, source: S, scene_ids: { type: 'ARRAY', items: S }, interval_sec: N } },
   },
   {
+    name: 'find_footage_actions', description: 'Find saved footage action ranges by keywords, e.g. "strand pull". If no match, inspect source frames directly. Save notes with annotate_scene when cataloguing footage for reuse.',
+    parameters: { type: 'OBJECT', properties: { query: { ...S, maxLength: 160 }, media_ids: { type: 'ARRAY', items: S }, offset: { type: 'INTEGER' },
+      limit: { type: 'INTEGER' }, unobserved_offset: { type: 'INTEGER' }, threshold: N, min_scene_sec: N }, required: ['query'] },
+  },
+  {
     name: 'annotate_scene', description: 'Save a searchable observation of a source shot after its raw frames were presented in THIS request. Requires current analysis/shot/media IDs and frame_ids from inspect_frames or get_storyboard. Describe only observed content; sampled stills do not prove continuous action or audio. Does not change timeline or Undo.',
-    parameters: { type: 'OBJECT', properties: { analysis_id: S, shot_id: S, media_id: S, description: S, tags: { type: 'ARRAY', items: S }, frame_ids: { type: 'ARRAY', items: S } }, required: ['analysis_id', 'shot_id', 'media_id', 'description', 'frame_ids'] },
+    parameters: { type: 'OBJECT', properties: { analysis_id: S, shot_id: S, media_id: S, description: S, tags: { type: 'ARRAY', items: S }, frame_ids: { type: 'ARRAY', items: S },
+      action: { type: 'OBJECT', properties: { label: S, start_sec: N, end_sec: N, payoff_sec: N }, required: ['label', 'start_sec', 'end_sec'] } }, required: ['analysis_id', 'shot_id', 'media_id', 'description', 'frame_ids'] },
   },
   {
     name: 'get_project',
@@ -469,8 +476,11 @@ export function createToolRunner(ctx) {
   } });
   let operation = null;
   const planApprovalBlock = () => {
-    if (ctx.projectEditorial !== false && ctx.getProject().editorialPlan?.proposal) {
-      return { error: 'An edit plan is awaiting approval in ClipCraft’s Agent panel. Ask the user to approve or dismiss it before editing.', approval_required: true, not_applicable: true };
+    const proposal = ctx.getProject().editorialPlan?.proposal;
+    if (ctx.projectEditorial !== false && proposal) {
+      return { error: ctx.externalEditor ? 'An edit plan is awaiting approval. Use approve_edit_plan to ask the user in this chat.'
+        : 'An edit plan is awaiting approval in ClipCraft’s Agent panel. Ask the user to approve or dismiss it before editing.',
+      ...(ctx.externalEditor ? { plan_id: proposal.id, approval_tool: 'approve_edit_plan' } : {}), approval_required: true, not_applicable: true };
     }
     return null;
   };
@@ -593,6 +603,7 @@ export function createToolRunner(ctx) {
   // Returns { clip_id, track } or { error }.
   const place = async (m, { as = 'main', start_sec = 0, main_index, name, source_in, source_out, audio_role } = {}) => {
     if (!m) return { error: 'Could not add the file to the project.' };
+    if (m.type === 'model') return { error: 'Use this model’s ID in a 3D scene. Model files are library assets.' };
     const clipId = uid();
     const at = Math.max(0, Number(start_sec) || 0);
     let track;
@@ -871,14 +882,23 @@ export function createToolRunner(ctx) {
     return result;
   };
 
-  // Replace 2–6 frames by one contact sheet for transport; cells keep their IDs
-  // and times. If the sheet cannot be built, the separate frames are sent.
+  // Keep frame IDs and times while packing up to six frames per image.
   const withSheet = async result => {
-    if (result?.error || !Array.isArray(result?.frames) || result.frames.length < 2 || !api.agentFrameSheet) return result;
-    const sheet = await api.agentFrameSheet({ frame_ids: result.frames.map(f => f.id), revision: result.revision });
-    if (!sheet || sheet.error) return result;
-    return { ...result, sheet_id: sheet.id, sheet_cells: sheet.cells.map(({ cell, id, time_sec, source_time_sec }) => ({ cell, id, ...(Number.isFinite(time_sec) ? { time_sec } : {}), ...(Number.isFinite(source_time_sec) ? { source_time_sec } : {}) })),
-      note: `${result.frames.length} frames are attached as one numbered contact sheet (${sheet.width}×${sheet.height}). Inspect a single frame on its own when fine detail matters.` };
+    if (result?.error || !Array.isArray(result?.frames) || result.frames.length < 2) return result;
+    const sheets = [], ids = [];
+    for (let i = 0; i < result.frames.length; i += 6) {
+      const frame_ids = result.frames.slice(i, i + 6).map(f => f.id);
+      const sheet = frame_ids.length > 1 && await api.agentFrameSheet?.({ frame_ids, revision: result.revision });
+      if (!sheet?.id) { ids.push(...frame_ids); continue; }
+      ids.push(sheet.id);
+      sheets.push({ id: sheet.id, cells: sheet.cells.map(({ cell, id, time_sec, source_time_sec }) => ({ cell, id,
+        ...(Number.isFinite(time_sec) ? { time_sec } : {}), ...(Number.isFinite(source_time_sec) ? { source_time_sec } : {}) })) });
+    }
+    if (ids.length > 6) throw Error('The review images could not be combined. Review fewer beats at a time.');
+    if (!sheets.length) return result;
+    const imageNote = 'Numbered contact sheet cells correspond to the listed frame IDs. Inspect a frame on its own for fine detail.';
+    return { ...result, ...(ids.length === 1 ? { sheet_id: ids[0], sheet_cells: sheets[0].cells } : { sheet_ids: ids, sheets }),
+      ...(result.note ? { image_note: imageNote } : { note: imageNote }) };
   };
   const sceneData = async (a = {}) => {
     const { scope = 'timeline', media_ids, clip_ids, threshold = 10, min_scene_sec = 0.2 } = a;
@@ -927,12 +947,14 @@ export function createToolRunner(ctx) {
     requestId: ctx.requestId, revision: projectRevision });
   const audioTools = createAudioTools({ project, dispatch, after, findClip, api, requestId: ctx.requestId });
   const trackingTools = createTrackingTools({ project, dispatch, after, findClip, api, requestId: ctx.requestId, evidenceId: ctx.evidenceId });
-  const reviewTools = createReviewTools({ project, revision: projectRevision, startExport: ctx.startExport, api, requestId: ctx.requestId, isCanceled: ctx.isCanceled, editActive: ctx.editActive, onProgress:ctx.onToolProgress });
+  const reviewTools = createReviewTools({ project, revision: projectRevision, startExport: ctx.startExport, api, requestId: ctx.requestId,
+    isCanceled: ctx.isCanceled, editActive: ctx.editActive, onProgress: ctx.onToolProgress, packFrames: withSheet, uncheckedVisualSamples: ctx.uncheckedVisualSamples });
   const editorialTools = createEditorialTools({ project, dispatch, after, api, requestId: ctx.requestId, speech, sceneData, settle: ctx.settle, isCanceled: ctx.isCanceled,
-    savePlan: ctx.projectEditorial === false ? null : saveEditorialPlan, externalEditor: ctx.externalEditor, getEditorialMode: ctx.getEditorialMode });
-  const roughCutTools = createRoughCutTools({ ctx: { ...ctx, api }, project, savePlan: saveEditorialPlan, dispatch });
+    savePlan: ctx.projectEditorial === false ? null : saveEditorialPlan, externalEditor: ctx.externalEditor, getEditorialMode: ctx.getEditorialMode,
+    currentEncodedLoudness: reviewTools.currentEncodedLoudness });
+  const roughCutTools = createRoughCutTools({ ctx: { ...ctx, api }, project, savePlan: saveEditorialPlan, dispatch, packFrames: withSheet });
   const pathTools = createPathTools({ project, dispatch, after, needPicture });
-  const graphicsTools = createGraphicsTools({ project, dispatch, after, api, requestId: ctx.requestId, isCanceled: ctx.isCanceled, settle: ctx.settle });
+  const graphicsTools = createGraphicsTools({ project, dispatch, after, api, requestId: ctx.requestId, isCanceled: ctx.isCanceled, settle: ctx.settle, found, keep });
   const templateTools = createTemplateTools({ project, dispatch, after, api, requestId: ctx.requestId, createProject: ctx.createProjectFromTemplate });
   const referenceTools = createReferenceTools({ project, api, requestId: ctx.requestId, isCanceled: ctx.isCanceled });
   const discoveryTools = createDiscoveryTools({ project, api, requestId: ctx.requestId, evidenceId: ctx.evidenceId, isCanceled: ctx.isCanceled, editActive: ctx.editActive,
@@ -980,10 +1002,25 @@ export function createToolRunner(ctx) {
     ...fileTools,
     ...captionTools,
     layer_tools: extended.layer_tools,
-    // sheet (host-only, not in the declaration): overview checks receive one
-    // numbered contact sheet instead of separate full-size frames.
-    async inspect_frames({source='timeline',clip_id,media_id,times_sec,source_times_sec,sheet=false}){
+    async inspect_frames({source,clip_id,media_id,times_sec,source_times_sec,media_samples,sheet=source !== 'clip'}){
       if(!api.agentInspectFrames)return {error:'Frame inspection requires an updated ClipCraft.'};
+      if (media_samples !== undefined) {
+        if ((source && source !== 'media') || clip_id || media_id || times_sec || source_times_sec ||
+          !Array.isArray(media_samples) || !media_samples.length || media_samples.some(sample => !sample?.media_id || !Array.isArray(sample.source_times_sec) || !sample.source_times_sec.length) ||
+          media_samples.reduce((total, sample) => total + sample.source_times_sec.length, 0) > 6) {
+          return { error: 'Give media_samples alone with up to six source times total.' };
+        }
+        const revision = projectRevision(project()), frames = [];
+        for (const sample of media_samples) {
+          const result = await tools.inspect_frames({ ...sample, source: 'media', sheet: false });
+          if (result.error) return result;
+          if (result.revision !== revision || projectRevision(project()) !== revision) return { error: 'The project changed during frame inspection.' };
+          frames.push(...result.frames);
+        }
+        const result = { frames, revision };
+        return sheet ? withSheet(result) : result;
+      }
+      source ||= 'timeline';
       const p=project(),revision=projectRevision(p);
       const {craftAI,...snapshot}=source==='timeline'?renderable(p):p;
       const result=await api.agentInspectFrames({project:snapshot,revision,source,clip_id,media_id,times_sec,source_times_sec,requestId:ctx.requestId});
@@ -1004,7 +1041,7 @@ export function createToolRunner(ctx) {
       const samples = storyboardSamples(filterScenes(data.rows, a), { source, interval_sec: a.interval_sec ?? 10, start_sec: a.start_sec, end_sec: a.end_sec });
       const chosen = samples.slice(offset, offset + limit), frames = [];
       for (const sample of chosen) {
-        const result = await tools.inspect_frames({ source, clip_id: sample.clip_id, media_id: sample.media_id,
+        const result = await tools.inspect_frames({ source, clip_id: sample.clip_id, media_id: sample.media_id, sheet: false,
           ...(source === 'media' ? { source_times_sec: [sample.time_sec] } : { times_sec: [sample.time_sec] }) });
         if (result.error) return result;
         const scene = data.rows.find(row => row.scene_id === sample.scene_id);
@@ -1022,6 +1059,22 @@ export function createToolRunner(ctx) {
     async annotate_scene(a) {
       if (!api.agentAnnotateScene) return { error: 'Scene observations require an updated ClipCraft.' };
       return api.agentAnnotateScene({ ...a, project: { media: project().media }, requestId: ctx.requestId, ...(ctx.evidenceId ? { evidenceId: ctx.evidenceId } : {}) });
+    },
+    async find_footage_actions(a) {
+      if (typeof a.query !== 'string' || a.query.length > 160 || !/[\p{L}\p{N}]/u.test(a.query)) throw Error('Give one to several descriptive action keywords.');
+      const { offset, limit } = page(a, 30, 12);
+      const from = a.unobserved_offset ?? 0;
+      if (!Number.isSafeInteger(from) || from < 0) throw Error('Use a nonnegative unobserved_offset.');
+      const data = await sceneData({ scope: 'media', media_ids: a.media_ids, threshold: a.threshold, min_scene_sec: a.min_scene_sec });
+      const hits = findObservedActions(data.rows, a.query), observed = data.rows.filter(row => row.actions?.length).length;
+      const unobserved = data.rows.filter(row => !row.static && !row.actions?.length);
+      return { hits: hits.slice(offset, offset + limit), next_offset: offset + limit < hits.length ? offset + limit : null,
+        total_matches: hits.length, shots_with_actions: observed, total_shots: data.rows.length,
+        unobserved: unobserved.slice(from, from + 6).map(({ media_id, shot_id, analysis_id, source_start_sec, source_end_sec }) => ({
+          media_id, shot_id, analysis_id, source_start_sec, source_end_sec,
+          sample_times_sec: [.15, .5, .85].map(position => source_start_sec + position * (source_end_sec - source_start_sec)),
+        })), next_unobserved_offset: from + 6 < unobserved.length ? from + 6 : null,
+        note: 'Only action annotations match this search. A miss leaves unobserved footage unknown. Inspect the playback or ordered source samples before using a hit.' };
     },
     async get_project({ scope = 'all', details = false, clip_ids, offset = 0, limit = 30, if_revision } = {}) {
       const p = project();

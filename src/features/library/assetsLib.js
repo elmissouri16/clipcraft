@@ -47,7 +47,7 @@ export const isProcessedMedia = (m) => {
 // Tree nodes: 'all' | 'video' | 'audio' | 'image' | 'speech' | 'processed' | 'graphic'.
 // Graphics are their own kind: they are not counted as videos.
 export function mediaTreeCounts(media) {
-  const c = { all: media.length, video: 0, audio: 0, image: 0, speech: 0, processed: 0, graphic: 0 };
+  const c = { all: media.filter(m => m.type !== 'model').length, video: 0, audio: 0, image: 0, speech: 0, processed: 0, graphic: 0 };
   for (const m of media) {
     if (isGraphicMedia(m)) { c.graphic += 1; continue; }
     if (m.type === 'video') c.video += 1;
@@ -67,6 +67,6 @@ export function mediaTreeFilter(media, sel) {
     case 'image': return media.filter((m) => m.type === 'image');
     case 'speech': return media.filter((m) => isSpeechMedia(m));
     case 'processed': return media.filter((m) => isProcessedMedia(m));
-    default: return media;
+    default: return media.filter(m => m.type !== 'model');
   }
 }

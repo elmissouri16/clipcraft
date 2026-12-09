@@ -69,7 +69,10 @@ function createNativeAgents({ loadSdk, resolveExecutable, childEnv, CodexSession
           try { options.onToolTimeout?.(name); } catch { /* timeout still resolves if cleanup itself failed */ }
           finally { resolve(hostError(`${name} did not finish within ${LIMITS.toolCallTimeoutMs / 60000} minutes.`)); }
         }, LIMITS.toolCallTimeoutMs); });
-        return Promise.race([Promise.resolve().then(() => onTool(name, args)), timeout]).finally(() => clearTimeout(timer));
+        return Promise.race([Promise.resolve().then(() => {
+          options.onUsageCheckpoint?.(state.adapter?.usageTotal(), name, args);
+          return onTool(name, args);
+        }), timeout]).finally(() => clearTimeout(timer));
       });
       lane = turn.catch(() => {});
       return turn;
@@ -94,6 +97,7 @@ function createNativeAgents({ loadSdk, resolveExecutable, childEnv, CodexSession
       environment = childEnv();
       if (!state.adapter) state.adapter = await openAdapter(cfg, state, { system: instructions, tools, env: environment, executablePath: resolveExecutable(cfg) });
       const usageStart = state.adapter.usageTotal();
+      options.onUsageCheckpoint?.(usageStart);
       let input = firstPrompt, completion;
       for (let attempt = 0; attempt < LIMITS.completionAttempts; attempt++) {
         checkAbort(signal);

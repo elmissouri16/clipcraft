@@ -1,0 +1,11 @@
+{
+  "id": "clipcraft.poly-haven",
+  "name": "Poly Haven",
+  "publisher": "ClipCraft",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "dist/extension.cjs",
+  "description": "Search Poly Haven's CC0 3D models in CraftAI and import their textures and geometry as a self-contained GLB.",
+  "activationEvents": ["ui:media.sources"],
+  "contributes": {}
+}

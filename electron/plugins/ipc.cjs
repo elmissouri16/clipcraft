@@ -95,6 +95,7 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
     if(request.method==='media.import'){const value=await media.import(job,request.args,{signal:callSignal});try{recheck();return value;}catch(error){await media.release(job,value.id).catch(()=>{});throw error;}}
     if(request.method==='media.release')return media.release(job,request.args?.id);
     if(request.method==='media.insert'||request.method==='media.preview'){
+      if(media.get(job,request.args?.id).metadata.type==='model')throw Error('Use a verified model from a 3D asset source in a 3D graphic');
       const item=await media.item(job,request.args?.id,request.method==='media.insert',scope?.id);recheck();
       const previewToken=request.method==='media.preview'?media.openPreview(job,item.id):undefined;
       try{return await requestEditor({...request,args:{...request.args,item,previewToken}},{signal:callSignal});}

@@ -22,7 +22,8 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
   let editorialReviewed = null, staleError = null, interruption = null, stopError = null, stopped = false, finalized = null, visual = [], changed = false, index = 0;
   const canceled = () => stopped || isCanceled();
   let imageEvent, activeEvent, activeProject;
-  const runner = createToolRunner({ ...ctx, requestId, isCanceled: canceled, onImageProgress: progress => {
+  const runner = createToolRunner({ ...ctx, requestId, isCanceled: canceled,
+    uncheckedVisualSamples: () => nextVisualSamples(visual), onImageProgress: progress => {
     if (imageEvent && !canceled() && ctx.editActive?.()!==false) onEvent({ ...imageEvent, label:describeImageProgress(progress), activity:{...imageEvent.activity,progress:imageActivityProgress(progress),...activityEvidence(imageEvent.name,{},activeProject,undefined,ctx.getProject())} });
   },onToolProgress:progress=>{
     if(activeEvent&&!canceled()){activeEvent={...activeEvent,activity:{...activeEvent.activity,render:renderActivityProgress({...activeEvent.activity?.render,...progress})}};onEvent(activeEvent);}
@@ -56,6 +57,9 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
     const finalProject = ctx.getProject(), validation = validateAgentProject(finalProject);
     const issues = newValidationIssues(initialValidation, validation, finalProject);
     if (changed && issues.length) return { error:`Edit validation failed: ${issues.join(' ')}`, ready:false };
+    const current = projectRevision(finalProject);
+    const editorial = changed ? introducedIssues(initial, finalProject) : [];
+    const needsEditorialReview = editorial.length && editorialReviewed !== current;
     const times_sec = nextVisualSamples(visual);
     if (times_sec.length) {
       const result = await captureVisualReview(times_sec, times => runner.run('inspect_frames', { times_sec: times, sheet: true }),
@@ -65,15 +69,16 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
       const pending = visual.filter(region => !region.checked).length;
       markVisualCoverage(visual, result.frames);
       if (visual.filter(region => !region.checked).length === pending) return { error:'Frame inspection did not cover the changed regions.', ready:false };
+      if (needsEditorialReview) editorialReviewed = current;
       return { ...result, ready:false, review_required:true,
         checked_regions:visual.filter(region=>region.checked).length, total_regions:visual.length,
-        note:'Review the attached images. Cells in each contact sheet are numbered and mapped to timeline timestamps in review_images. Then call complete_edit again.' };
+        ...(needsEditorialReview ? { editorial_review_required:true, editorial_issues:editorial } : {}),
+        note: needsEditorialReview ? 'Review the attached images and editorial findings. Fix issues or explain intentional choices in the final reply. Then call complete_edit again.'
+          : 'Review the attached images. Numbered cells map to timestamps in review_images. Then call complete_edit again.' };
     }
     // One editorial pass: issues this request introduced must be fixed or
     // explained once; a second call on the same revision proceeds.
-    const editorial = changed ? introducedIssues(initial, ctx.getProject()) : [];
-    const current = projectRevision(ctx.getProject());
-    if (editorial.length && editorialReviewed !== current) {
+    if (needsEditorialReview) {
       editorialReviewed = current;
       return { ready:false, editorial_review_required:true, editorial_issues:editorial,
         note:'This edit introduced these editorial issues. Fix them, or call complete_edit again if each one is intentional and say why in the final reply.' };

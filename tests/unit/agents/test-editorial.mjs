@@ -3,11 +3,12 @@
 // reducer with a faked transcription/analysis host.
 // Usage: node tests/unit/agents/test-editorial.mjs
 import assert from 'node:assert/strict';
-import { emptyProject, historyReducer, normalizeProject, exportDuration, videoLayout, newGap } from '../../../src/state/store.js';
+import { emptyProject, historyReducer, normalizeProject, exportDuration, videoLayout, newGap, planBeatRevision } from '../../../src/state/store.js';
 import { createToolRunner, TOOL_DECLARATIONS } from '../../../src/features/agent/tools.js';
 import { TOOL_GROUPS, CORE_TOOLS } from '../../../src/features/agent/toolCatalog.js';
 import { transcriptWords, findFillers, findRetakes, sentences, wordCuts, remapWords, hookCandidates, critiqueProject, introducedIssues } from '../../../src/features/agent/editorial.js';
 import { describeToolActivity } from '../../../src/features/agent/toolActivity.js';
+import { alignRoughCutPayoffs, normalizeRoughCutRecipe, roughCutBeatTiming, roughCutPayoffIssues } from '../../../shared/editorialPlan.mjs';
 
 const checks = [];
 const check = async (name, fn) => { await fn(); checks.push(name); };
@@ -198,6 +199,63 @@ await check('a plan persists independently of timeline Undo and resumes across a
   assert.equal((await runner.run('get_edit_plan', {})).approved.plan_id, res.plan_id);
 });
 
+await check('planned shots reject invalid source and hold data while preserving unresolved beats', async () => {
+  let draft = base();
+  const planning = createToolRunner({ ...ctx, getProject: () => draft.present, dispatch: action => { draft = historyReducer(draft, action); } });
+  const beat = { id: 'action', at_sec: 0, min_hold_sec: 1, line: 'Watch it open', visual: 'Show the hinge moving' };
+  const plan = { goal: 'Show the mechanism', hook: 'Open on the hinge', style_profile: 'action-first' };
+  const propose = value => planning.run('propose_edit_plan', { ...plan,
+    story: [{ start_sec: 0, end_sec: 3, note: 'The opening', beats: [value] }] });
+  assert.match((await propose({ ...beat, at_sec: 2.5 })).error, /hold that fits/);
+  assert.match((await propose({ ...beat, source: { media_id: 'm', start_sec: 19, end_sec: 21 } })).error, /original picture range/);
+  assert.equal(draft.present.editorialPlan, undefined);
+  const result = await propose(beat);
+  assert.equal(result.plan.story[0].beats[0].source, undefined);
+  assert.equal((await planning.run('get_edit_plan', {})).pending.style_profile.id, 'action-first');
+});
+
+await check('a local zoom revision keeps audio and neighboring beats and refuses shots that span two beats', () => {
+  const picture = [{ id: 'middle', mediaId: 'm', in: 0, out: 2, keyframes: { scale: [{ t: 0, v: 1.4 }] }, transform: { scale: 1.4 } },
+    { id: 'next', mediaId: 'm', in: 2, out: 4 }];
+  const beats = [{ id: 'reveal', at_sec: .5, min_hold_sec: .4 }, { id: 'next-beat', at_sec: 2.5, min_hold_sec: .4 }];
+  const p = { ...base().present, videoClips: picture, editorialPlan: { checkpoints: {}, approved: { id: 'approved',
+    plan: { story: [{ chapter_id: 'chapter-1', start_sec: 0, end_sec: 4, beats }] } } } };
+  const request = { id: 'revision', plan_id: 'approved', chapter_id: 'chapter-1', beat_id: 'reveal', clip_id: 'middle', scale: 1, reason: 'Keep the mechanism in frame' };
+  const { project } = planBeatRevision(p, request);
+  assert.equal(project.videoClips[0].transform.scale, 1);
+  assert.equal(project.videoClips[0].keyframes.scale, undefined);
+  assert.equal(project.videoClips[1], picture[1]);
+  assert.equal(project.audioClips, p.audioClips);
+  assert.throws(() => planBeatRevision({ ...p, videoClips: [{ ...picture[0], out: 3 }, picture[1]] }, request), /another beat/);
+});
+
+await check('cue alignment can move a join to use source handles without losing action or changing duration', () => {
+  const recipe = normalizeRoughCutRecipe({ title: 'Descent', reason: 'Follow the action', shots: [
+    { media_id: 'jump', start_sec: 1, end_sec: 6, reason: 'Follow the jump', fit: 'fill', focus_x: .32 },
+    { media_id: 'pov', start_sec: 3, end_sec: 8, reason: 'Continue the fall' },
+  ], reveals: [
+    { beat_id: 'jump', shot_index: 0, start_sec: 3, end_sec: 5, payoff_sec: 3.5 },
+    { beat_id: 'water', shot_index: 1, start_sec: 5, end_sec: 7, payoff_sec: 6 },
+  ] });
+  const beats = [{ id: 'jump', at_sec: 2.3, payoff_at_sec: 2.3, min_hold_sec: .3 }, { id: 'water', at_sec: 8, payoff_at_sec: 8, min_hold_sec: .3 }];
+  const media = [{ id: 'jump', type: 'video', duration: 6 }, { id: 'pov', type: 'video', duration: 9 }];
+  const aligned = alignRoughCutPayoffs(recipe, beats, media);
+  assert.deepEqual(aligned.recipe.shots.map(shot => [shot.start_sec, shot.end_sec]), [[1.2, 6], [2.8, 8]]);
+  assert.deepEqual(aligned.recipe.reveals, recipe.reveals);
+  assert.equal(aligned.recipe.shots[0].focus_x, .32);
+  assert.equal(normalizeRoughCutRecipe(aligned.recipe).duration_sec, 10);
+  const [jump] = roughCutBeatTiming(aligned.recipe, beats);
+  assert.equal(jump.payoff_sec, 2.3);
+  assert.equal(roughCutPayoffIssues([{ ...jump, payoff_review: { time_sec: 2.4, visible: true } }])[0].issue, 'target_unverified');
+  assert.deepEqual(roughCutPayoffIssues([{ ...jump, payoff_review: { time_sec: 2.3, visible: true } }]), []);
+  assert.equal(alignRoughCutPayoffs(recipe, beats, [{ ...media[0], duration: 6 }, { ...media[1], type: 'image' }]).recipe, recipe);
+});
+
+await check('optional library annotation cannot block completion of a reviewed edit', () => {
+  assert.equal(runner.requiresSuccess('annotate_scene'), false);
+  assert.equal(runner.requiresSuccess('review_section'), true);
+});
+
 await check('rough-cut comparisons use detached, validated snapshots and keep the user’s saved choice', async () => {
   const plan_id = state.present.editorialPlan.approved.id, chapter_id = 'chapter-1';
   const before = state.present, renders = [], files = {};
@@ -262,11 +320,16 @@ await check('rough-cut comparisons use detached, validated snapshots and keep th
   const refreshed = await review.run('propose_chapter_rough_cuts', { plan_id, chapter_id, comparison_id: proposed.comparison_id, focus_beat_ids: [beat.id] });
   assert.ok(refreshed.ok, refreshed.error);
   assert.equal(refreshed.variants[1].id, proposed.variants[1].id);
-  assert.notEqual(refreshed.variants[1].preview_path, proposed.variants[1].preview_path);
+  assert.equal(refreshed.variants[1].preview_path, proposed.variants[1].preview_path);
+  assert.equal(renders.length, 2);
+  const rerendered = await review.run('propose_chapter_rough_cuts', { plan_id, chapter_id, comparison_id: proposed.comparison_id });
+  assert.ok(rerendered.ok, rerendered.error);
+  assert.notEqual(rerendered.variants[1].preview_path, proposed.variants[1].preview_path);
   const updated = (await runner.run('get_edit_plan', { chapter_id })).chapter.rough_cut;
   assert.equal(updated.selection.variant.preview_id, updated.comparison.variants[1].preview_id);
   failSecond = true;
-  assert.match((await review.run('propose_chapter_rough_cuts', args)).error, /Draft render failed/);
+  const changed = { ...args.alternatives[1], shots: [{ ...second, fit: 'fill' }, first] };
+  assert.match((await review.run('propose_chapter_rough_cuts', { ...args, alternatives: [args.alternatives[0], changed] })).error, /Draft render failed/);
   assert.deepEqual((await runner.run('get_edit_plan', { chapter_id })).chapter.rough_cut, updated,
     'a partial render cannot replace the visible pair or the saved choice');
   dispatch({ type: 'setProject', patch: { background: '#123456' } });
@@ -339,7 +402,8 @@ await check('critique_edit reports loudness, music level, caption speed and paci
   dispatch({ type: 'update', track: 'text', id: 'c1', patch: { text: 'Why do most video edits fail within the first three seconds of play', duration: 1 } });
   const res = await runner.run('critique_edit', { target_duration_sec: 30 });
   const codes = res.issues.map(i => i.code);
-  for (const code of ['loudness', 'clipping', 'music_level', 'caption_speed', 'duration']) assert.ok(codes.includes(code), code);
+  for (const code of ['loudness', 'music_level', 'caption_speed', 'duration']) assert.ok(codes.includes(code), code);
+  assert.ok(!codes.includes('clipping'), 'draft analysis peaks do not trigger a clipping fix');
   // Adding music changed the audible mix, so the cached transcript no longer applies.
   assert.equal(res.checked.speech, false); assert.match(res.speech_note, /no transcript/); assert.equal(res.checked.loudness, true); assert.equal(loudnessCalls, 1);
   assert.equal(transcriptions, 1, 'critique never transcribes unless asked');

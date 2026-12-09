@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
 const { graphicImageRefs } = require('../../shared/graphicImageRefs.mjs');
 const { graphicRecipe } = require('../../shared/graphicPhotoInputs.mjs');
+const { SCENE3D_MODE, sceneModelIds } = require('../../shared/scene3d.mjs');
 const { visitProjectAssets } = require('../project/projectfile.cjs');
 const { bundleLicenses } = require('./bundleLicenses.cjs');
 
@@ -22,6 +23,7 @@ function referencedMedia(project) {
     if (!item?.path) throw Error(`Missing project media: ${item?.name || id}`);
     used.add(id);
     for (const image of graphicImageRefs(project, graphicRecipe(item)?.inputs)) add(image.id);
+    if (graphicRecipe(item)?.renderer === SCENE3D_MODE) for (const model of sceneModelIds(graphicRecipe(item).inputs.scene)) add(model);
   };
   for (const key of clipLists) {
     for (const clip of project[key] || []) {
@@ -29,6 +31,9 @@ function referencedMedia(project) {
       add(clip.mediaId);
       add(clip.reversed?.mediaId);
       for (const image of graphicImageRefs(project, clip.graphicDraft?.inputs)) add(image.id);
+      if (graphicRecipe(media.get(clip.mediaId))?.renderer === SCENE3D_MODE) {
+        for (const model of sceneModelIds(clip.graphicDraft?.inputs?.scene)) add(model);
+      }
     }
   }
   return project.media.filter(item => used.has(item.id));

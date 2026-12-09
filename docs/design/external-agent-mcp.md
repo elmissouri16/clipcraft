@@ -33,6 +33,10 @@ Rules:
 - **One agent at a time.** Only one external agent session holds the editor. It cannot run while
   CraftAI (the in-app agent) is running a request, and CraftAI cannot start while it is working.
 - Off by default. The user turns it on in Settings and approves each new client once.
+- A proposed edit plan can be approved in the external chat. The agent presents the plan and calls
+  `approve_edit_plan` with its ID. Clients that support MCP form prompts show the confirmation
+  to the user. ClipCraft checks that the same proposal and timeline are still current before
+  saving approval. The editor's approval card is available for other clients.
 - No second tool implementation. External sessions reuse the native path (`runNativeAgent.js`,
   `contract.cjs`, the result builder in `main.cjs`). Any difference from the native agents is a bug,
   the same rule as in `agent-adapters.md`.

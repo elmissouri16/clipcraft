@@ -9,7 +9,7 @@ import { createAnalysisHost } from './analysisHost.js';
 import { DELEGATE_ANALYSIS, SUBAGENT_SKIP } from '../../../shared/subagents.mjs';
 import { activityTime } from './toolActivity.js';
 import { t, tn } from '../../i18n/index.js';
-import { editorialPlanContext } from '../../../shared/editorialPlan.mjs';
+import { editorialPlanContext, editorialStyleContext } from '../../../shared/editorialPlan.mjs';
 
 const COMPLETE = { name: 'complete_edit', description: 'Required before finishing. Validate the live edit and inspect any missing changed regions. If ready is false, review the returned images or repair failed operations, then call again. Only finish after ready is true.', parameters: { type: 'OBJECT', properties: {} } };
 const IMAGES = { name: 'generate_images', description: 'Generate independent scene images concurrently, then insert them in request order. Use up to 12 scenes. Reuse an existing character reference before batching. Failed scenes have separate operation IDs; retry only those scenes with generate_image and retry_of.', parameters: { type: 'OBJECT', properties: { scenes: { type: 'ARRAY', minItems: 1, maxItems: 12, items: TOOL_DECLARATIONS.find(tool => tool.name === 'generate_image').parameters } }, required: ['scenes'] } };
@@ -35,6 +35,7 @@ export const nativeRequestContext = (revision, project, mode = 'review') => [
   `Live editor revision: ${revision}. Reuse current user-attached references; refresh missing or stale project IDs/times before editing.`,
   `Editorial approval mode: ${mode}.`,
   project && editorialPlanContext(project),
+  project && editorialStyleContext(project),
 ].filter(Boolean).join('\n');
 
 const STALE = 'The project changed during this request. Completed edits were kept. Continue from the current timeline.';

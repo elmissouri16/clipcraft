@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const MEDIA = new Set('mp4 mov mkv webm avi m4v wmv flv 3gp mts m2ts ts mpg mpeg ogv mp3 wav m4a aac ogg oga opus flac wma aiff aif amr ac3 mka png jpg jpeg webp bmp gif'.split(' '));
+const MEDIA = new Set('mp4 mov mkv webm avi m4v wmv flv 3gp mts m2ts ts mpg mpeg ogv mp3 wav m4a aac ogg oga opus flac wma aiff aif amr ac3 mka png jpg jpeg webp bmp gif glb'.split(' '));
 const AUDIO = new Set('mp3 wav m4a aac ogg oga opus flac wma aiff aif amr ac3 mka'.split(' '));
 const IMAGE = new Set('png jpg jpeg webp bmp gif'.split(' '));
 const stop = signal => { if (signal?.aborted) throw Object.assign(Error('File job stopped.'), { name: 'AbortError' }); };
@@ -43,7 +43,7 @@ async function collectMedia(roots, recursive, signal) {
         if (seen.has(canonical)) return;
         seen.add(canonical);
         entries.push({ path: canonical, name: path.basename(canonical), bytes: info.size, mtime_ms: info.mtimeMs,
-          type: AUDIO.has(extension) ? 'audio' : IMAGE.has(extension) ? 'image' : 'video' });
+          type: extension === 'glb' ? 'model' : AUDIO.has(extension) ? 'audio' : IMAGE.has(extension) ? 'image' : 'video' });
       }
     } catch (error) { stop(signal);warn(file, error.message); }
   };
@@ -79,6 +79,17 @@ async function runEditorFileJob(req, { signal, probeAll, choosePaths, outputDir,
     // Check cancellation between probes; importing many files must stay stoppable.
     for (const entry of entries) {
       stop(signal);
+      if (entry.type === 'model') {
+        try {
+          const { size, animations } = await require('../graphics/scene3d.cjs').inspectModel(entry.path);
+          stop(signal);
+          items.push({ type: 'model', path: entry.path, name: entry.name, size, animations });
+        } catch (error) {
+          stop(signal);
+          failures.push({ path: entry.path, error: error.message });
+        }
+        continue;
+      }
       const [item] = await probeAll([entry.path]);
       stop(signal);
       if (!item || item.error) failures.push({ path: entry.path, error: item?.error || 'Could not probe media.' });

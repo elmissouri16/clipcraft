@@ -63,6 +63,35 @@ MIT-licensed.
   downloaded on first use, at the user's request, from the official
   whisper.cpp GitHub releases and HuggingFace.
 
+### Three.js and Rapier
+
+ClipCraft's 3D graphics renderer bundles [Three.js](https://threejs.org/).
+Its MIT license follows.
+
+> Copyright © 2010-2026 three.js authors
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in
+> all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+> THE SOFTWARE.
+
+[Rapier](https://rapier.rs/) supplies the deterministic rigid-body simulation
+and car controller. The `@dimforge/rapier3d-deterministic-compat` package
+carries the Apache License 2.0.
+
 ### Agent SDK clients
 - **@openai/codex-sdk** and its Codex CLI dependency (Apache-2.0) —
   https://github.com/openai/codex. CraftAI can select a separately installed CLI

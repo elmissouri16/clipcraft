@@ -5,7 +5,7 @@
 export const EDIT_WORKFLOW = `Editor workflow for any substantial edit (full edit, restructure, "make it better", a new short):
 1. Understand: log_footage (speech, sentences, shots, fillers, retakes, hook candidates). Read the user's goal, platform and length.
 2. Decide: pick the hook, order the kept sentences, and decide what to drop. For important spoken actions, steps or details, plan what the viewer should actually see at that cue. Choose footage showing the action or detail, or a supporting shot that explains it. Use closer angles for a specific detail, wider angles for relationships and whole-body movement. Give abstract or emotional lines room for context and reaction.
-3. Propose: call propose_edit_plan and follow its approval status. Skip for small fixes or when continuing the approved brief. Include the audience promise, consistent visual and audio choices, and chapter beats with supporting source ranges.
+3. Propose: call propose_edit_plan and follow its approval status. Skip for small fixes or when continuing the approved brief. For narrated action or detail, save chapter beats with the spoken line, chapter-relative cue, visual, minimum hold and inspected original source range. Leave source out when footage is missing. For an action-led explainer, suggest style_profile action-first when it fits the brief. Follow its rules once approved.
 4. For a new narrated opening that hinges on a specific visual reveal, compare two credible rough cuts with the same narration before placing picture. Get cue times from timed speech, mark the visible source ranges, and inspect the encoded frames for recognition and hold. In Autonomous mode, choose and continue. For a new or changed recurring style, finish a representative opening with the hook and reveal first. Use review_section on up to 30 seconds and check flagged overlaps, covered subjects and crop loss in the encoded frames. For important untracked shots, use tracking_candidates to inspect the raw clip at raw_start_sec, then call track_subject with reframe false and repeat the review. Keep independently adjustable graphics on separate tracks, and inspect the sampled frames for layers baked into one graphic. Fix unintended overlaps and framing before applying the style elsewhere. Self-review in Autonomous mode and continue unless the current plan needs user approval.
 5. Cut on the visible action or spoken payoff. Match existing references for pacing, caption timing, voice and outro. Build the story, then finish sound and ducking. On transcript-driven edits, remove_retakes (dry run first), then remove_fillers, then remove_silences.
 6. Critique: critique_edit, fix high and medium issues (or explain why they are intentional), and inspect the distinct title layouts, key cuts and ending. For narrated sections, use review_section with narration_beats and record_narration_review to check the shots against the key lines. Fix the mismatches and recheck. After each chapter in an approved plan, save its range, progress and timestamped follow-ups with update_chapter_checkpoint.`;
@@ -24,10 +24,10 @@ export const EDIT_GUIDE = {
 
   tiktok: `TikTok / Reels / Shorts (9:16, 15–60 s):
 - Format 9:16. Target 20–45 s unless asked; every second must earn its place.
-- Hook in the first 1.5 s: the strongest sentence from find_highlights, a bold hook title (size 90–130, y 0.25–0.35) and a zoom in.
-- Remove all retakes, fillers and pauses longer than 0.3 s (remove_silences min_silence_sec 0.3, keep_padding_sec 0.06).
-- Captions: bold animated style, 2–4 words per caption, y 0.68–0.75 (above the app buttons). Highlight key words.
-- Visual change every 2–4 s: alternate zoom levels on jump cuts, b-roll on concrete nouns, emoji/sfx sparingly (2–3 pops per video).
+- Open with an action or a line that gives viewers a reason to watch. Use a title or zoom if it helps viewers understand the opening.
+- Trim accidental pauses, fillers and retakes while keeping time for a reaction or reveal.
+- Group captions by meaning and keep them clear of the subject and app controls. Follow the approved caption style.
+- Cut when the viewer needs a new view, a detail or a change of pace. Hold through an action when the payoff needs time to read.
 - Music: trending-feel track at 0.12–0.2 volume, ducked; cut the hook and section changes on beats (get_beats).
 - End: no goodbye. End on the payoff or a loop back to the hook.`,
 

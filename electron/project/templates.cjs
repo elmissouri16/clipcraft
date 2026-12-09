@@ -5,6 +5,7 @@ const { nativeImage } = require('electron');
 const { randomUUID } = require('node:crypto');
 const { graphicPhotoInputs, graphicRecipe, photoInputKey, frozenGraphicRecipe } = require('../../shared/graphicPhotoInputs.mjs');
 const { graphicImageRefs } = require('../../shared/graphicImageRefs.mjs');
+const { SCENE3D_MODE, sceneModelIds } = require('../../shared/scene3d.mjs');
 const { isProjectDocument } = require('./projectfile.cjs');
 const { t } = require('../system/i18n.cjs');
 
@@ -63,6 +64,9 @@ function mediaUses(project, library) {
     if (graphic) {
       for (const inputs of [graphic.inputs, clip.graphicDraft?.inputs]) {
         for (const { id } of graphicImageRefs({ media: library }, inputs)) {
+          if (!uses.has(id)) uses.set(id, [{ audio: false }]);
+        }
+        if (graphic.renderer === SCENE3D_MODE) for (const id of sceneModelIds(inputs?.scene)) {
           if (!uses.has(id)) uses.set(id, [{ audio: false }]);
         }
       }

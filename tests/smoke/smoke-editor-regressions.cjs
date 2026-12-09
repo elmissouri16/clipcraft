@@ -83,9 +83,9 @@ module.exports = async (win, app, dir) => {
     check('Extension UI subscriptions avoid IPC listener warnings', listenerWarnings.length === 0);
 
     await q('window.alert = msg => {window.testAlert=msg}; window.confirm=()=>true; void 0');
-    const openFile = async () => {
+    const openFile = async (id = 'fixture') => {
       await q(`[...document.querySelectorAll('.home-action')].find(b=>b.textContent.trim()==='Open project').click()`);
-      await until('!!document.querySelector(".topbar") && window.__fve.rawProject().id==="fixture"');
+      await until(`!!document.querySelector('.topbar') && window.__fve.rawProject().id === ${JSON.stringify(id)}`);
       await q('document.querySelector(".welcome-go")?.click()');
     };
     await openFile();
@@ -240,6 +240,37 @@ module.exports = async (win, app, dir) => {
       && p.videoClips[0].out === trimmedOut && p.videoClips[1].out === trimmedOut);
     await undo();
     check('Undo removes only the duplicate', (await read()).videoClips.length === 2 && (await read()).videoClips[0].out === trimmedOut);
+
+    await home();
+    const offlineProject = path.join(dir, 'offline.clipcraft.json');
+    const missingMedia = (id, name, type) => ({ ...media, id, name, type, path: path.join(dir, 'old', name) });
+    const offlineClip = (id, mediaId, out = 1.5) => ({ id, mediaId, in: 0, out });
+    fs.writeFileSync(offlineProject, JSON.stringify({ ...fixture, id: 'offline-fixture', name: 'Missing timeline media',
+      media: [media, missingMedia('camera', 'Missing-camera.mp4', 'video'), missingMedia('image', 'Missing-image.png', 'image'),
+        missingMedia('sound', 'Missing-audio.wav', 'audio')],
+      videoClips: [offlineClip('camera-first', 'camera', 3), offlineClip('camera-repeat', 'camera'),
+        { id: 'gap', gap: true, in: 0, out: .5 }, offlineClip('online', 'm')],
+      overlayClips: [{ ...offlineClip('image-clip', 'image'), start: 0 }],
+      audioClips: [{ ...offlineClip('audio-clip', 'sound', .25), start: 0 }],
+    }));
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [offlineProject] });
+    await openFile('offline-fixture');
+    await until(`document.querySelectorAll('.clip.missing-media').length === 4 && !!document.querySelector('[data-sel-id="online"]')`);
+    const offlineClips = () => q(`[...document.querySelectorAll('.clip.missing-media')].map(clip => clip.dataset.selId).sort()`);
+    const missingIds = ['audio-clip', 'camera-first', 'camera-repeat', 'image-clip'];
+    assert.deepEqual(await offlineClips(), missingIds);
+    check('Opening a project marks each missing clip, including repeated sources and short audio', await q(`
+      [...document.querySelectorAll('.clip.missing-media')].every(clip => clip.querySelector('.clip-missing-badge svg')
+        && clip.title.startsWith('Missing media') && !clip.querySelector('.filmstrip, .clip-wave, .clip-bg'))`));
+    check('A missing clip keeps its source name in the tooltip', await q(`document.querySelector('[data-sel-id="camera-first"]').title.includes('Missing-camera.mp4')`));
+
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [video] });
+    await clipMenu('Locate…');
+    await until(`!document.querySelector('[data-sel-id="camera-first"]').classList.contains('missing-media')`);
+    check('Locating a clip clears both warnings for its source and leaves other warnings in place',
+      JSON.stringify(await offlineClips()) === JSON.stringify(['audio-clip', 'image-clip']));
+    await undo();
+    check('Undo shows the missing-media warnings again', JSON.stringify(await offlineClips()) === JSON.stringify(missingIds));
   } catch (error) {
     result.error = error.stack;
     try { result.editor = await q('({alert:window.testAlert,screen:document.body.innerText.slice(0,800),id:window.__fve?.rawProject().id})'); } catch {}

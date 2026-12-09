@@ -9,6 +9,8 @@
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const { execFile } = require('../system/childProcesses.cjs');
 const { GraphicImages, validateImages } = require('./images.cjs');
+const { SCENE3D_MODE, SCENE3D_VERSION, scene3dFrameCount } = require('../../shared/scene3d.mjs');
+const { normalizeScene3d, prepareModels } = require('./scene3d.cjs');
 
 const VERSION = 'graphics-1';
 const LIMITS = { code: 200000, inputs: 2 * 1024 * 1024, fonts: 3 * 1024 * 1024, seconds: 60, side: 4096 };
@@ -27,9 +29,12 @@ function encodeGraphicPreview(ffmpegPath, input, output, signal) {
 // Throws a message the agent can act on, or returns the normalized job.
 function validate(job) {
   const { code, inputs = {}, fonts = [], images = [], width, height, fps = 30, duration_sec } = job || {};
-  if (typeof code !== 'string' || !code.trim()) throw Error('code must be the graphic component source.');
-  if (code.length > LIMITS.code) throw Error(`The graphic code is too long (${code.length} characters; at most ${LIMITS.code}).`);
-  if (!/export\s+default/.test(code)) throw Error('The graphic must `export default function render({ frame, fps, width, height, inputs, kit })`.');
+  if (job?.renderer !== undefined && !['svg', SCENE3D_MODE].includes(job.renderer)) throw Error('Unknown graphics renderer.');
+  if (job?.renderer !== SCENE3D_MODE) {
+    if (typeof code !== 'string' || !code.trim()) throw Error('code must be the graphic component source.');
+    if (code.length > LIMITS.code) throw Error(`The graphic code is too long (${code.length} characters; at most ${LIMITS.code}).`);
+    if (!/export\s+default/.test(code)) throw Error('The graphic must `export default function render({ frame, fps, width, height, inputs, kit })`.');
+  }
   const inputText = JSON.stringify(inputs ?? {});
   if (inputs === null || typeof inputs !== 'object' || Array.isArray(inputs)) throw Error('inputs must be an object.');
   if (inputText.length > LIMITS.inputs) throw Error('inputs are too large (at most 2 MB).');
@@ -39,7 +44,10 @@ function validate(job) {
   if (!(Number.isFinite(fps) && fps >= 1 && fps <= 60)) throw Error('fps must be from 1 to 60.');
   if (!(Number.isFinite(duration_sec) && duration_sec >= 0.2 && duration_sec <= LIMITS.seconds)) throw Error(`duration_sec must be from 0.2 to ${LIMITS.seconds} seconds.`);
   // Even sizes keep the VP9 preview's 4:2:0 alpha exact.
-  return { code, inputs, fonts, images: validateImages(images), width: width + (width % 2), height: height + (height % 2), fps, frames: Math.max(1, Math.round(duration_sec * fps)) };
+  const size = { width: width + (width % 2), height: height + (height % 2), fps, frames: Math.max(1, Math.round(duration_sec * fps)) };
+  if (job.renderer === SCENE3D_MODE) return { ...size, renderer: SCENE3D_MODE,
+    frames: scene3dFrameCount(duration_sec, fps), inputs: { scene: normalizeScene3d(inputs.scene) }, models: job.models || [] };
+  return { code, inputs, fonts, images: validateImages(images), ...size };
 }
 
 // Automatic pruning targets this total. Active renders and graphics in use are protected,
@@ -83,6 +91,10 @@ class GraphicsService {
   // The library pictures a request names ([{ id, path }]) become data for the sandbox, shrunk to
   // the canvas. Already prepared pictures pass through. Resolves the request ready for validate().
   async prepare(request, { signal } = {}) {
+    if (request?.renderer === SCENE3D_MODE) {
+      const { inputs } = validate(request);
+      return { ...request, inputs, models: await prepareModels(inputs.scene, request.model_refs, signal) };
+    }
     const refs = request?.images;
     if (!refs?.length || refs.every((i) => i && typeof i.data === 'string')) return request;
     const side = Math.max(Number(request.width) || 0, Number(request.height) || 0);
@@ -142,6 +154,8 @@ class GraphicsService {
   clear() { this.sweepParts(); return this.prune({ all: true }); }
 
   key(job) {
+    if (job.renderer === SCENE3D_MODE) return sha(JSON.stringify([SCENE3D_VERSION, job.inputs, job.width, job.height,
+      job.fps, job.frames, job.models.map(({ id, digest }) => [id, digest])]));
     return sha(JSON.stringify([VERSION, job.code, job.inputs, job.fonts.map((f) => [f.family, f.weight, f.style, f.unicodeRange, sha(f.data)]), job.width, job.height, job.fps, job.frames,
       ...(job.images.length ? [job.images.map((i) => [i.id, i.type, i.width, i.height, sha(i.data)])] : [])])); // no pictures: the key graphics had before pictures existed
   }
@@ -160,6 +174,9 @@ class GraphicsService {
   async renderOnce(request, { signal, onProgress, sampleTimes, wantSamples, token }) {
     const job = validate(await this.prepare(request, { signal })), key = this.key(job), dir = path.join(this.root, key);
     signal.throwIfAborted();
+    if (job.renderer === SCENE3D_MODE && request.draft_key && request.draft_key !== key) {
+      throw Error('The 3D scene or a linked GLB changed since review. Preview it again.');
+    }
     this.active.get(token).key = key;
     const file = path.join(dir, 'graphic.mov'), preview = path.join(dir, 'preview.webm'), metaFile = path.join(dir, 'meta.json');
     let cached = fs.existsSync(file) && fs.existsSync(preview) && fs.existsSync(metaFile), stats;

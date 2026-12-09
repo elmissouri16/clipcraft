@@ -54,12 +54,24 @@ function createExternalAgents({ ipcMain, getWindow, settings, version, agentFram
       if (!contract && !(await waitReady())) return errorResult('ClipCraft is still starting. Retry in a moment.');
       validateToolCall ||= (await import(pathToFileURL(path.join(__dirname, '../../../shared/toolArguments.mjs')).href)).validateToolCall;
       const session = sessionOf(owner) || `external:${call.id}`;
-      const invoke = (name, args) => new Promise((resolve) => {
+      const invokeRenderer = (name, args, planApproval) => new Promise((resolve) => {
         if (call.signal.aborted) return resolve({ error: 'Stopped.', canceled: true });
-        pending.set(call.id, { resolve, progress: call.progress });
-        call.signal.addEventListener('abort', () => send('external:cancel', { callId: call.id }), { once: true });
-        send('external:call', { callId: call.id, name, args, client: owner?.client || null, session });
+        const abort = () => send('external:cancel', { callId: call.id });
+        pending.set(call.id, { resolve: (result) => { call.signal.removeEventListener('abort', abort); resolve(result); }, progress: call.progress });
+        call.signal.addEventListener('abort', abort, { once: true });
+        send('external:call', { callId: call.id, name, args, client: owner?.client || null, session, ...(planApproval ? { planApproval } : {}) });
       });
+      const invoke = async (name, args) => {
+        const draft = await invokeRenderer(name, args);
+        if (name !== 'approve_edit_plan' || !draft.approval_request) return draft;
+        const unavailable = { error: 'Approval could not be requested in this chat. Use Approve plan in ClipCraft’s Agent panel.', code: 'chat_approval_unavailable', approval_required: true };
+        if (!call.confirm) return unavailable;
+        let confirmed;
+        try { confirmed = await call.confirm(`Approve the pending ClipCraft edit plan for “${draft.project_name}”?\n\n${draft.goal}`); }
+        catch { return call.signal.aborted ? { error: 'Stopped.', canceled: true } : unavailable; }
+        if (!confirmed) return { error: 'The plan was not approved. Leave it pending unless the user asks for a revision.', code: 'plan_not_approved', approval_required: true };
+        return invokeRenderer(name, args, draft.approval_request);
+      };
       const caller = createToolCaller({ tools: contract.tools, aliases: contract.aliases, validateToolCall, report, invoke, agentFrames,
         ownerId: contents()?.id, requestId: session, provider: 'external', model: owner?.client?.name || '' });
       return caller(call.name, call.args);

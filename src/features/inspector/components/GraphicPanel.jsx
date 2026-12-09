@@ -11,6 +11,8 @@ import { graphicDataError } from '../../graphics/graphicData.js';
 import LibraryImagePicker from '../../library/components/LibraryImagePicker.jsx';
 import GraphicDataField from './GraphicDataField.jsx';
 import { t } from '../../../i18n/index.js';
+import { SCENE3D_MODE, normalizeScene3d, scene3dFrameCount } from '../../../../shared/scene3d.mjs';
+import Scene3dFields from './Scene3dFields.jsx';
 
 function JsonField({ value, onChange, onValidity, label }) {
   const [text, setText] = useState(() => JSON.stringify(value, null, 1));
@@ -21,12 +23,15 @@ function JsonField({ value, onChange, onValidity, label }) {
 
 export default function GraphicPanel({ clip, media, project, track, dispatch }) {
   const g = media.graphic, schema = g.schema && typeof g.schema === 'object' ? g.schema : null;
+  const three = g.renderer === SCENE3D_MODE;
+  const sourceDuration = three ? clip.graphicDraft?.duration_sec ?? media.duration : clipLen(clip);
   const current = useMemo(() => ({ ...graphicInputDefaults(schema), ...(g.inputs || {}) }), [schema, g.inputs]);
   const [draft, setDraft] = useState(clip.graphicDraft?.inputs || current);
-  const [duration, setDuration] = useState(() => Math.round(clipLen(clip) * 100) / 100);
+  const [duration, setDuration] = useState(() => three ? sourceDuration : Math.round(clipLen(clip) * 100) / 100);
   const [status, setStatus] = useState(() => graphicEdits.status(clip.id));
   const [invalidInputs, setInvalidInputs] = useState({});
   const dataValidation = useRef(new Map());
+  const pendingModel = useRef(null);
   const [resetKey, setResetKey] = useState(0);
   const editing = useRef({ active: false, dragging: false, own: clip.graphicDraft });
   const lastMedia = useRef(media.id);
@@ -36,12 +41,15 @@ export default function GraphicPanel({ clip, media, project, track, dispatch }) 
   useEffect(() => graphicEdits.subscribe(() => setStatus(graphicEdits.status(clip.id))), [clip.id]);
   useEffect(() => {
     if (clip.graphicDraft === editing.current.own && lastMedia.current === media.id) return;
+    const fps = project.fps || 30;
+    const ownDuration = editing.current.own?.duration_sec;
     const ownBake = editing.current.own && !clip.graphicDraft && JSON.stringify(editing.current.own.inputs) === JSON.stringify(current)
-      && Math.abs(editing.current.own.duration_sec - clipLen(clip)) < .005;
+      && Math.abs((three ? scene3dFrameCount(ownDuration, fps) / fps : ownDuration) - sourceDuration) < .005;
     lastMedia.current = media.id;
     editing.current.own = clip.graphicDraft;
     if (ownBake) return; // preserve focus and unfinished local input when the cache catches up
-    setDraft(clip.graphicDraft?.inputs || current); setDuration(Math.round(clipLen(clip) * 100) / 100); setInvalidInputs({}); setResetKey(n => n + 1);
+    pendingModel.current = null;
+    setDraft(clip.graphicDraft?.inputs || current); setDuration(three ? sourceDuration : Math.round(clipLen(clip) * 100) / 100); setInvalidInputs({}); setResetKey(n => n + 1);
   }, [clip.graphicDraft, media.id]);
   useEffect(() => {
     const up = () => { if (editing.current.dragging) { editing.current.dragging = false; finish(); } };
@@ -56,6 +64,11 @@ export default function GraphicPanel({ clip, media, project, track, dispatch }) 
   const keySet = new Set(keys);
   for (const key of dataValidation.current.keys()) if (!keySet.has(key)) dataValidation.current.delete(key);
   const errors = Object.fromEntries(keys.map(key => {
+    if (three && key === 'scene') {
+      if (invalidInputs[key]) return [key, t('graphic.enter_valid_json')];
+      try { normalizeScene3d(draft.scene); return [key, '']; }
+      catch (error) { return [key, error.message]; }
+    }
     let error;
     if (adaptive(key)) {
       const cached = dataValidation.current.get(key), declaration = schema?.[key];
@@ -65,7 +78,10 @@ export default function GraphicPanel({ clip, media, project, track, dispatch }) 
     return [key, invalidInputs[key] || error];
   }));
   const invalid = Object.values(errors).some(Boolean);
-  const validDuration = duration >= .2 && duration * (clip.speed || 1) >= .2 && duration * (clip.speed || 1) <= 60;
+  const fps = project.fps || 30;
+  const bakedDuration = three ? scene3dFrameCount(duration, fps) / fps : null;
+  const validDuration = three ? duration >= .2 && duration <= 60 && bakedDuration > clip.in
+    : duration >= .2 && duration * (clip.speed || 1) >= .2 && duration * (clip.speed || 1) <= 60;
   const groups = new Map();
   for (const key of keys) { const group = fields[key].group; if (!groups.has(group)) groups.set(group, []); groups.get(group).push(key); }
 
@@ -73,15 +89,26 @@ export default function GraphicPanel({ clip, media, project, track, dispatch }) 
   useEffect(() => {
     if (!editing.current.active || invalid || !validDuration) return;
     const previous = clip.graphicDraft;
-    if (inputKey === JSON.stringify(previous?.inputs || current) && Math.abs(duration - clipLen(clip)) < .005) return;
+    if (inputKey === JSON.stringify(previous?.inputs || current) && Math.abs(duration - sourceDuration) < .005) return;
     const graphicDraft = { inputs: draft, duration_sec: duration };
     editing.current.own = graphicDraft;
-    dispatch({ type: 'batch', actions: [{ type: 'update', track, id: clip.id, patch: { graphicDraft, in: 0, out: duration * (clip.speed || 1) } },
-      ...(track === 'overlay' ? [{ type: 'extendVideoTo', end: clip.start + duration, gapId: uid() }] : [])] });
+    const priorBakedDuration = three ? scene3dFrameCount(sourceDuration, fps) / fps : null;
+    const range = three ? { in: clip.in, out: clip.out >= priorBakedDuration - 1e-6 ? bakedDuration : Math.min(bakedDuration, clip.out) }
+      : { in: 0, out: duration * (clip.speed || 1) };
+    const model = pendingModel.current;
+    pendingModel.current = null;
+    const clipDuration = three ? (range.out - range.in) / (clip.speed || 1) : duration;
+    dispatch({ type: 'batch', actions: [
+      ...(model && draft.scene.objects.some(obj => obj.model_id === model.id) ? [{ type: 'addMedia', items: [model] }] : []),
+      { type: 'update', track, id: clip.id, patch: { graphicDraft, ...range } },
+      ...(track === 'overlay' ? [{ type: 'extendVideoTo', end: clip.start + clipDuration, gapId: uid() }] : [])] });
   }, [inputKey, duration, invalid]);
   const field = (key) => {
     const value = draft[key], spec = fields[key], { type: kind, label, min, max, step } = spec;
     const set = (v) => { changed(); setDraft((d) => ({ ...d, [key]: v })); };
+    if (three && key === 'scene') return <Scene3dFields key={resetKey} scene={value} project={project} duration={duration}
+      onChange={(scene, model) => { if (model) pendingModel.current = model; set(scene); }}
+      onValidity={valid => setInvalidInputs(old => ({ ...old, [key]: !valid }))} />;
     const numeric = (e) => e.target.value === '' ? '' : Number(e.target.value);
     const number = (n, change, name = label) => <input type="number" min={min} max={max} step={step} aria-label={name} aria-invalid={!!errors[key]} value={n ?? ''} onChange={(e) => change(numeric(e))} />;
     if (adaptive(key)) return <GraphicDataField key={resetKey} value={value} declaration={schema?.[key]} label={label} media={project.media} advanced={structured(key)} onChange={set}
@@ -116,12 +143,12 @@ export default function GraphicPanel({ clip, media, project, track, dispatch }) 
         </div>)}
       </fieldset>)}
       <label className="graphic-field"><span>{t('graphic.duration_s')}</span>
-        <input type="number" min={Math.max(.2, .2 / (clip.speed || 1))} max={60 / (clip.speed || 1)} step="0.1" aria-label={t('graphic.graphic_duration')} value={duration} onChange={(e) => { changed(); setDuration(Number(e.target.value)); }} /></label>
+        <input type="number" min={three ? Math.max(.2, clip.in) : Math.max(.2, .2 / (clip.speed || 1))} max={three ? 60 : 60 / (clip.speed || 1)} step="0.1" aria-label={t('graphic.graphic_duration')} value={duration} onChange={(e) => { changed(); setDuration(Number(e.target.value)); }} /></label>
       {!validDuration && <p className="graphic-error" role="alert">{t('graphic.choose_a_duration_within_the_supported_ran')}</p>}
       {(status.error || status.previewError) && <p className="graphic-error" role="alert">{status.error || status.previewError}</p>}
       <div className="graphic-actions">
         {status.error && <button type="button" className="btn btn-sm" onClick={() => graphicEdits.retry(clip.id)}><RefreshCw size={13} /> {t('graphic.retry_update')}</button>}
-        <button type="button" className="btn btn-sm" onClick={() => { changed(); setDraft({ ...current, ...graphicInputDefaults(schema) }); setInvalidInputs({}); setResetKey((n) => n + 1); }}><RotateCcw size={13} /> {t('hsl-curves.reset')}</button>
+        <button type="button" className="btn btn-sm" onClick={() => { changed(); pendingModel.current = null; setDraft({ ...current, ...graphicInputDefaults(schema) }); setInvalidInputs({}); setResetKey((n) => n + 1); }}><RotateCcw size={13} /> {t('hsl-curves.reset')}</button>
       </div>
       <small className="dim graphic-status" role="status">{invalid ? t('graphic.fix_the_highlighted_fields_to_apply') : status.pending ? t('graphic.live_preview_preparing_full_quality') : t('graphic.up_to_date')}</small>
     </div>

@@ -13,8 +13,9 @@ import { newChatSession, normalizeChatSessions, snapshotChatSessions } from "../
 import { compactSavedContents } from "../context.js";
 import ToolActivityRow from './ToolActivityRow.jsx';
 import EditPlanCard from './EditPlanCard.jsx';
-import ChapterRoughCuts from './ChapterRoughCuts.jsx';
-import { chapterRoughCuts, editorialPlanView } from '../../../../shared/editorialPlan.mjs';
+import EditorialStyles from './EditorialStyles.jsx';
+import ChapterRoughCuts, { BeatRevisionPreview } from './ChapterRoughCuts.jsx';
+import { chapterRoughCuts, editorialPlanView, editorialTimelineSignature } from '../../../../shared/editorialPlan.mjs';
 import VideoClipPicks from './VideoClipPicks.jsx';
 import MessageQueue from './MessageQueue.jsx';
 import ImageAttachments from './ImageAttachments.jsx';
@@ -23,7 +24,7 @@ import { MAX_CHAT_VIDEOS, isVideoFile, videoMessagePart } from '../videoAttachme
 import { MAX_CHAT_IMAGES, imageMessageParts, normalizeChatImages } from '../imageAttachments.js';
 import { webSourceUrl } from "../../../../shared/webSource.mjs";
 import { t, tn, rich, formatNumber } from '../../../i18n/index.js';
-import { planChapterCutPlacement } from '../../../state/store.js';
+import { planBeatRevision, planChapterCutPlacement } from '../../../state/store.js';
 
 // Quick actions on the empty state, grouped by what they do; each sends its text as-is. The text is
 // the user's message to the model, so it stays English; only the group label is panel text.
@@ -560,6 +561,8 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
 
   const savedPlanProject = getProject();
   const { approved: approvedEditPlan, proposal: editProposal, chapters } = useMemo(() => editorialPlanView(savedPlanProject), [savedPlanProject]);
+  const beatRevision = savedPlanProject.editorialPlan?.beat_revision;
+  const beatRevisionSignature = useMemo(() => beatRevision && editorialTimelineSignature(savedPlanProject), [beatRevision, savedPlanProject]);
   const resolvingPlan = useRef(false);
   const [savingEditorialDecision, setSavingEditorialDecision] = useState(false);
   const setEditorialDecisionPending = pending => {
@@ -604,6 +607,21 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
     } finally {
       setEditorialDecisionPending(false);
     }
+  };
+  const applyBeatRevision = async id => {
+    const p = getProject(), saved = p.editorialPlan?.beat_revision;
+    if (busy || preparing || resolvingPlan.current || app.getAgentEdit?.() || saved?.id !== id) return;
+    setEditorialDecisionPending(true);
+    try {
+      const { project: draft, cue_sec } = planBeatRevision(p, saved);
+      dispatch({ type: 'applyBeatRevision', projectId: p.id, id });
+      await settle();
+      if (!isCurrent()) return;
+      if (editorialTimelineSignature(getProject()) !== editorialTimelineSignature(draft)) throw Error(t('plan.beat_revision_stale'));
+      app.seekTimeline?.(cue_sec);
+      setContextError('');
+    } catch (error) { if (isCurrent()) setContextError(error.message); }
+    finally { setEditorialDecisionPending(false); }
   };
   const resolvePlan = async (approve) => {
     const p = getProject();
@@ -654,6 +672,9 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
           </div>}
 
           <div className="pilot-list" ref={listRef} onScroll={event=>{const e=event.currentTarget;followLatest.current=e.scrollHeight-e.scrollTop-e.clientHeight<80;setAwayFromLatest(!followLatest.current);}}>
+            {app.setEditorialMode && <EditorialStyles key={savedPlanProject.id} project={savedPlanProject} approved={approvedEditPlan?.plan}
+              disabled={busy || preparing || !!app.getAgentEdit?.()}
+              onSelect={editorialStyle => dispatch({ type: 'setProject', patch: { editorialStyle } })} />}
             {config && !config.ready && !session.external && (
               <div className="pilot-callout">
                 <b>{t('pilot.connect_an_ai_first')}</b>
@@ -709,7 +730,7 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
                     })()}
                     {(() => {
                       const plan = m.steps?.findLast?.(s => s.name === 'propose_edit_plan' && s.status === 'done' && s.activity?.plan);
-                      return plan && !savedPlanProject.editorialPlan ? <EditPlanCard plan={plan.activity.plan} /> : null;
+                      return plan && !savedPlanProject.editorialPlan ? <EditPlanCard plan={plan.activity.plan} mediaNames={mediaNames} /> : null;
                     })()}
                     {m.text && <div className="bubble" dir="auto"><Rich text={m.text} /></div>}
                     {m.tokenUsage?.inputTokens > 0 && (
@@ -744,12 +765,16 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
             ))}
             {approvedEditPlan && <details className="pilot-saved-plan">
               <summary>{t('plan.approved_plan')}</summary>
-              <EditPlanCard label="plan.approved_plan" plan={{ ...approvedEditPlan.plan, story: chapters }} />
+              <EditPlanCard label="plan.approved_plan" plan={{ ...approvedEditPlan.plan, story: chapters }} mediaNames={mediaNames} />
             </details>}
             {comparisons.map(({ chapter, cuts }) => <ChapterRoughCuts key={chapter.chapter_id + ':' + (cuts.comparison?.id || '')}
               chapter={chapter} cuts={cuts} mediaNames={mediaNames} disabled={busy || preparing || savingEditorialDecision || !!editProposal || !!app.getAgentEdit?.()}
               onChoose={chooseRoughCut} onApply={variantId => applyRoughCut(chapter.chapter_id, variantId)} />)}
-            {editProposal && <EditPlanCard label="plan.proposed_edit_plan" plan={editProposal.plan}
+            {beatRevision && <BeatRevisionPreview key={beatRevision.id} revision={beatRevision} stale={beatRevision.signature !== beatRevisionSignature}
+              applied={beatRevision.result_signature === beatRevisionSignature}
+              disabled={busy || preparing || savingEditorialDecision || !!editProposal || !!app.getAgentEdit?.()}
+              onApply={() => applyBeatRevision(beatRevision.id)} />}
+            {editProposal && <EditPlanCard label="plan.proposed_edit_plan" plan={editProposal.plan} mediaNames={mediaNames}
               notice={editProposal.stale ? t('plan.proposal_stale') : undefined} actionable={!busy && !preparing && !savingEditorialDecision}
               onApprove={editProposal.stale ? undefined : () => resolvePlan(true)}
               onChange={!holder && !session.external ? () => { setInput('Change the plan: ');requestAnimationFrame(() => inputRef.current?.focus()); } : undefined}

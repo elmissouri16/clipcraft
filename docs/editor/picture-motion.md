@@ -37,3 +37,19 @@ For a look applied to a shot, open the [Effects library in the same demo](../scr
 ## Edit a generated graphic
 
 A CraftAI motion graphic becomes a transparent overlay. Select it and open the **Graphic** inspector to edit its exposed text, images, data or timing. A valid change previews in the editor while a full-quality render prepares. Export waits for the current render. [Motion graphics inputs and rendering](../design/motion-graphics.md)
+
+### Create a 3D scene
+
+Ask CraftAI to create a 3D graphic. For example, “Make a blue 3D ball fall and bounce off a platform, with the camera orbiting for three seconds” or “Animate an orange car accelerating over a ramp, steering left and braking.” The 3D overlay can sit over footage or alongside SVG graphics on the timeline.
+
+Select the overlay and open **Graphic** to edit the camera, lighting, gravity, objects or driving cues. **Import or relink GLB** replaces the selected object with an embedded model. Use a local, uncompressed GLB 2.0 file with its geometry and PNG or JPEG textures inside the file. Clips can contain one simulated car. **Advanced scene JSON** exposes the complete editable scene.
+
+Use **Preview model** to check the imported model's orientation. For animated models, select a named clip and set its source range, speed, and loop behavior. **Camera keyframes** animate the camera position, target and field of view. **Follow object** moves the camera with the selected object's scene position. Choose **Studio** or **Outdoor** lighting for reflections and turn on **Shadows** when the graphic needs contact shadows.
+
+To let CraftAI find models, install and trust a 3D asset source in **Settings → Plugins**. The optional [Poly Haven plugin](../design/plugin-poly-haven.md) searches CC0 models and embeds the geometry and textures in a local GLB. Ask CraftAI to find a particular object and use it in a 3D scene. The imported model is saved with the project, and the provider does not need to stay enabled to reopen or export the scene.
+
+CraftAI can also import a local GLB using its file path or the media file picker. It adds the model to the library and can use it immediately in an editable 3D scene.
+
+For car scenes, set front and rear tire grip, then add timed steering and handbrake cues. For a 3D request in CraftAI, the draft contact sheet shows the proposed scene over your timeline before it is rendered and placed.
+
+Export an editable project bundle to take any GLBs referenced by the project with you.

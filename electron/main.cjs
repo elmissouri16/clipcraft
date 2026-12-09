@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, clipboard, dialog, shell, net, nativeImage, powerSaveBlocker, Menu, screen, protocol } = require('electron');
+const { app, BrowserWindow, ClipboardItem, ipcMain, clipboard, dialog, shell, net, nativeImage, powerSaveBlocker, Menu, screen, protocol } = require('electron');
 const { pathToFileURL } = require('node:url');
 const { trustRenderer, allowsApplicationIpc } = require('./system/windowSecurity.cjs');
 
@@ -751,7 +751,8 @@ ipcMain.handle('agent:exportBegin', (event, req = {}) => {
     controller.signal.addEventListener('abort', () => stopExportWork(), { once: true });
     event.sender.once('destroyed', destroyed);
     agentRequests.set(key, controller);frameDirs.add(target.frameDir);
-    agentExportTargets.set(target.frameDir, { ...target, key, controller, sender: event.sender, destroyed });
+    agentExportTargets.set(target.frameDir, { ...target, key, controller, sender: event.sender, destroyed,
+      chapterPreview: req.kind === 'review' && req.chapter_preview === true });
     return target;
   } catch (error) { return { error: error.message }; }
 });
@@ -1019,7 +1020,7 @@ ipcMain.handle('export:run', async (event, projectIn, target, textFrames, range)
         }
         const requestedStart = owned.timelineStart || 0;
         const frameStart = Math.floor(requestedStart * probe.fps + Number.EPSILON * Math.max(1, requestedStart * probe.fps));
-        agentExportOutputs.set(target.file, { owner: event.sender.id, requestId: owned.requestId, revision: owned.revision, kind: owned.kind, timelineStart: frameStart / probe.fps,
+        agentExportOutputs.set(target.file, { owner: event.sender.id, requestId: owned.requestId, revision: owned.revision, kind: owned.kind, chapterPreview: owned.chapterPreview, timelineStart: frameStart / probe.fps,
           metadata, graphics, fingerprint: fileFingerprint(target.file) });
       }
       while (agentExportOutputs.size > 64) agentExportOutputs.delete(agentExportOutputs.keys().next().value);
@@ -1830,7 +1831,7 @@ ipcMain.handle('preview:copyAnnotationImage', (event, bytes) => {
   }
   const image = nativeImage.createFromBuffer(png);
   if (image.isEmpty()) throw Error('Could not decode the annotation image.');
-  clipboard.writeImage(image);
+  return clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]);
 });
 const {AgentFrames}=require("./agents/agentFrames.cjs");
 const agentFrames = new AgentFrames((plan, signal) => timelineCapture.capture(plan, signal));
@@ -1984,7 +1985,7 @@ ipcMain.handle('agent:annotateScene',async(event,req)=>{
     const frames=agentFrames.evidence(event.sender.id,req.frame_ids,evidenceScope(req));
     if(frames.some(f=>f.source==='timeline'||f.media_id!==media.id||f.fingerprint!==index.fingerprint||f.source_time_sec<shot.start_sec||(!(['image'].includes(media.type))&&f.source_time_sec>=shot.end_sec)))throw new Error('Evidence must show the same source shot and current source file.');
     const active=settings.getActive();
-    return {shot:sceneAnalysis.annotate(req.analysis_id,req.shot_id,{description:req.description,tags:req.tags,evidence:frames.map(f=>({source_time_sec:f.source_time_sec,image_hash:f.image_hash,source_fingerprint:f.fingerprint})),provider:frames[0].presentedProvider||active.provider,model:frames[0].presentedModel||active.model})};
+    return {shot:sceneAnalysis.annotate(req.analysis_id,req.shot_id,{description:req.description,tags:req.tags,action:req.action,evidence:frames.map(f=>({source_time_sec:f.source_time_sec,image_hash:f.image_hash,source_fingerprint:f.fingerprint})),provider:frames[0].presentedProvider||active.provider,model:frames[0].presentedModel||active.model})};
   }catch(error){return {error:error.message};}
 });
 ipcMain.handle('agent:step', async (event, req) => {
@@ -2080,14 +2081,18 @@ ipcMain.handle('agent:runNative', async (event, req) => {
     const { tools, aliases } = require('./agents/contract.cjs').wireTools(declarations);
     job.cfg = cfg;
     job.declarations = declarations;job.invokeAnalysis = (name, args, scope) => invoke(name, args, scope);
-    job.report = require('./agents/runReport.cjs').createRunReport({ dir:crashDir(), provider:cfg.provider, model:cfg.model, webResearch:require('./agents/research.cjs').enabled(cfg), subagents:cfg.subagents, subagentConcurrency:cfg.subagentConcurrency });
+    const measureTokenPhases = process.env.FVE_SMOKE_MODE === 'agent-eval' && cfg.provider === 'codex-sdk';
+    job.report = require('./agents/runReport.cjs').createRunReport({ dir:crashDir(), provider:cfg.provider, model:cfg.model, webResearch:require('./agents/research.cjs').enabled(cfg), subagents:cfg.subagents, subagentConcurrency:cfg.subagentConcurrency, measureTokenPhases });
     const attached = await chatImages.native(req.prompt, req.history, req.chatImageIds || []);
     const result = await localAgents.runEditorNative(cfg, {
       sessionKey:`${event.sender.id}:${req.sessionKey}`, tools, system:req.system, context:typeof req.context === 'string' ? req.context.slice(0, 4000) : '', ...attached,
       signal:job.controller.signal,
+      ...(measureTokenPhases ? { onUsageCheckpoint: (usage, name, args) => {
+        if (!name || aliases.has(name) && !validateToolCall({ name, args }, tools)) job.report.usageCheckpoint(usage, aliases.get(name), args);
+      } } : {}),
       onSearch:search=>{if(!event.sender.isDestroyed())event.sender.send('agent:nativeProgress',{requestId:req.requestId,event:{type:'tool',id:`native-web-${search.id}`,name:'web_search',label:search.query?`Searching web: ${search.query}`:'Searching the web',status:search.status}});},
       onTool:require('./agents/toolResult.cjs').createToolCaller({ tools, aliases, validateToolCall, report:job.report, invoke, agentFrames,
-        ownerId:event.sender.id, requestId:req.requestId, provider:cfg.provider, model:cfg.model, checkAbort:()=>checkAbort(job.controller.signal) }),
+        ownerId:event.sender.id, requestId:req.requestId, provider:cfg.provider, model:cfg.model, compactVision:true, checkAbort:()=>checkAbort(job.controller.signal) }),
       isComplete:async()=>await invoke('__native_status',{}),
       onToolTimeout: name => {
         job.failure = { code: 'edit_timeout', error: `The assistant tool ${name} timed out. Its request was stopped to prevent late changes. Completed edits were kept.` };
@@ -2231,7 +2236,7 @@ ipcMain.handle('agent:fileJob', (event, req = {}) => withAgentJob(event, req.req
     choosePaths: async pick => {
       const result = await dialog.showOpenDialog(win, { title: pick === 'folder' ? i18n.t('main.choose_media_folder_for_craftai') : i18n.t('main.choose_media_for_craftai'),
         properties: pick === 'folder' ? ['openDirectory'] : ['openFile', 'multiSelections'],
-        ...(pick === 'folder' ? {} : { filters: [{ name: i18n.t('app.media'), extensions: [...VIDEO_EXT, ...AUDIO_EXT, ...IMAGE_EXT] }] }),
+        ...(pick === 'folder' ? {} : { filters: [{ name: i18n.t('app.media'), extensions: [...VIDEO_EXT, ...AUDIO_EXT, ...IMAGE_EXT, 'glb'] }] }),
       });
       return result.canceled ? [] : result.filePaths;
     },
@@ -2239,14 +2244,19 @@ ipcMain.handle('agent:fileJob', (event, req = {}) => withAgentJob(event, req.req
 
 ipcMain.handle('agent:reviewRendered', (event, req = {}) => withAgentJob(event, req.requestId, async signal => {
   const output = agentExportOutputs.get(req.file);
-  if (!output || output.owner !== event.sender.id || output.requestId !== req.requestId || output.revision !== req.revision) throw Error('Review requires a rendered output from this editor request and revision.');
+  // External read-only calls can each have a new transaction. Only editor-owned
+  // chapter previews can be sampled again across those transactions.
+  if (!output || output.owner !== event.sender.id || output.revision !== req.revision ||
+    (output.requestId !== req.requestId && !output.chapterPreview)) throw Error('Review requires a rendered output from this editor request and revision.');
   if (output.fingerprint !== fileFingerprint(req.file)) throw Error('The rendered file changed before review. Render the section again.');
   const result = await require('./agents/renderReview.cjs').inspectRenderedVideo(req.file, {
     signal, sampleTimes: req.sample_times, sampleFullFile: output.kind === 'export',
+    chapterSamples: req.chapter_samples === true && output.kind === 'review',
   });
   if (output.fingerprint !== fileFingerprint(req.file)) throw Error('The rendered file changed during review.');
   const frames = result.frames.map(frame => agentFrames.addRendered(event.sender.id, frame.bytes, {
     revision: req.revision, time_sec: output.timelineStart + frame.render_time_sec, render_time_sec: frame.render_time_sec,
+    width: frame.width, height: frame.height,
     label: `Encoded section image at timeline ${output.timelineStart + frame.render_time_sec}s; sampled still, not continuous playback or audio.`,
   }));
   return { ...result, frames, revision: req.revision, semantic_audio_review: false, continuous_semantic_video_review: false };
@@ -2273,7 +2283,7 @@ const graphics = () => graphicsService ||= new (require('./graphics/service.cjs'
 });
 ipcMain.handle('agent:renderGraphic', (event, req = {}) => withAgentJob(event, req.requestId, async signal => {
   let last = 0;
-  const result = await graphics().render(req, { signal, sampleTimes: req.sample_times_sec, onProgress: (done, total) => {
+  const result = await graphics().render(req, { signal, sampleTimes: req.sample_times_sec, samples: req.renderer !== 'three' || req.samples !== false, onProgress: (done, total) => {
     const now = Date.now(); if ((now - last < 150 && done < total) || event.sender.isDestroyed()) return; last = now;
     event.sender.send('agent:graphicProgress', { requestId: req.requestId, done, total });
   } });
@@ -2282,6 +2292,21 @@ ipcMain.handle('agent:renderGraphic', (event, req = {}) => withAgentJob(event, r
     label: `Graphic frame at ${sample.time_sec}s of the graphic (timeline ${Math.round((start + sample.time_sec) * 1000) / 1000}s), drawn over neutral grey: grey is transparent.` }));
   const { samples, media, ...rest } = result;
   return { ok: true, ...rest, media: { ...media, path: result.file }, frames };
+}));
+
+ipcMain.handle('agent:preview3dGraphic', (event, req = {}) => withAgentJob(event, req.requestId, async signal => {
+  const { validate } = require('./graphics/service.cjs');
+  const project = req.project;
+  const job = validate(await graphics().prepare({ ...req, renderer: 'three', width: project?.width, height: project?.height,
+    fps: project?.fps }, { signal }));
+  const samples = await require('./graphics/reviewScene3d.cjs').reviewScene3d({ job, request: req, project,
+    root: mediaCacheDir(), capture: (plan, abort) => timelineCapture.capture(plan, abort), signal });
+  const frames = samples.map(({ bytes, time, at, width, height }) => agentFrames.addRendered(event.sender.id, bytes, {
+    revision: req.revision, render_time_sec: time, time_sec: at, width, height,
+    label: `3D draft composed over the timeline at ${at.toFixed(3)}s (3D source time ${time.toFixed(3)}s).`,
+  }));
+  return { ok: true, frames, draft_key: graphics().key(job), framing_warnings: samples.flatMap(({ warnings, time }) =>
+    warnings.map(warning => ({ time_sec: Math.round(time * 1000) / 1000, ...warning }))) };
 }));
 
 ipcMain.handle('graphics:renderStill', (event, req = {}) => withAgentJob(event, req.agent ? req.requestId : undefined, async signal => {
@@ -2310,28 +2335,67 @@ ipcMain.handle('graphics:renderStill', (event, req = {}) => withAgentJob(event, 
 // The editor re-rendering a graphic (inspector fields, a new canvas size, missing cached files): the
 // same sandbox and cache, no sample frames. One render per window at a time; a newer one replaces it.
 const graphicJobs = new Map();
+ipcMain.handle('graphics:pickModel', async (event) => {
+  if (event.sender !== win?.webContents) throw Error('Choose a 3D model inside the editor.');
+  const result = await dialog.showOpenDialog(win, {
+    title: 'Choose a 3D model', properties: ['openFile'], filters: [{ name: 'glTF binary', extensions: ['glb'] }],
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  const file = result.filePaths[0];
+  try {
+    const { size, animations } = await require('./graphics/scene3d.cjs').inspectModel(file);
+    return { id: require('node:crypto').randomUUID(), type: 'model', path: file, name: path.basename(file), size, animations };
+  } catch (error) { return { error: error.message }; }
+});
+ipcMain.handle('graphics:inspectModel', async (event, req = {}) => {
+  if (event.sender !== win?.webContents) return { error: 'Model inspection is only available in the editor.' };
+  try {
+    const { animations, bytes } = await require('./graphics/scene3d.cjs').inspectModel(req.path);
+    if (!req.preview) return { ok: true, animations };
+    const job = require('./graphics/service.cjs').validate({ renderer: 'three', width: 420, height: 320, fps: 24, duration_sec: 1,
+      models: [{ id: 'asset', bytes }], inputs: { scene: {
+        camera: { position: [3.15, 2.05, 4.25], target: [0, 0, 0], fov: 33 },
+        light: { environment: 'studio' },
+        objects: [{ id: 'asset', shape: 'model', model_id: 'asset', rotation: req.rotation, size: [2.1, 2.1, 2.1], animation: { clip: null } }],
+      } } });
+    const png = await require('./graphics/render.cjs').renderGraphicStill(job, 0);
+    return { ok: true, animations, image: `data:image/png;base64,${png.toString('base64')}` };
+  } catch (error) { return { error: error.message }; }
+});
 ipcMain.handle('graphics:cancelRender', (event, requestId) => {
   graphicJobs.get(`${event.sender.id}:${String(requestId).slice(0, 80)}`)?.abort();
 });
 const liveGraphics = new Map();
+const closeLiveGraphic = live => {
+  live?.controller.abort();
+  live?.renderer?.close();
+};
 ipcMain.handle('graphics:liveOpen', async (event, req = {}) => {
   const owner = String(req.owner || '').slice(0, 120), id = event.sender.id, key = `${id}:${owner}`;
   if (!owner) return { error: 'Missing live graphic owner.' };
+  closeLiveGraphic(liveGraphics.get(key));
+  const live = { owner, controller: new AbortController() };
+  liveGraphics.set(key, live);
+  if (!event.sender.__liveGraphicCleanup) {
+    event.sender.__liveGraphicCleanup = true;
+    event.sender.once('destroyed', () => {
+      for (const [key, live] of liveGraphics) if (key.startsWith(`${id}:`)) { closeLiveGraphic(live); liveGraphics.delete(key); }
+    });
+  }
   try {
-    const job = require('./graphics/service.cjs').validate(await graphics().prepare(req));
-    liveGraphics.get(key)?.renderer.close();
-    const renderer = require('./graphics/render.cjs').createLiveGraphic(job);
-    liveGraphics.set(key, { owner, renderer });
-    if (!event.sender.__liveGraphicCleanup) {
-      event.sender.__liveGraphicCleanup = true;
-      event.sender.once('destroyed', () => { for (const [key, live] of liveGraphics) if (key.startsWith(`${id}:`)) { live.renderer.close(); liveGraphics.delete(key); } });
-    }
+    const { signal } = live.controller;
+    const job = require('./graphics/service.cjs').validate(await graphics().prepare(req, { signal }));
+    signal.throwIfAborted();
+    live.renderer = require('./graphics/render.cjs').createRecoverableGraphic(job);
     return { ok: true };
-  } catch (error) { return { error: error.message }; }
+  } catch (error) {
+    if (liveGraphics.get(key) === live) liveGraphics.delete(key);
+    return { error: error.message };
+  }
 });
 ipcMain.handle('graphics:liveDraw', async (event, req = {}) => {
   const live = liveGraphics.get(`${event.sender.id}:${String(req.owner || '').slice(0, 120)}`);
-  if (!live || req.owner !== live.owner) return { error: 'Live graphic preview closed.' };
+  if (!live?.renderer || req.owner !== live.owner) return { error: 'Live graphic preview closed.' };
   if (!Number.isInteger(req.frame) || !Number.isInteger(req.frames) || req.frames < 1 || req.frames > 3600 || req.frame < 0 || req.frame >= req.frames
     || !req.inputs || typeof req.inputs !== 'object' || Array.isArray(req.inputs) || JSON.stringify(req.inputs).length > 2 * 1024 * 1024) return { error: 'Invalid live graphic frame.' };
   try { return { ok: true, ...await live.renderer.frame({ frame: req.frame, frames: req.frames, inputs: req.inputs, side: Math.min(960, Math.max(160, Number(req.side) || 960)) }) }; }
@@ -2339,7 +2403,7 @@ ipcMain.handle('graphics:liveDraw', async (event, req = {}) => {
 });
 ipcMain.handle('graphics:liveClose', (event, owner) => {
   const key = `${event.sender.id}:${String(owner || '').slice(0, 120)}`, live = liveGraphics.get(key);
-  if (live?.owner === owner) { live.renderer.close(); liveGraphics.delete(key); }
+  if (live?.owner === owner) { closeLiveGraphic(live); liveGraphics.delete(key); }
 });
 ipcMain.handle('graphics:render', async (event, req = {}) => {
   // One render per window and purpose (the inspector, each automatic re-render): a newer one replaces it.

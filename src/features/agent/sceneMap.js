@@ -25,6 +25,7 @@ export function projectScenes(project, indexes, { scope = 'timeline', clip_ids, 
         source_start_sec: staticImage ? 0 : a, source_end_sec: staticImage ? 0 : b, start_sec: from, end_sec: to,
         static: staticImage, disabled: !!clip?.disabled, hidden: !!state.hidden, eligible_for_display: !clip?.disabled && !state.hidden,
         ...(transition ? { transition_in: transition } : {}), ...(shot.observation ? { observation: shot.observation } : {}),
+        ...(track === 'media' && Array.isArray(shot.actions) ? { actions: shot.actions.map(({ label, start_sec, end_sec, payoff_sec, sampled_at_sec }) => ({ label, start_sec, end_sec, payoff_sec, sampled_at_sec })) } : {}),
         ...(speech ? { speech_excerpt: speech } : {}),
       });
     }
@@ -39,6 +40,20 @@ export function projectScenes(project, indexes, { scope = 'timeline', clip_ids, 
     for (const clip of project.overlayClips || []) { const media = project.media.find(m => m.id === clip.mediaId); if (media) add(media, clip, 'overlay', clip.start, clip.start + clipLen(clip)); }
   }
   return rows.sort((a,b) => a.start_sec - b.start_sec || a.layer - b.layer || a.scene_id.localeCompare(b.scene_id));
+}
+
+const actionTerms = text => String(text).normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+const equivalentTerm = (term, token) => token === term || token === `${term}s` || term === `${token}s`;
+const actionStopWords = new Set(['a', 'an', 'and', 'it', 'of', 'the', 'to']);
+
+export function findObservedActions(scenes, query) {
+  const terms = [...new Set(actionTerms(query).filter(term => !actionStopWords.has(term)))];
+  return scenes.flatMap(scene => (scene.actions || []).flatMap(action => {
+    const tokens = actionTerms(action.label);
+    return terms.length && terms.every(term => tokens.some(token => equivalentTerm(term, token)))
+      ? [{ ...action, media_id: scene.media_id, media_name: scene.media_name, shot_id: scene.shot_id,
+        analysis_id: scene.analysis_id, source_fingerprint: scene.source_fingerprint }] : [];
+  }));
 }
 export function filterScenes(scenes, { query, start_sec, end_sec, scene_ids } = {}) {
   const selected = scene_ids?.length ? new Set(scene_ids) : null;
