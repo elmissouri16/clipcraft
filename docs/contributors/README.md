@@ -61,4 +61,4 @@ How ClipCraft is built: source layout, process boundaries, file formats, agent c
 
 ## History
 
-Retired designs, implementation passes, validation runs and raw evidence are kept in [Project history](../history/README.md).
+Retired designs, implementation passes, validation runs and raw evidence are kept in [Project history](../history/README.md). They are read in the repository and are not part of the docs site.

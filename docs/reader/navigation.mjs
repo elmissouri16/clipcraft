@@ -52,10 +52,12 @@ export const sections = [
     ['Contributor index', 'docs/contributors/README.md'],
     ['Project structure', 'docs/architecture/project-structure.md'],
     ['Design system', 'docs/design/DESIGN-SYSTEM.md'],
-    ['Project history', 'docs/history/README.md'],
     ['Project README', 'README.md'],
   ], { collapsed: true }],
 ];
+
+// Folders left out of the site. Links into them open the Markdown file in the checkout instead.
+export const exclude = ['docs/history/'];
 
 // The landing page (the first page above): hero picture, video and buttons.
 export const home = {

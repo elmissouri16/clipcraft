@@ -7,7 +7,7 @@ import Prism from 'prismjs';
 import 'prismjs/components/prism-typescript.js';
 import 'prismjs/components/prism-json.js';
 import 'prismjs/components/prism-bash.js';
-import { sections, home as homeMeta } from './navigation.mjs';
+import { sections, home as homeMeta, exclude } from './navigation.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
@@ -48,7 +48,8 @@ function linkTo(raw, page) {
   if (fs.existsSync(source) && fs.statSync(source).isDirectory() && fs.existsSync(path.join(source, 'README.md'))) {
     source = path.join(source, 'README.md');
   }
-  if (/\.md$/i.test(source) && fs.existsSync(source)) {
+  const excluded = exclude.some(folder => path.relative(root, source).split(path.sep).join('/').startsWith(folder));
+  if (/\.md$/i.test(source) && fs.existsSync(source) && !excluded) {
     const target = path.relative(root, source);
     pending.add(target);
     return pageHref(page, target) + fragment;
