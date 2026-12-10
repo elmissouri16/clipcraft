@@ -66,6 +66,36 @@ near(audioGain(state.present.audioClips.find(c => c.id === right.id), .75, 2), .
 state = historyReducer(state, { type: 'setLayerState', track: 'audio', layer: 0, patch: { locked: true } });
 await bad('set_volume_envelope', { clip_id: right.id, points: [] }, /locked/);
 active = false;await bad('set_audio_effects', { clip_id: 'voice', preset: 'podcast' }, /outside this request|no longer owns/);
+// A decoded FLAC packet can span a whole short mute. Loudness normalization
+// can produce even larger packets. Both channels follow the same source-time
+// gain curve after a trim or speed change, including points between packets.
+const stereo = path.join(dir, 'stereo.flac');
+runFF(['-f', 'lavfi', '-i', 'aevalsrc=0.4*sin(2*PI*500*t)|0.2*sin(2*PI*1000*t):s=48000:d=3', stereo]);
+const source = { id: 's', type: 'audio', path: stereo, hasAudio: true, channels: 2, duration: 3 };
+const envelope = [{ t: .397, v: 1 }, { t: .402, v: 0 }, { t: .466, v: 0 }, { t: .471, v: 1.25 }, { t: 1.6, v: .25 }];
+for (const [name, clip] of [
+  ['ordinary', { in: 0, out: 2 }],
+  ['trimmed-speed', { in: .2, out: 2.6, speed: 1.5 }],
+  ['normalized', { in: 0, out: 2, audioFx: { loudnorm: true } }],
+]) {
+  const render = (suffix, keys) => {
+    const project = { ...emptyProject(), media: [source], audioClips: [{ id: 'a', mediaId: 's', start: 0, ...clip, volumeKeys: keys }] };
+    const file = path.join(dir, name + suffix + '.wav');
+    runFF(ff.buildAudioExportArgs(project, file, 'wav'));
+    return runFF(['-i', file, '-f', 's16le', '-ac', '2', '-ar', '48000', '-']);
+  };
+  const reference = render('-reference'), automated = render('-automated', envelope);
+  assert.equal(automated.length, reference.length);
+  let maxError = 0;
+  for (let i = 0; i < automated.length; i += 4) {
+    const gain = volumeAt(envelope, clip.in + i / (4 * 48000) * (clip.speed || 1));
+    for (const channel of [0, 2]) {
+      const expected = reference.readInt16LE(i + channel) * gain;
+      maxError = Math.max(maxError, Math.abs(automated.readInt16LE(i + channel) - expected));
+    }
+  }
+  assert.ok(maxError <= 2, name + ' envelope differs by ' + maxError + ' PCM levels');
+}
 // Stress the actual parser at the declared limit; avoid unbounded nesting.
 const keys = Array.from({ length: 512 }, (_, i) => ({ t: i / 64, v: i % 2 ? .2 : 1 }));
 runFF(['-i', tone, '-af', audioAutomationFilters({ volumeKeys: keys }).join(','), '-t', '0.2', '-f', 'null', '-']);

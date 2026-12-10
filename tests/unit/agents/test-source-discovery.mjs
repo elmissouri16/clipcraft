@@ -3,6 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import styleModule from '../../../electron/media/editStyle.cjs';
+import rhythm from '../../../electron/audio/rhythm.cjs';
+import mediaAnalysis from '../../../electron/media/mediaAnalysis.cjs';
+import renderReview from '../../../electron/agents/renderReview.cjs';
 import ff from '../../../electron/media/ffmpeg.cjs';
 import sourceIndex from '../../../electron/media/sourceIndex.cjs';
 import framesModule from '../../../electron/agents/agentFrames.cjs';
@@ -20,6 +25,65 @@ try {
   execFileSync(ff.ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=10:d=42', '-f', 'lavfi', '-i',
     "aevalsrc=exprs='if(between(t,18,23),0.7,0.03)*sin(2*PI*440*t)|-if(between(t,18,23),0.7,0.03)*sin(2*PI*440*t)':s=8000:d=42",
     '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file]);
+  // The first track is silent. The default second track is what the editor auditions.
+  const multi = path.join(dir, 'default-second.mkv');
+  execFileSync(ff.ffmpegPath, ['-v','error','-f','lavfi','-i','color=red:s=160x90:r=10:d=2',
+    '-f','lavfi','-i','anullsrc=r=8000:cl=stereo:d=2','-f','lavfi','-i','aevalsrc=0.4*sin(2*PI*880*t):s=8000:d=2',
+    '-f','lavfi','-i','color=blue:s=120x80:r=10:d=2','-map','0:v','-map','3:v','-map','1:a','-map','2:a',
+    '-c:v','libx264','-c:a','pcm_s16le','-disposition:v:0','0','-disposition:v:1','default','-disposition:a:0','0','-disposition:a:1','default',multi]);
+  const programs = new sourceIndex.SourceIndex(path.join(dir,'programs'), { transcribe: async item => {
+    assert.equal(item.audioStream, 1, 'transcription receives the probed program even for legacy media');
+    return [{start:.2,end:1,text:'Default program fixture.'}];
+  } });
+  const legacyMedia = {id:'multi',type:'video',path:multi}, selected = {...legacyMedia,...await ff.probe(multi)};
+  const options = { chunk_sec:10,speech:true,language:'auto' };
+  const legacyId = moments.hash(['source-index-v1', programs.source(legacyMedia), options]);
+  const legacyDir = programs.folder(legacyId);
+  fs.mkdirSync(legacyDir,{recursive:true});
+  fs.writeFileSync(path.join(legacyDir,'index.json'),JSON.stringify({version:'source-index-v1',index_id:legacyId,
+    fingerprint:programs.source(legacyMedia),duration_sec:2,has_audio:true,options,total_chunks:1}));
+  fs.writeFileSync(path.join(legacyDir,'0.chunk.json'),JSON.stringify({index:0,start_sec:0,end_sec:2,
+    bins:[{time_sec:0,change:0,rms_db:-120,peak:0}],cuts:[],segments:[],transcript_state:{version:2,status:'processed',language:'auto'}}));
+  assert.equal(programs.describe(selected).total_analyses,0);
+  assert.equal(programs.describe(legacyMedia).total_analyses,0);
+  assert.throws(()=>programs.load(selected,legacyId),/stale/);
+  assert.equal(programs.describe({...legacyMedia,audioStream:0}).total_analyses,0,'an unverified video stream must not reuse old first-stream evidence');
+  assert.equal(programs.describe({...legacyMedia,audioStream:0,videoStream:1}).total_analyses,0,'a different video track invalidates the old measurements');
+  assert.equal(programs.describe({...legacyMedia,audioStream:0,videoStream:0}).total_analyses,1,'verified first-stream legacy evidence is reusable');
+  const indexed = await programs.index(legacyMedia, options);
+  assert.notEqual(indexed.index_id,legacyId);
+  const reviewed = await programs.review(legacyMedia,{index_id:indexed.index_id,start_sec:0,end_sec:2},{owner:'program-test'});
+  assert.ok(reviewed.signals.max_rms_db > -20 && indexed.transcript.has_text);
+  assert.deepEqual([selected.videoStream,selected.audioStream],[1,1]);
+  const rgb = execFileSync(ff.ffmpegPath,['-v','error','-i',reviewed.file,'-vf','scale=1:1','-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','-']);
+  assert.ok(rgb[2]>230 && rgb[0]<14 && rgb[1]<14,'source review decodes the blue default camera');
+  const pcm = execFileSync(ff.ffmpegPath,['-v','error','-i',reviewed.file,'-ac','1','-ar','8000','-f','f32le','-']);
+  let real=0,imag=0;
+  for(let i=4000;i<12000;i++){
+    const phase=2*Math.PI*880*i/8000, v=pcm.readFloatLE(i*4);
+    real+=v*Math.cos(phase);imag+=v*Math.sin(phase);
+  }
+  assert.ok(2*Math.hypot(real,imag)/8000>.25,'source review carries the selected 880 Hz program');
+  assert.equal(programs.describe(selected).total_analyses,1);
+  assert.equal((await programs.index(legacyMedia,options)).processed_chunks,0,'corrected evidence remains reusable');
+  passed('source indexing, recognition handoff and playable review match the default program and reject incompatible first-stream caches');
+  const cacheDir = path.join(dir, 'program-style');
+  const styleEngine = styleModule.createEditStyle({ ffmpegPath: ff.ffmpegPath, probe: ff.probe,
+    analyzeSamples: rhythm.analyzeSamples, fingerprint: mediaAnalysis.fileFingerprint, cacheDir });
+  const legacyStyleId = createHash('sha256').update(JSON.stringify([styleModule.VERSION,
+    mediaAnalysis.fileFingerprint(multi), { speech: false, threshold: 10 }])).digest('hex');
+  fs.mkdirSync(cacheDir);
+  fs.writeFileSync(path.join(cacheDir, legacyStyleId + '.json'), JSON.stringify({
+    version: styleModule.VERSION, analysis_id: legacyStyleId, audio: { integrated_lufs: -70, silence_ratio: 1 }
+  }));
+  const style = await styleEngine.analyze(multi, { speech: false });
+  const render = await renderReview.inspectRenderedVideo(multi, { sampleTimes: [.5] });
+  assert.equal(style.cached, false, 'a first-stream fingerprint must not describe the default second stream');
+  assert.equal((await styleEngine.analyze(multi, { speech: false })).cached, true);
+  assert.equal(style.audio.silence_ratio, 0);
+  assert.ok(style.audio.integrated_lufs > -25 && render.audio.rms_dbfs > -25);
+  assert.ok(Math.abs(style.audio.integrated_lufs - render.audio.loudness.integrated_lufs) < .2);
+  passed('reference-style and encoded-file review both measure the default program and reuse the corrected cache');
   const media = { ...await ff.probe(file), id: 'source', name: 'Stream recording', path: file };
   let transcriptions = 0;
   const services = { transcribe: async (_m, start, end) => { transcriptions++;const core = Math.ceil(start / 10) * 10, at = core - start + .5;return [{ start: at, end: Math.min(at + 1, end - start), text: core === 20 ? 'A quiet clever comeback worth keeping.' : 'A complete setup and explanation.', words: [{ text: 'setup', start: at, end: at + .4, timing: 'measured' }] }]; } };

@@ -37,7 +37,7 @@ if (!process.versions.electron) {
     window.loadData=(value,declaration)=>{validity('');load(previous=>({id:previous.id+1,value,declaration}));};
     window.dataValue=fixture.value;window.dataError=transient||graphicDataError(fixture.value,fixture.declaration);
     if(fixture.declaration?.panel){
-      const schema=fixture.declaration.fields,media={id:'panel-media',type:'video',duration:2,graphic:{schema,inputs:fixture.value}},clip={id:'panel-clip',mediaId:media.id,start:0,in:0,out:2,speed:1};
+      const schema=fixture.declaration.fields,media={id:'panel-media',type:'video',duration:4,graphic:{schema,inputs:fixture.value}},clip={id:'panel-clip',mediaId:media.id,start:0,in:1,out:3,speed:2};
       return React.createElement(Panel,{key:fixture.id,clip,media,project:{media:[media],overlayClips:[clip],videoClips:[],width:320,height:180,fps:30},track:'overlay',dispatch:action=>{window.panelActions.push(action);}});
     }
     return React.createElement(Field,{key:fixture.id,value:fixture.value,declaration:fixture.declaration,label:'Data',onChange:value=>load(previous=>({...previous,value})),onValidity:validity});
@@ -95,6 +95,11 @@ if (!process.versions.electron) {
   await edit('Event date','2026-11-18');
   await check('date edits reach the real inspector draft without JSON quoting',`panelActions.some(action=>action.type==='batch'&&action.actions.some(change=>change.patch?.graphicDraft?.inputs.date==='2026-11-18'))`);
   await clickText('Set value');await check('top-level nullable numbers initialize within their declared bounds',`panelActions.some(action=>action.type==='batch'&&action.actions.some(change=>change.patch?.graphicDraft?.inputs.optional===2))`);
+  await check('changing a field preserves the trimmed source window and full animation clock',
+   `panelActions.some(a=>a.actions?.some(c=>c.patch?.graphicDraft?.inputs.date==='2026-11-18'&&c.patch.in===1&&c.patch.out===3&&c.patch.graphicDraft.source_duration_sec===4))`);
+  await edit('Graphic duration','.5');
+  await check('an explicit half-second edit at double speed keeps the source head and one-second tail',
+   `panelActions.some(a=>a.actions?.some(c=>c.patch?.graphicDraft?.duration_sec===.5&&c.patch.in===1&&c.patch.out===2&&c.patch.graphicDraft.source_duration_sec===3))`);
   const result={ok:true,checks,largeList:{entries:5000,mountedElements:mounted,pageSize:12}};fs.writeFileSync(path.join(dir,'result.json'),JSON.stringify(result,null,2));win.destroy();app.quit();
  }).catch(error=>{fs.writeFileSync(path.join(dir,'result.json'),JSON.stringify({ok:false,error:String(error.stack||error)},null,2));console.error(error);app.exit(1);});
 }

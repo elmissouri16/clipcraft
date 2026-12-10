@@ -23,13 +23,18 @@ export function slotList(p) {
 export function fillSlot(c, m) {
   const len = clipLen(c);
   const unlink = c.linkId ? { linkId: undefined, linkOff: undefined, linkInOff: undefined } : {};
-  const done = (patch) => ({ ...patch, ...retimeSourceData(c, patch.in, patch.speed ?? (c.speed || 1)), ...unlink, filled: true });
+  // Rendered sound and processing history belong to the old source file.
+  const sourceFields = {};
+  for (const key of ['enhance', 'reversed', 'stabilize', 'handleTiming']) {
+    if (c[key] !== undefined) sourceFields[key] = undefined;
+  }
+  const done = (patch) => ({ ...patch, ...retimeSourceData(c, patch.in, patch.speed ?? (c.speed || 1)), ...sourceFields, ...unlink, filled: true });
   if (m.type === 'image') return done({ mediaId: m.id, in: 0, out: len, speed: 1 });
   const speed = c.speed || 1;
   const need = len * speed;
-  if ((m.duration || 0) >= need - 1e-3) return done({ mediaId: m.id, in: 0, out: need });
-  const d = Math.max(0.05, m.duration || 0.05);
-  return done({ mediaId: m.id, in: 0, out: d, speed: Math.max(0.1, d / len) });
+  if (!(Number.isFinite(m.duration) && m.duration > 0)) throw Error(t('templates.video_duration_required'));
+  if (m.duration >= need) return done({ mediaId: m.id, in: 0, out: need });
+  return done({ mediaId: m.id, in: 0, out: m.duration, speed: m.duration / len });
 }
 
 // What the template package records about the project.

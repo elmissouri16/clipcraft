@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { spawn } = require('../system/childProcesses.cjs');
+const { videoStreamSpec } = require('./quality.cjs');
 const { ffmpegPath, probe } = require('./ffmpeg.cjs');
 const VERSION = 'shots-v1';
 const abortError = () => Object.assign(new Error('Media analysis stopped.'), { name: 'AbortError' });
@@ -10,10 +11,10 @@ function fileFingerprint(file) {
   if (!stat.isFile()) throw new Error('Media source is not a regular file.');
   return createHash('sha256').update(JSON.stringify([path.resolve(file),stat.size,stat.mtimeMs,stat.ctimeMs,stat.ino])).digest('hex');
 }
-function detectCuts(file, threshold, signal) {
+function detectCuts(file, threshold, signal, media) {
   if (signal?.aborted) return Promise.reject(abortError());
   return new Promise((resolve, reject) => {
-    const child = spawn(ffmpegPath, ['-hide_banner','-v','error','-i',file,'-map','0:v:0','-vf',`scale=320:-2,scdet=threshold=${threshold},metadata=print:key=lavfi.scd.time:file=-`,'-an','-f','null','-'], { windowsHide:true,stdio:['ignore','pipe','pipe'] });
+    const child = spawn(ffmpegPath, ['-hide_banner','-v','error','-i',file,'-map',videoStreamSpec(0, media),'-vf',`scale=320:-2,scdet=threshold=${threshold},metadata=print:key=lavfi.scd.time:file=-`,'-an','-f','null','-'], { windowsHide:true,stdio:['ignore','pipe','pipe'] });
     const times=[];let buffer='',error='',tooMany=false;
     const abort=()=>child.kill('SIGKILL');
     signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
@@ -39,13 +40,14 @@ class MediaAnalysis {
   write(key,value){fs.mkdirSync(this.dir,{recursive:true});const file=this.file(key),temp=`${file}.${randomUUID()}.tmp`;fs.writeFileSync(temp,JSON.stringify(value));fs.renameSync(temp,file);const entries=fs.readdirSync(this.dir).filter(f=>/^[a-f0-9]{64}\.json$/.test(f));if(entries.length>128)entries.filter(name=>!this.read(name.slice(0,-5))?.shots.some(s=>s.observation)).map(name=>({name,time:fs.statSync(path.join(this.dir,name)).mtimeMs})).sort((a,b)=>a.time-b.time).slice(0,entries.length-128).forEach(({name})=>fs.rmSync(path.join(this.dir,name),{force:true}));}
   async analyze(media,opts={},signal){
     if(!media?.path||!['video','image'].includes(media.type))throw new Error('Select video or image media from the project library.');
-    const options=this.options(opts),fingerprint=fileFingerprint(media.path),key=this.key(fingerprint,options),cached=this.read(key);
+    const options=this.options(opts),fingerprint=fileFingerprint(media.path);
     if(signal?.aborted)throw abortError();
-    if(cached&&cached.fingerprint===fingerprint)return {...cached,cached:true};
     const info=await probe(media.path);if(signal?.aborted)throw abortError();
+    const key=this.key(fingerprint,info.videoStream>0?{...options,videoStream:info.videoStream}:options),cached=this.read(key);
+    if(cached&&cached.fingerprint===fingerprint)return {...cached,cached:true};
     const duration=info.type==='image'?0:info.duration;
     if(info.type!=='image'&&(!Number.isFinite(duration)||duration<=0))throw new Error('Source duration is unavailable.');
-    const cuts=info.type==='image'?[]:await detectCuts(media.path,options.threshold,signal);
+    const cuts=info.type==='image'?[]:await detectCuts(media.path,options.threshold,signal,info);
     if(fileFingerprint(media.path)!==fingerprint)throw new Error('The media source changed during analysis. Analyse it again.');
     const boundaries=[0];for(const time of cuts)if(time-boundaries.at(-1)>=options.min_scene_sec&&duration-time>=options.min_scene_sec)boundaries.push(time);
     const shots=info.type==='image'?[{start_sec:0,end_sec:0,representative_sec:0}]:boundaries.map((start,index)=>({start_sec:start,end_sec:boundaries[index+1]??duration,representative_sec:(start+(boundaries[index+1]??duration))/2}));

@@ -3,6 +3,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { spawn } = require('../system/childProcesses.cjs');
 const { ffmpegPath, probe } = require('./ffmpeg.cjs');
+const { pngDisplayArgs } = require('./pngOrientation.cjs');
 const stopped = () => Object.assign(new Error('Image generation stopped.'), { name: 'AbortError' });
 function validateImageFrame(width, height) {
   if (![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 8192)) throw new Error('Provide canvas width and height between 1 and 8192 pixels.');
@@ -17,7 +18,7 @@ async function fitImageFrame(file, { width, height, signal }) {
   const output = path.join(path.dirname(file), `frame-${randomUUID()}.png`);
   try {
     await new Promise((resolve, reject) => {
-      const child = spawn(ffmpegPath, ['-n', '-hide_banner', '-loglevel', 'error', '-i', file,
+      const child = spawn(ffmpegPath, ['-n', '-hide_banner', '-loglevel', 'error', ...pngDisplayArgs({ ...info, path: file }), '-i', file,
         '-vf', `format=rgba,scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${width}:${height}:exact=1,setsar=1`,
         '-frames:v', '1', '-pix_fmt', 'rgba', output], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
       let error = '';

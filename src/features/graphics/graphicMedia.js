@@ -83,7 +83,8 @@ export async function renderGraphicMedia({ api, project, renderer, code, inputs 
     inputs, width: project.width, height: project.height, fps: project.fps || 30, duration_sec, start_sec };
   signal?.throwIfAborted();
   const result = await render({ ...req, requestId: agent?.requestId ?? requestId,
-    ...(agent ? { revision: agent.revision, ...(agent.draftKey ? { draft_key: agent.draftKey, samples: false } : {}) } : {}),
+    ...(agent ? { revision: agent.revision, ...(agent.sampleWindow && { sample_window: agent.sampleWindow }),
+      ...(agent.draftKey ? { draft_key: agent.draftKey, samples: false } : {}) } : {}),
     ...(still ? { at: stillAt, agent: !!agent } : {}) });
   if (result?.canceled) return { error: 'Graphic render stopped.', canceled: true };
   if (!result?.ok) return { error: result?.error || 'The graphic did not render.' };
@@ -93,11 +94,13 @@ export async function renderGraphicMedia({ api, project, renderer, code, inputs 
 
 // The clip shows the new render; the old render leaves the library when no other clip uses it; an
 // empty or shorter main track is padded to cover it. As one batch: one Undo step.
-export function swapGraphicActions(project, track, clip, media) {
-  const actions = [{ type: 'addMedia', items: [media] }, { type: 'update', track, id: clip.id, patch: { mediaId: media.id, in: 0, out: media.duration, graphicDraft: undefined } }];
-  const others = [...project.videoClips, ...(project.overlayClips || [])].some((c) => c.id !== clip.id && c.mediaId === clip.mediaId);
+export function swapGraphicActions(project, track, clip, media, out = media.duration) {
+  const from = clip.in || 0;
+  const actions = [{ type: 'addMedia', items: [media] }, { type: 'update', track, id: clip.id, patch: { mediaId: media.id, in: from, out, graphicDraft: undefined } }];
+  const others = [project.videoClips, project.overlayClips, project.audioClips, project.customClips].some(
+    list => list?.some(c => c !== clip && c.mediaId === clip.mediaId));
   if (!others && clip.mediaId !== media.id) actions.push({ type: 'removeMedia', id: clip.mediaId });
-  if (track === 'overlay') actions.push({ type: 'extendVideoTo', end: clip.start + media.duration, gapId: uid() });
+  if (track === 'overlay') actions.push({ type: 'extendVideoTo', end: clip.start + (out - from) / (clip.speed || 1), gapId: uid() });
   return { type: 'batch', actions };
 }
 

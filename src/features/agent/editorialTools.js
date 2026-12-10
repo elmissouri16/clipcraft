@@ -75,13 +75,13 @@ export function createEditorialTools({ project, dispatch, after, api, requestId,
   const selection = a => ({ source: a.source || 'all', clip_ids: a.clip_ids });
   const revisionFor = a => audioRevision(renderable(project()), selection(a));
   const wordsFor = async (a = {}, { transcribe = true } = {}) => {
-    const sel = selection(a), rev = revisionFor(a);
-    if (known && known.revision === rev && known.source === sel.source && JSON.stringify(known.clip_ids || null) === JSON.stringify(sel.clip_ids || null)) return { words: known.words, language: known.language, cached: true };
+    const sel = selection(a), rev = revisionFor(a), requestedLanguage = a.language || 'auto';
+    if (known && known.revision === rev && known.source === sel.source && requestedLanguage === known.requestedLanguage && JSON.stringify(known.clip_ids || null) === JSON.stringify(sel.clip_ids || null)) return { words: known.words, language: known.language, cached: true };
     if (!transcribe) return { words: null };
     const res = await speech({ ...a, verbatim: true });
     if (res.error) return res;
     const words = transcriptWords(res.segments || []);
-    known = { revision: revisionFor(a), ...sel, words, language: a.language && a.language !== 'auto' ? a.language : res.language || 'auto' };
+    known = { revision: revisionFor(a), ...sel, words, requestedLanguage, language: a.language && a.language !== 'auto' ? a.language : res.language || 'auto' };
     return { words, language: known.language, cached: !!res.cached };
   };
   const applyCuts = async (cuts, a) => {
@@ -311,7 +311,7 @@ export function createEditorialTools({ project, dispatch, after, api, requestId,
       let words = null, speechNote;
       if (mode !== 'none') {
         // Reuse the speech selection the transcript was made from (e.g. the voice track only).
-        const res = await wordsFor(known ? { source: known.source, clip_ids: known.clip_ids, language: known.language } : {}, { transcribe: mode === 'transcribe' });
+        const res = await wordsFor(known ? { source: known.source, clip_ids: known.clip_ids, language: known.requestedLanguage } : {}, { transcribe: mode === 'transcribe' });
         if (res.error) speechNote = `Speech checks skipped: ${res.error}`;
         else if (res.words) words = res.words;
         else speechNote = 'Speech checks skipped: no transcript for the current audio in this request (use speech "transcribe" to refresh).';
@@ -326,7 +326,7 @@ export function createEditorialTools({ project, dispatch, after, api, requestId,
           const res = await api.agentLoudness(renderable(project()), { requestId });
           if (res?.ok) {
             loudness = { integrated_lufs: res.integrated_lufs };
-            loudNote = 'Loudness is estimated from the analysis mix. Use the encoded review for true peak.';
+            loudNote = 'Loudness was measured on the stereo timeline mix before encoding.';
           } else if (res?.canceled) return { error: 'Review stopped.' };
           else loudNote = `Loudness not measured: ${res?.error || 'unavailable'}`;
         }

@@ -89,8 +89,11 @@ export function reviewTimelineData(p, start, end) {
       }
       previous = current;
     }
-    // Smoothness, measured over the whole clip and reported inside this section.
-    const q = motionQuality(lt => stateAtPinned(p, row, lt, len), { len, fps, width: p.width || 1920, height: p.height || 1080, start: row.start, entrance: row.track === 'overlay' });
+    const clipOffset = from - row.start;
+    const q = motionQuality(lt => stateAtPinned(p, row, clipOffset + lt, len), {
+      len: to - from, fps, width: p.width || 1920, height: p.height || 1080, start: from,
+      entrance: row.track === 'overlay', clipOffset, clipDuration: len,
+    });
     const inside = list => list.filter(v => { const t = typeof v === 'number' ? v : v.at_sec; return t >= start && t <= end; });
     motion.push({ clip_id: row.clip.id, maximum_translation_per_frame: maximumStep, maximum_scale_per_frame: maximumScale, abrupt_transform_candidates_sec: candidates,
       smooth: !inside(q.stops).length && !inside(q.jerks).length && !inside(q.rotation_jumps).length, stops_sec: inside(q.stops), jerks_sec: inside(q.jerks), rotation_jumps_sec: inside(q.rotation_jumps),

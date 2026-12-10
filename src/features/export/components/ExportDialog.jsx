@@ -43,7 +43,7 @@ function Cover({ project, fps, coverT, setCoverT, choosing, setChoosing, onPoste
     if (!composite && !window.api?.frameGrab) return undefined;
     let live = true;
     const h = setTimeout(() => {
-      const grab = composite ? window.api.exportCoverFrame(project, at) : window.api.frameGrab(target.media.path, target.at);
+      const grab = composite ? window.api.exportCoverFrame(project, at) : window.api.frameGrab(target.media.path, target.at, target.media.videoStream);
       grab.then((r) => {
         if (!live || !r || !r.ok) return;
         setFrame({ key: tKey, url: toFileUrl(r.path) });
@@ -223,7 +223,7 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
             <h3 id="export-title">{state.stage || t('export.encoding_video')}…</h3>
             <div className="progress big x-bar" role="progressbar" aria-label={t('export.export_progress')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><div style={{ width: `${pct}%` }} /></div>
             <div className="x-pct">{pct}%</div>
-            <button className="btn btn-ghost" onClick={onCancel}>{t('app.cancel')}</button>
+            <button className="btn btn-ghost" disabled={state.stopping} onClick={onCancel}>{t(state.stopping ? 'export.stopping' : 'app.cancel')}</button>
           </div>
         </div>
       </div>

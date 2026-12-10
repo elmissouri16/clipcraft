@@ -62,6 +62,36 @@ for (const e of PIXEL_EFFECTS) {
   assert.ok(changes[best] > 1.0, `${e.id} barely changes the picture (mean abs diff ${changes[best].toFixed(2)} at its best probe)`);
   renders.set(e.id, outs[best]);
 }
+// A kaleidoscope repeats one wedge around the center. Compare against the
+// mathematical reflection independently of the shader's Cartesian folds.
+for (const sectors of [4, 6, 8, 12]) {
+  const output = renders.get('fx_kaleido' + sectors), sector = 2*Math.PI/sectors;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const dx = x-W/2, dy = y-H/2, radius = Math.hypot(dx,dy);
+    const angle = Math.abs(Math.atan2(dy,dx)) % sector;
+    const folded = Math.min(angle,sector-angle);
+    // An exact integer coordinate can be a fraction of an ULP below the
+    // intended texel after the independent trigonometric reference calculation.
+    const sx = Math.min(W-1,Math.floor(W/2+radius*Math.cos(folded)+1e-10));
+    const sy = Math.min(H-1,Math.floor(H/2+radius*Math.sin(folded)+1e-10));
+    for (let c=0;c<3;c++) assert.equal(output[(y*W+x)*4+c],src[(sy*W+sx)*4+c],`kaleidoscope ${sectors} at ${x},${y}`);
+  }
+}
+// A 320-pixel canvas has fractional mosaic cell sizes. Each output cell
+// samples its exact center, including centers which land on integer texels.
+{
+  const width=320,height=24,coordinates=new Uint8Array(width*height*4);
+  for (let y=0;y<height;y++) for (let x=0;x<width;x++) coordinates.set([x%256,y,Math.floor(x/256),255],(y*width+x)*4);
+  for (const [id,columns] of [['fx_mosaic60',90],['fx_mosaic24',36],['fx_mosaic10',14]]) {
+    const output=runEffect(coordinates,new Uint8Array(coordinates.length),width,height,0,PIXEL_EFFECTS.find(e=>e.id===id).expr);
+    for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+      const u=Math.min(width-1,Math.floor((2*Math.floor(x*columns/width)+1)*width/(2*columns)));
+      const v=Math.min(height-1,Math.floor((2*Math.floor(y*columns/width)+1)*width/(2*columns)));
+      const i=(y*width+x)*4,j=(v*width+u)*4;
+      assert.deepEqual(output.subarray(i,i+3),coordinates.subarray(j,j+3),`${id} at ${x},${y}`);
+    }
+  }
+}
 let minPair = { d: Infinity, pair: '' };
 const ids = [...renders.keys()];
 for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {

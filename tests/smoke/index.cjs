@@ -352,7 +352,7 @@ module.exports = async function smoke(win, app, dir) {
       const state = async (label) => {
         await wait(1500);
         const c = await q(`(() => { const c = window.__fve.exportData().project.videoClips.find((x) => x.id === '${clip.id}'); return { filter: c.filter, grade: c.grade || null, adjust: c.adjust || null }; })()`);
-        const slot = await q(`[...document.querySelectorAll('.slot:not(.ov)')].filter((s) => s.style.visibility === 'visible').map((s) => ({ css: s.style.filter, keyed: s.querySelector('canvas.keyed').style.display, video: s.querySelector('video').style.visibility }))`);
+        const slot = await q(`[...document.querySelectorAll('.slot:not(.ov)')].filter((s) => s.style.visibility === 'visible').map((s) => ({ css: s.querySelector('.main-picture').style.filter, keyed: s.querySelector('canvas.keyed').style.display, video: s.querySelector('video').style.visibility }))`);
         result.steps.push({ label, ...c, color: await mean(), slot });
       };
       await state('start');

@@ -66,3 +66,67 @@ check('a sidecar that is not JSON is moved aside as .bad, never deleted, and rea
 check('chatHasContent follows the renderer rule', !sidecar.chatHasContent({ sessions: [{ id: 'a', messages: [], draft: '  ' }] }) && sidecar.chatHasContent({ sessions: [{ id: 'a', draft: 'x' }] }) && !sidecar.chatHasContent(null));
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(`project file: ${checks.length} checks passed`);
+
+// A portable project with both source renders must still restore its original picture and voice
+// when opened without the source machine's cache.
+{
+  const projectFiles = createRequire(import.meta.url)('../../../electron/project/projectfile.cjs');
+  const { beginProjectBundle, prepareProjectBundle } = createRequire(import.meta.url)('../../../electron/export/projectBundle.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-portable-edits-'));
+  try {
+    const cache = path.join(root, 'cache');
+    fs.mkdirSync(cache);
+    const file = name => { const file = path.join(cache, name); fs.writeFileSync(file, name); return file; };
+    const assets = ['source.mp4', 'stabilized.mp4', 'reversed.mp4'].map(name => ({ id: name, path: file(name), name, type: 'video' }));
+    const voice = file('clean.wav');
+    const project = { id: 'source', media: assets, videoClips: [{ id: 'clip', mediaId: assets[2].id, in: 0, out: 3,
+      reversed: { mediaId: assets[1].id, in: 0, out: 3, original: { enhance: { on: true, path: voice, from: 0, to: 3 } } },
+      stabilize: { mediaId: assets[0].id, in: 4, out: 7 } }] };
+    const bundle = beginProjectBundle(root, 'Portable edits', 'mp4');
+    const paths = await prepareProjectBundle(bundle, project, () => {}, async () => []);
+    fs.renameSync(cache, cache + '-off');
+    const { bundleRenderProject } = await import('../../../shared/clipMediaReferences.mjs');
+    const render = bundleRenderProject(project, paths);
+    assert.equal(fs.readFileSync(render.media[2].path, 'utf8'), 'reversed.mp4');
+    assert.equal(fs.readFileSync(render.videoClips[0].reversed.original.enhance.path, 'utf8'), 'clean.wav');
+    assert.equal(project.videoClips[0].reversed.original.enhance.path, voice, 'the live edit keeps its original binding');
+    const json = fs.readFileSync(bundle.projectFile, 'utf8');
+    const packed = JSON.parse(json);
+    assert.ok(packed.videoClips[0].reversed.original.enhance.path.startsWith('media/'));
+    assert.deepEqual(packed.media.map(m => m.id), assets.map(m => m.id));
+    const opened = projectFiles.checkGenerated(projectFiles.relocateMedia(json, bundle.projectFile), cache);
+    const restored = JSON.parse(opened);
+    assert.deepEqual(restored.media.map(m => fs.readFileSync(m.path, 'utf8')), assets.map(m => m.name));
+    const enhancement = restored.videoClips[0].reversed.original.enhance;
+    assert.equal(fs.readFileSync(enhancement.path, 'utf8'), 'clean.wav');
+    assert.equal(JSON.parse(projectFiles.relativizeBundleAssets(opened,bundle.projectFile)).videoClips[0].reversed.original.enhance.path,
+      packed.videoClips[0].reversed.original.enhance.path);
+    fs.unlinkSync(enhancement.path);
+    const gone = JSON.parse(projectFiles.checkGenerated(opened, cache)).videoClips[0].reversed.original.enhance;
+    assert.deepEqual(gone, { on: false, from: 0, to: 3, missing: true });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+// If another application replaces a same-size asset during copying, the
+// destination must not be published as a successful snapshot.
+{
+  const { beginProjectBundle, prepareProjectBundle } = createRequire(import.meta.url)('../../../electron/export/projectBundle.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-bundle-snapshot-'));
+  try {
+    const file = path.join(root, 'source.wav'), replacement = path.join(root, 'replacement.wav');
+    fs.writeFileSync(file, Buffer.alloc(192000));
+    fs.writeFileSync(replacement, Buffer.alloc(192000, 7));
+    const bundle = beginProjectBundle(root, 'Delivery', 'mp4');
+    const project = { media: [{ id: 'audio', type: 'audio', path: file }], videoClips: [],
+      audioClips: [{ id: 'clip', mediaId: 'audio', in: 0, out: 1 }] };
+    let replaced = false;
+    await assert.rejects(prepareProjectBundle(bundle, project, fraction => {
+      if (fraction < 1 && !replaced) {
+        replaced = true;
+        fs.renameSync(replacement, file);
+      }
+    }, async () => []), /Media changed during export/);
+    assert.ok(replaced);
+    assert.ok(!bundle.prepared && !fs.existsSync(bundle.projectFile));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}

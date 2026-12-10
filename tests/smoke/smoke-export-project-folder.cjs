@@ -63,8 +63,8 @@ module.exports = async (win, app, dir) => {
       videoClips: [{ id: 'v', mediaId: 'main', in: 0, out: 1, speed: 1, reversed: { mediaId: 'alternate' },
         grade: { lut: { name: 'Grade', intensity: 15, ref: { path: lut } } }, filter: 'lut:slay-02-fade.cube', filterIntensity: 15 }],
       overlayClips: [{ id: 'g', mediaId: 'graphic', start: 0, in: 0, out: 1, speed: 1 }],
-      audioClips: [{ id: 'a', mediaId: 'audio', start: 0, in: 0, out: 1, volume: 1, enhance: { on: true, path: enhanced, from: 0, to: 1 } }],
-      textClips: [{ id: 'title', text: 'Bundle title', start: 0, duration: 1 }], effectClips: [], exportSettings: { preset: 'low' },
+      audioClips: [{ id: 'a', mediaId: 'audio', start: 0.5, in: 0, out: 1, volume: 1, enhance: { on: true, path: enhanced, from: 0, to: 1 } }],
+      textClips: [{ id: 'title', text: 'Bundle title', start: 0, duration: 1.5 }], effectClips: [], exportSettings: { preset: 'low' },
     };
     await run(`window.__fve.load(${JSON.stringify(project)})`);
     const existing = path.join(dir, project.name);
@@ -76,6 +76,7 @@ module.exports = async (win, app, dir) => {
       if (checkDefault) check('the Export dialog defaults to video only', await run('document.querySelector(".export-ready button[aria-label=Output]").textContent === "Video only"'));
       await click('.export-ready button[aria-label=Output]');
       await clickText('.export-ready [role=option]', 'Video and project folder');
+      await click('.export-dialog-note input[type=checkbox]');
       await clickText('.export-ready button', 'Browse…');
       await until(`document.querySelector(".export-ready .x-path").textContent === ${JSON.stringify(fs.realpathSync(dir))}`);
       await click('.export-ready .x-foot .btn-primary');
@@ -86,8 +87,23 @@ module.exports = async (win, app, dir) => {
     check('a missing graphic input fails with the name of the source', await run('document.querySelector(".error-log")?.textContent.includes("Recipe photo")'));
     check('a failed bundle export publishes no new folder', !fs.existsSync(path.join(dir, 'Bundle check (2)')) && !fs.readdirSync(dir).some(name => name.startsWith('.clipcraft-bundle-')));
     fs.renameSync(`${b}.offline`, b);
-    await clickText('.modal-actions button', 'Try again…');
-    await until('!!document.querySelector(".modal-icon.ok")');
+    // Change external sources after capture, before the color and encoding passes.
+    const send = win.webContents.send;
+    let replaced = false;
+    try {
+      win.webContents.send = function (channel, ...args) {
+        if (!replaced && channel === 'export:progress' && args[0] === 1 && args[1]?.phase === 'bundle') {
+          fs.copyFileSync(b, a);
+          fs.copyFileSync(sound, enhanced);
+          fs.renameSync(lut, lut + '.offline');
+          replaced = true;
+        }
+        return send.call(this, channel, ...args);
+      };
+      await clickText('.modal-actions button', 'Try again…');
+      await until('!!document.querySelector(".modal-icon.ok")');
+    } finally { win.webContents.send = send; }
+    check('the original picture was replaced after the editable assets were copied', replaced);
     check('the project folder export completes in the editor', await run('!!document.querySelector(".modal-icon.ok")'));
     check('completion offers the folder and video separately', await run(`['Open folder', 'Open video'].every(label => [...document.querySelectorAll('.modal-actions button')].some(button => button.textContent.trim() === label))`));
     check('an existing destination folder is preserved', fs.readFileSync(path.join(existing, 'keep.txt'), 'utf8') === 'Existing folder');
@@ -96,6 +112,17 @@ module.exports = async (win, app, dir) => {
     const docName = 'Bundle check.clipcraft.json';
     const document = JSON.parse(fs.readFileSync(path.join(folder, docName)));
     const video = path.join(folder, 'Bundle check.mp4');
+    const sample = file => ffmpeg(['-ss', '0.5', '-i', file, '-vf', 'scale=2:2', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+    const publishedPixels = sample(video);
+    const toneCycles = file => {
+      const pcm = ffmpeg(['-ss', '0.75', '-i', file, '-t', '0.25', '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-f', 's16le', '-']);
+      let cycles = 0;
+      for (let i = 2; i < pcm.length; i += 2) {
+        if (pcm.readInt16LE(i - 2) <= 0 && pcm.readInt16LE(i) > 0) cycles++;
+      }
+      return cycles;
+    };
+    const publishedCycles = toneCycles(video);
     const media = Object.fromEntries(document.media.map(item => [item.id, item]));
     const licensesFile = path.join(folder, 'LICENSES.txt');
     const credits = fs.readFileSync(licensesFile, 'utf8');
@@ -113,6 +140,9 @@ module.exports = async (win, app, dir) => {
     check('referenced sources are copied once and same-named sources stay distinct', media.main.path === media.alternate.path && media.main.path !== media.photo.path && !media.unused);
     check('per-clip audio and color assets and the graphic preview use relative paths', [document.audioClips[0].enhance.path, document.videoClips[0].grade.lut.ref.path, media.graphic.proxy, ...document.media.map(item => item.path)].every(file => file.startsWith('media/') && fs.existsSync(path.join(folder, file))));
     const meta = await probe(video);
+    check('the selected tail extends only the editable copy and its video', meta.duration === 1.5 &&
+      document.videoClips.at(-1).gap && document.videoClips.at(-1).out === 0.5 &&
+      await run('window.__fve.rawProject().videoClips.length === 1'));
     check('the delivered video has the expected dimensions and audio', meta.width === 320 && meta.height === 180 && meta.hasAudio);
     ffmpeg(['-i', video, '-f', 'null', '-']);
     check('the delivered video fully decodes', true);
@@ -137,6 +167,13 @@ module.exports = async (win, app, dir) => {
     check('autosaving edits keeps the project portable', autosaved.name === 'Edited after move' && autosaved.media.every(item => item.path.startsWith('media/')));
     await run('window.__fve.exportNow()');
     check('the reopened timeline renders successfully from the bundled assets', await run('!!document.querySelector(".modal-icon.ok")'));
+    check('ordinary export from the reopened timeline preserves the delivered tail',
+      (await probe(path.join(dir, 'ui-export.mp4'))).duration === meta.duration);
+    const reopenedPixels = sample(path.join(dir, 'ui-export.mp4'));
+    check('the delivered picture matches the reopened project after an external source edit',
+      publishedPixels.length === 12 && reopenedPixels.length === 12 && publishedPixels.every((value, i) => Math.abs(value - reopenedPixels[i]) <= 3));
+    check('the delivered and reopened videos use the captured 440 Hz enhanced soundtrack',
+      [publishedCycles, toneCycles(path.join(dir, 'ui-export.mp4'))].every(cycles => Math.abs(cycles - 110) <= 2));
     await clickText('.modal-actions button', 'OK');
 
     settings.save({ provider: 'ollama' });

@@ -337,11 +337,14 @@ export const PACK_TRANSITIONS = [
     id: 'fx_prismleak', name: 'Prism Leak', duration: 1, pack: 'glowpack',
     // A diagonal light front crosses; at the front the channels split apart (red one way, blue the other,
     // per-channel offsets via C()) and a pink / blue wash leaks in, then everything settles onto B.
+    // Round the displacement before adding the coordinates: a subpixel negative shift otherwise
+    // floors to the previous texel while the opposite positive shift stays put.
     expr: `st(0, 4*P*(1-P)); st(1, (X/W+Y/H)*0.7); st(2, -0.3+1.9*P);
       st(3, ld(0)*exp(-pow(ld(1)-ld(2), 2)/0.03));
       st(4, ld(3)*W*0.045);
       st(5, smooth(0.3, 0.7, P));
-      st(6, A(X+ld(4)*C(1, 0, -1), Y+ld(4)*C(1, 0, -1)*0.6)*(1-ld(5)) + B(X+ld(4)*C(1, 0, -1), Y+ld(4)*C(1, 0, -1)*0.6)*ld(5));
+      st(7, round(ld(4))*C(1, 0, -1)); st(8, round(ld(4)*0.6)*C(1, 0, -1));
+      st(6, A(X+ld(7), Y+ld(8))*(1-ld(5)) + B(X+ld(7), Y+ld(8))*ld(5));
       ld(6) + C(255, 130, 190)*ld(3)*0.12 + C(120, 200, 255)*ld(3)*0.08`,
   },
   // -- Distortion.
@@ -551,6 +554,11 @@ export const PIXEL_EFFECTS = [
 ];
 
 // Builders for the expanded pixel library (defined below the classic four for readability).
+export function mosaicExpr(cells) {
+  // Keep the cell index and center as integer ratios until the final division.
+  // Dividing by a rounded block size can shift whole cells one texel to the left.
+  return `st(0, min(${cells}, W/2)); S((2*floor(X*ld(0)/W)+1)*W/(2*ld(0)), (2*floor(Y*ld(0)/W)+1)*W/(2*ld(0)))`;
+}
 function crossBlur(r) {
   return `st(0, H*${r}); (S(X, Y) + S(X+ld(0), Y) + S(X-ld(0), Y) + S(X, Y+ld(0)) + S(X, Y-ld(0)))/5`;
 }
@@ -563,9 +571,18 @@ function leak(fx, fy, cr, cg, cb, inten, ph) {
     S(X, Y) + C(${cr}, ${cg}, ${cb}) * ld(0) * ld(0) * ${inten} * (0.8 + 0.2*sin(T*0.6 + ${ph}))`;
 }
 function kaleido(n) {
-  return `st(0, atan2(Y - H/2, X - W/2)); st(1, hypot(X - W/2, Y - H/2)); st(2, 6.28319/${n});
-    st(3, ld(2)/2 - abs(mod(ld(0) + 6.28319, ld(2)) - ld(2)/2));
-    S(W/2 + ld(1)*cos(ld(3)), H/2 + ld(1)*sin(ld(3)))`;
+  // Fold into the source wedge in Cartesian coordinates. The unfurled wedge
+  // keeps exact pixel coordinates, including the boundaries of a sharp pattern.
+  const diagonal = 'st(2, max(ld(0), ld(1))); st(1, min(ld(0), ld(1))); st(0, ld(2));';
+  const fold = (slope, cosine, sine) => `if(gt(ld(1), ld(0)*${slope}),
+    st(2, ld(0)*${cosine} + ld(1)*${sine});
+    st(1, abs(ld(0)*${sine} - ld(1)*${cosine})); st(0, ld(2)), 0);`;
+  const sextant = fold(1/Math.sqrt(3), .5, Math.sqrt(3)/2);
+  const first = n === 4 || n === 8 ? diagonal : sextant;
+  const second = n === 8 ? fold(Math.tan(Math.PI/8), Math.SQRT1_2, Math.SQRT1_2)
+    : n === 12 ? fold(Math.tan(Math.PI/12), Math.sqrt(3)/2, .5) : '';
+  return `st(0, abs(X - W/2)); st(1, abs(Y - H/2)); ${first} ${second}
+    S(W/2 + ld(0), H/2 + ld(1))`;
 }
 function radialTaps(scales) {
   const taps = scales.map((s) => `S(W/2+(X-W/2)*${s}, H/2+(Y-H/2)*${s})`).join(' + ');
@@ -583,12 +600,12 @@ function pixelLibrary() {
   { id: 'fx_rgb6', name: 'RGB Split Heavy', icon: '🔀', expr: `S(X + C(W*0.009, 0, -W*0.009) + (hash(floor(T*24)+0.5)-0.5)*W*0.002, Y)` },
   { id: 'fx_rgb8', name: 'RGB Split Extreme', icon: '🔀', expr: `S(X + C(W*0.02, 0, -W*0.02) + (hash(floor(Y/(H/9))*1.7+floor(T*18)*0.53)-0.5)*W*0.004, Y)` },
   { id: 'fx_rgbv', name: 'RGB Split Vertical', icon: '🔀', expr: `S(X, Y + C(H*0.006, 0, -H*0.006))` },
-  { id: 'fx_slices', name: 'Slice Shift', icon: '🍰', expr: `st(0, hash(floor(Y/(H/14))*3.3+floor(T*8)*0.91)); S(X + if(gt(ld(0), 0.55), (ld(0)-0.55)*W*0.5, 0), Y)` },
-  { id: 'fx_slicesbig', name: 'Slice Shift Wide', icon: '🍰', expr: `st(0, hash(floor(Y/(H/6))*5.1+floor(T*5)*0.77)); S(X + if(gt(ld(0), 0.45), (ld(0)-0.5)*W*0.9, 0), Y)` },
-  { id: 'fx_mosh', name: 'Datamosh Smear', icon: '🫠', expr: `st(0, hash(floor(X/(W/9))*7.7+floor(T*2)*0.31)); S(X + if(gt(ld(0), 0.62), (ld(0)-0.62)*W*0.55, 0), Y)` },
-  { id: 'fx_mosaic60', name: 'Mosaic Fine', icon: '🧩', expr: `st(0, max(2, W/90)); S(floor(X/ld(0))*ld(0)+ld(0)/2, floor(Y/ld(0))*ld(0)+ld(0)/2)` },
-  { id: 'fx_mosaic24', name: 'Mosaic Medium', icon: '🧩', expr: `st(0, max(2, W/36)); S(floor(X/ld(0))*ld(0)+ld(0)/2, floor(Y/ld(0))*ld(0)+ld(0)/2)` },
-  { id: 'fx_mosaic10', name: 'Mosaic Chunky', icon: '🧩', expr: `st(0, max(2, W/14)); S(floor(X/ld(0))*ld(0)+ld(0)/2, floor(Y/ld(0))*ld(0)+ld(0)/2)` },
+  { id: 'fx_slices', spatial: true, name: 'Slice Shift', icon: '🍰', expr: `st(0, hash(floor(Y/(H/14))*3.3+floor(T*8)*0.91)); S(X + if(gt(ld(0), 0.55), (ld(0)-0.55)*W*0.5, 0), Y)` },
+  { id: 'fx_slicesbig', spatial: true, name: 'Slice Shift Wide', icon: '🍰', expr: `st(0, hash(floor(Y/(H/6))*5.1+floor(T*5)*0.77)); S(X + if(gt(ld(0), 0.45), (ld(0)-0.5)*W*0.9, 0), Y)` },
+  { id: 'fx_mosh', spatial: true, name: 'Datamosh Smear', icon: '🫠', expr: `st(0, hash(floor(X/(W/9))*7.7+floor(T*2)*0.31)); S(X + if(gt(ld(0), 0.62), (ld(0)-0.62)*W*0.55, 0), Y)` },
+  { id: 'fx_mosaic60', spatial: true, name: 'Mosaic Fine', icon: '🧩', expr: mosaicExpr(90) },
+  { id: 'fx_mosaic24', spatial: true, name: 'Mosaic Medium', icon: '🧩', expr: mosaicExpr(36) },
+  { id: 'fx_mosaic10', spatial: true, name: 'Mosaic Chunky', icon: '🧩', expr: mosaicExpr(14) },
   { id: 'fx_poster4', name: 'Posterize 4', icon: '🎛', expr: `floor(S(X, Y)/64)*64 + 32` },
   { id: 'fx_poster6', name: 'Posterize 6', icon: '🎛', expr: `floor(S(X, Y)/43)*43 + 21` },
   { id: 'fx_solar', name: 'Solarize', icon: '☀', expr: `if(gt(S(X, Y), 130), 255 - S(X, Y), S(X, Y))` },
@@ -610,19 +627,19 @@ function pixelLibrary() {
   { id: 'fx_tiltwide', name: 'Tilt Shift Wide', icon: '🎯', expr: `st(1, clip(abs(Y - H*0.5)/(H*0.3), 0, 1)); S(X, Y)*(1 - ld(1)) + (${blurN(0.012)})*ld(1)` },
   { id: 'fx_spinblur2', name: 'Spin Blur Soft', icon: '🌀', expr: `(S(W/2 + (X - W/2)*0.99875 - (Y - H/2)*0.04998, H/2 + (X - W/2)*0.04998 + (Y - H/2)*0.99875) + S(X, Y) + S(W/2 + (X - W/2)*0.99875 + (Y - H/2)*0.04998, H/2 - (X - W/2)*0.04998 + (Y - H/2)*0.99875))/3` },
   // -- Distortion & Mirror --
-  { id: 'fx_kaleido4', name: 'Kaleidoscope 4', icon: '🔮', expr: kaleido(4) },
-  { id: 'fx_kaleido6', name: 'Kaleidoscope 6', icon: '🔮', expr: kaleido(6) },
-  { id: 'fx_kaleido8', name: 'Kaleidoscope 8', icon: '🔮', expr: kaleido(8) },
-  { id: 'fx_kaleido12', name: 'Kaleidoscope 12', icon: '🔮', expr: kaleido(12) },
-  { id: 'fx_mirrorquad', name: 'Mirror Quad', icon: '🪞', expr: `S(W/2 - abs(X - W/2), H/2 - abs(Y - H/2))` },
-  { id: 'fx_twirl1', name: 'Twirl', icon: '🌪', expr: twirl(0.9, 1) },
-  { id: 'fx_twirl2', name: 'Twirl Strong', icon: '🌪', expr: twirl(2.3, 0.55) },
-  { id: 'fx_bulge', name: 'Bulge', icon: '🔍', expr: `st(0, hypot(X - W/2, Y - H/2)/(0.72*hypot(W, H))); st(1, 1 - 0.4*max(0, 1 - ld(0)*ld(0))); S(W/2 + (X - W/2)*ld(1), H/2 + (Y - H/2)*ld(1))` },
-  { id: 'fx_pinch', name: 'Pinch', icon: '🤏', expr: `st(0, hypot(X - W/2, Y - H/2)/(0.72*hypot(W, H))); st(1, 1 + 0.45*max(0, 1 - ld(0)*ld(0))); S(W/2 + (X - W/2)*ld(1), H/2 + (Y - H/2)*ld(1))` },
-  { id: 'fx_squeeze', name: 'Squeeze In', icon: '↔', expr: `S(X*1.18 - W*0.09, Y)` },
-  { id: 'fx_stretchx', name: 'Stretch Wide', icon: '↔', expr: `S(X*0.84 + W*0.08, Y)` },
-  { id: 'fx_wavewarp', name: 'Wave Warp', icon: '〰', expr: `S(X + sin(Y/H*12.56 + T*2.2)*W*0.008, Y)` },
-  { id: 'fx_tunnel', name: 'Tunnel Pulse', icon: '🚇', expr: `st(0, 0.78 + 0.1*sin(T*1.6)); S(W/2 + (X - W/2)*ld(0), H/2 + (Y - H/2)*ld(0))` },
+  { id: 'fx_kaleido4', spatial: true, name: 'Kaleidoscope 4', icon: '🔮', expr: kaleido(4) },
+  { id: 'fx_kaleido6', spatial: true, name: 'Kaleidoscope 6', icon: '🔮', expr: kaleido(6) },
+  { id: 'fx_kaleido8', spatial: true, name: 'Kaleidoscope 8', icon: '🔮', expr: kaleido(8) },
+  { id: 'fx_kaleido12', spatial: true, name: 'Kaleidoscope 12', icon: '🔮', expr: kaleido(12) },
+  { id: 'fx_mirrorquad', spatial: true, name: 'Mirror Quad', icon: '🪞', expr: `S(W/2 - abs(X - W/2), H/2 - abs(Y - H/2))` },
+  { id: 'fx_twirl1', spatial: true, name: 'Twirl', icon: '🌪', expr: twirl(0.9, 1) },
+  { id: 'fx_twirl2', spatial: true, name: 'Twirl Strong', icon: '🌪', expr: twirl(2.3, 0.55) },
+  { id: 'fx_bulge', spatial: true, name: 'Bulge', icon: '🔍', expr: `st(0, hypot(X - W/2, Y - H/2)/(0.72*hypot(W, H))); st(1, 1 - 0.4*max(0, 1 - ld(0)*ld(0))); S(W/2 + (X - W/2)*ld(1), H/2 + (Y - H/2)*ld(1))` },
+  { id: 'fx_pinch', spatial: true, name: 'Pinch', icon: '🤏', expr: `st(0, hypot(X - W/2, Y - H/2)/(0.72*hypot(W, H))); st(1, 1 + 0.45*max(0, 1 - ld(0)*ld(0))); S(W/2 + (X - W/2)*ld(1), H/2 + (Y - H/2)*ld(1))` },
+  { id: 'fx_squeeze', spatial: true, name: 'Squeeze In', icon: '↔', expr: `S(X*1.18 - W*0.09, Y)` },
+  { id: 'fx_stretchx', spatial: true, name: 'Stretch Wide', icon: '↔', expr: `S(X*0.84 + W*0.08, Y)` },
+  { id: 'fx_wavewarp', spatial: true, name: 'Wave Warp', icon: '〰', expr: `S(X + sin(Y/H*12.56 + T*2.2)*W*0.008, Y)` },
+  { id: 'fx_tunnel', spatial: true, name: 'Tunnel Pulse', icon: '🚇', expr: `st(0, 0.78 + 0.1*sin(T*1.6)); S(W/2 + (X - W/2)*ld(0), H/2 + (Y - H/2)*ld(0))` },
   { id: 'fx_prism', name: 'Prism Fringe', icon: '🌈', expr: `S(W/2 + (X - W/2)*(1 + C(0.025, 0, -0.025)), H/2 + (Y - H/2)*(1 + C(0.025, 0, -0.025)))` },
   // -- Film & Vintage --
   { id: 'fx_grainfine', name: 'Fine Grain', icon: '🎞', expr: `S(X, Y) + (hash(X*1.37 + Y*2.11 + floor(T*24)*7.7) - 0.5)*16` },
@@ -652,15 +669,15 @@ function pixelLibrary() {
   { id: 'fx_washteal', name: 'Teal Wash', icon: '🌊', expr: `S(X, Y)*0.85 + C(6, 62, 66)*(1 - Y/H)` },
   { id: 'fx_glowpulse', name: 'Glow Pulse', icon: '✨', expr: `(S(X, Y) + (${crossBlur(0.005)})*0.3) * (1 + 0.13*sin(T*2.6))` },
   // -- Motion --
-  { id: 'fx_shake1', name: 'Camera Shake', icon: '📳', expr: `S(X + sin(T*43)*W*0.004 + sin(T*97)*W*0.0015, Y + cos(T*37)*H*0.005)` },
-  { id: 'fx_shake2', name: 'Impact Tremor', icon: '📳', expr: `S(X + sin(T*61)*W*0.011 + sin(T*131)*W*0.003, Y + cos(T*53)*H*0.012)` },
-  { id: 'fx_jitter', name: 'Frame Jitter', icon: '📳', expr: `st(0, hash(floor(T*12) + 0.4)); st(1, hash(floor(T*12) + 8.4)); S(X + (ld(0) - 0.5)*W*0.012, Y + (ld(1) - 0.5)*H*0.012)` },
-  { id: 'fx_drift', name: 'Handheld Drift', icon: '📳', expr: `S(X + sin(T*0.45)*W*0.02 + sin(T*1.3)*W*0.004, Y + cos(T*0.38)*H*0.018)` },
-  { id: 'fx_pulsezoom', name: 'Pulse Zoom', icon: '💓', expr: `st(0, 1 + 0.07*sin(T*2.2)); S(W/2 + (X - W/2)/ld(0), H/2 + (Y - H/2)/ld(0))` },
+  { id: 'fx_shake1', spatial: true, name: 'Camera Shake', icon: '📳', expr: `S(X + sin(T*43)*W*0.004 + sin(T*97)*W*0.0015, Y + cos(T*37)*H*0.005)` },
+  { id: 'fx_shake2', spatial: true, name: 'Impact Tremor', icon: '📳', expr: `S(X + sin(T*61)*W*0.011 + sin(T*131)*W*0.003, Y + cos(T*53)*H*0.012)` },
+  { id: 'fx_jitter', spatial: true, name: 'Frame Jitter', icon: '📳', expr: `st(0, hash(floor(T*12) + 0.4)); st(1, hash(floor(T*12) + 8.4)); S(X + (ld(0) - 0.5)*W*0.012, Y + (ld(1) - 0.5)*H*0.012)` },
+  { id: 'fx_drift', spatial: true, name: 'Handheld Drift', icon: '📳', expr: `S(X + sin(T*0.45)*W*0.02 + sin(T*1.3)*W*0.004, Y + cos(T*0.38)*H*0.018)` },
+  { id: 'fx_pulsezoom', spatial: true, name: 'Pulse Zoom', icon: '💓', expr: `st(0, 1 + 0.07*sin(T*2.2)); S(W/2 + (X - W/2)/ld(0), H/2 + (Y - H/2)/ld(0))` },
   { id: 'fx_breathe', name: 'Breathing', icon: '💓', expr: `st(0, 1 + 0.022*sin(T*0.9)); S(W/2 + (X - W/2)/ld(0), H/2 + (Y - H/2)/ld(0))*1.03` },
   { id: 'fx_strobe', name: 'Strobe', icon: '⚡', expr: `S(X, Y) * if(gt(sin(T*22), 0.1), 1.12, 0.45)` },
-  { id: 'fx_spinslow', name: 'Slow Sway', icon: '💓', expr: `st(0, sin(T*0.7)*0.045); st(1, cos(ld(0))); st(2, sin(ld(0))); S(W/2 + (X - W/2)*ld(1) + (Y - H/2)*ld(2), H/2 - (X - W/2)*ld(2) + (Y - H/2)*ld(1))` },
-  { id: 'fx_zoomslow', name: 'Slow Zoom', icon: '💓', expr: `st(0, 1 + 0.3*smooth(0, 6, T)); S(W/2 + (X - W/2)/ld(0), H/2 + (Y - H/2)/ld(0))` },
+  { id: 'fx_spinslow', spatial: true, name: 'Slow Sway', icon: '💓', expr: `st(0, sin(T*0.7)*0.045); st(1, cos(ld(0))); st(2, sin(ld(0))); S(W/2 + (X - W/2)*ld(1) + (Y - H/2)*ld(2), H/2 - (X - W/2)*ld(2) + (Y - H/2)*ld(1))` },
+  { id: 'fx_zoomslow', spatial: true, name: 'Slow Zoom', icon: '💓', expr: `st(0, 1 + 0.3*smooth(0, 6, T)); S(W/2 + (X - W/2)/ld(0), H/2 + (Y - H/2)/ld(0))` },
   ];
 }
 

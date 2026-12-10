@@ -17,6 +17,8 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { spawn } = require('../system/childProcesses.cjs');
 
+const { audioStreamSpec, videoStreamSpec } = require('./quality.cjs');
+
 const VERSION = 'edit-style-v2';
 const MAX_SEC = 30 * 60;          // longer references: the first 30 minutes
 const FPS_CAP = 30;               // analysis frame rate (cut times keep FFmpeg's precision)
@@ -203,11 +205,11 @@ const escapeFilterPath = (file) => require('./ffmpeg.cjs').escapeFilterPath(file
 // Streams the video at the analysis rate and size, calling onFrame(index, rgb).
 // One decode feeds both FFmpeg's scene-change detector (its times go to `sceneFile`)
 // and the raw analysis frames: decoding is the expensive part (4K HEVC especially).
-async function readFrames(ffmpegPath, file, { fps, w, h, seconds, signal, spawnDecoder, sceneFile, threshold }, onFrame) {
+async function readFrames(ffmpegPath, file, { fps, w, h, seconds, signal, spawnDecoder, sceneFile, threshold, media }, onFrame) {
   const size = w * h * 3;
   let pending = Buffer.alloc(0), index = 0;
   const args = ['-hide_banner', '-v', 'error', '-i', file, '-t', String(seconds), '-an', '-filter_complex',
-    `[0:v:0]fps=${fps},scale=320:-2,split[s][f];[s]scdet=threshold=${threshold},metadata=print:key=lavfi.scd.time:file='${escapeFilterPath(sceneFile)}',nullsink;[f]scale=${w}:${h}:flags=area,format=rgb24[o]`,
+    `[${videoStreamSpec(0, media)}]fps=${fps},scale=320:-2,split[s][f];[s]scdet=threshold=${threshold},metadata=print:key=lavfi.scd.time:file='${escapeFilterPath(sceneFile)}',nullsink;[f]scale=${w}:${h}:flags=area,format=rgb24[o]`,
     '-map', '[o]', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'];
   const consume = (chunk) => {
     pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
@@ -232,9 +234,9 @@ async function readFrames(ffmpegPath, file, { fps, w, h, seconds, signal, spawnD
   return index;
 }
 
-async function decodeAudio(ffmpegPath, file, { sr, seconds, signal }) {
+async function decodeAudio(ffmpegPath, file, { sr, seconds, signal, media }) {
   const chunks = [];
-  await run(ffmpegPath, ['-hide_banner', '-v', 'error', '-i', file, '-t', String(seconds), '-map', '0:a:0', '-ac', '1', '-ar', String(sr), '-f', 'f32le', 'pipe:1'],
+  await run(ffmpegPath, ['-hide_banner', '-v', 'error', '-i', file, '-t', String(seconds), '-map', audioStreamSpec(0, media), '-ac', '1', '-ar', String(sr), '-f', 'f32le', 'pipe:1'],
     { signal, onStdout: (d) => chunks.push(d) });
   const buf = Buffer.concat(chunks);
   return new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.length / 4));
@@ -390,11 +392,12 @@ function createEditStyle({ ffmpegPath, probe, analyzeSamples, transcribe, finger
   };
 
   async function analyze(file, { speech = true, threshold = 10, signal, onProgress } = {}) {
-    const options = { speech: !!(speech && transcribe), threshold };
-    const fp = fingerprint ? fingerprint(file) : null, k = fp ? key(fp, options) : null;
+    const fp = fingerprint ? fingerprint(file) : null;
+    const info = await probe(file);
+    const options = { speech: !!(speech && transcribe), threshold, ...(info.audioStream > 0 && { audioStream: info.audioStream }), ...(info.videoStream > 0 && { videoStream: info.videoStream }) };
+    const k = fp ? key(fp, options) : null;
     const cached = k && readCache(k);
     if (cached) return { ...cached, cached: true };
-    const info = await probe(file);
     if (info.type !== 'video' || !(info.duration > 0)) throw new Error('A reference must be a video with a known duration.');
     const duration = Math.min(info.duration, MAX_SEC), fps = Math.max(5, Math.min(FPS_CAP, Math.round(info.fps || 30)));
     const aspect = (info.rotation === 90 || info.rotation === 270) ? info.height / info.width : info.width / info.height;
@@ -421,7 +424,7 @@ function createEditStyle({ ffmpegPath, probe, analyzeSamples, transcribe, finger
       && diffs[t] > 2 * quantile(diffs.slice(Math.max(1, t - 15), t + 16), 0.5);
     let frames, rawCuts = [];
     try {
-      frames = await readFrames(ffmpegPath, file, { fps, w: cw, h: ch, seconds: duration, signal, spawnDecoder, sceneFile, threshold }, (i, frame) => {
+      frames = await readFrames(ffmpegPath, file, { fps, w: cw, h: ch, seconds: duration, signal, spawnDecoder, sceneFile, threshold, media: info }, (i, frame) => {
         const thumb = shrink(frame, cw, ch, TW, TH);
         diffs.push(i ? mad(thumb, thumbs[i - 1]) : 0); thumbs.push(thumb);
         ring.set(i, frame); ring.delete(i - RING);
@@ -479,10 +482,10 @@ function createEditStyle({ ffmpegPath, probe, analyzeSamples, transcribe, finger
     // 5) Sound: loudness, silence, tempo, cuts against the beat; speech when available.
     let samples = null, beats = null, loudness = null, words = null, segments = null, speechNote = null;
     if (info.hasAudio) {
-      samples = await decodeAudio(ffmpegPath, file, { sr: 11025, seconds: duration, signal }).catch(() => null);
+      samples = await decodeAudio(ffmpegPath, file, { sr: 11025, seconds: duration, signal, media: info }).catch(() => null);
       if (samples?.length) {
         try { beats = analyzeSamples(samples, { sr: 11025 }); } catch { beats = null; }
-        const log = await run(ffmpegPath, ['-hide_banner', '-nostats', '-i', file, '-t', String(duration), '-map', '0:a:0', '-af', 'ebur128=peak=true', '-f', 'null', '-'], { signal, maxErr: 20000 }).catch(() => '');
+        const log = await run(ffmpegPath, ['-hide_banner', '-nostats', '-i', file, '-t', String(duration), '-map', audioStreamSpec(0, info), '-af', 'ebur128=peak=true', '-f', 'null', '-'], { signal, maxErr: 20000 }).catch(() => '');
         const summary = log.slice(log.lastIndexOf('Summary:')), num = (re) => { const m = re.exec(summary); return m ? Number(m[1]) : null; };
         loudness = { integrated_lufs: num(/I:\s*(-?[\d.]+)\s*LUFS/), loudness_range_lu: num(/LRA:\s*(-?[\d.]+)\s*LU/) };
       } else samples = null;
@@ -490,7 +493,7 @@ function createEditStyle({ ffmpegPath, probe, analyzeSamples, transcribe, finger
       if (options.speech && samples) {
         try {
           // Segments with words (or plain words from older adapters).
-          const got = await transcribe(file, { seconds: duration, signal });
+          const got = await transcribe(file, { seconds: duration, signal, media: info });
           segments = got.some((x) => Array.isArray(x.words)) ? got : null;
           words = segments ? segments.flatMap((x) => x.words || []) : got;
         }

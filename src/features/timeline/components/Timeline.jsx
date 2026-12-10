@@ -772,7 +772,7 @@ export default function Timeline({
         const snapped = snapPoint(edge0, clip.id, { playhead: false });
         if (snapped !== edge0) { d += snapped - edge0; setSnapAt(snapped); }
       }
-      if (track === 'text' && o.words?.length) {
+      if (track === 'text' && (o.words?.length || o.textMotionOffsets)) {
         dispatch({ type: 'trimClip', track, id: clip.id, edge: mode, delta: mode === 'left' ? d : -d });
         return;
       }

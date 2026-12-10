@@ -8,6 +8,8 @@ import { execFileSync } from 'child_process';
 import { createRequire } from 'module';
 import { LINK_FILE_SLACK, emptyProject, historyReducer, videoLayout } from "../../../src/state/store.js";
 
+import { detachedAudioWindow, renderable } from '../../../shared/projectRender.mjs';
+import { audioGain, sliceFades } from '../../../src/features/audio/fades.js';
 const require = createRequire(import.meta.url);
 const { detach } = require("../../../electron/media/detach.cjs");
 const { ffmpegPath, probe } = require("../../../electron/media/ffmpeg.cjs");
@@ -145,6 +147,60 @@ const get = (p, list, id) => p[list].find((c) => c.id === id);
     { type: 'moveVideo', id: 'v1', toIndex: 0 },
   ]);
   ok(get(s.present, 'audioClips', 'a1').start === 2, 'after unlink the audio stays put when the video moves');
+}
+
+
+// A cut-centered dissolve extends the sources on both sides of the authored cut.
+// The cached WAV contains those handles; the editable pair keeps its ordinary
+// length and only its first/last split piece can play the matching handle.
+{
+  const a = { id:'head', mediaId:'m1', in:1, out:3, speed:1 };
+  const b = { id:'body', mediaId:'m1', in:1, out:3, speed:1, transition:{ type:'fade', duration:1, placement:'cut' } };
+  const c = { ...b, id:'tail' };
+  const p = { ...emptyProject(), media, videoClips:[a,b,c] };
+  const w = detachedAudioWindow(p,'video',b);
+  ok(w.from === .5 && w.to === 3.5 && w.fadeIn === 1 && w.fadeOut === 1, 'detach captures both source handles and transition ramps');
+  const wav = { id:'detached', mediaId:'w1', start:2, in:.5, out:2.5, speed:1, linkId:'detach', linkOff:0, linkInOff:-.5,
+    transitionFadeIn:1, transitionFadeInOffset:.5, transitionFadeOut:1, transitionFadeOutOffset:.5,
+    detachedAudioHandles:{in:.5,out:2.5,fileEnd:3} };
+  const linked = { ...p, videoClips:[a,{...b, muted:true, linkId:'detach'},c], audioClips:[wav] };
+  const sound = renderable(linked).audioClips[0];
+  ok(sound.start === 1.5 && sound.in === 0 && sound.out === 3 && audioGain(sound,.25,3) === .25 && audioGain(sound,2.75,3) === .25, 'both handle ramps play at the original timeline gain');
+  const parts = run(state(linked),[{type:'split',track:'video',id:'body',t:3,newId:'next'}]);
+  const pair = renderable(parts.present).audioClips;
+  ok(pair.length === 2 && pair[0].start === 1.5 && pair[0].out === 1.5 && pair[1].start === 3 && pair[1].in === 1.5 && pair[1].out === 3,
+    'splitting linked audio preserves just the two exterior handles without a gap or repeated audio');
+  const editable = { ...linked, media: media.map(m => m.id === 'w1' ? { ...m, origin:'detach', duration:3 } : m) };
+  const transition = value => ({ type:'update', track:'video', id:'body', patch:{transition:value} });
+  const remove = transition(null);
+  const cut = historyReducer(state(editable), remove), remaining = renderable(cut.present).audioClips[0];
+  ok(remaining.start === 2 && remaining.in === .5 && remaining.out === 3 && !remaining.transitionFadeIn && remaining.transitionFadeOut === 1,
+    'removing the incoming transition releases only its pre-roll and fade');
+  const undo = historyReducer(cut, {type:'undo'}), redo = historyReducer(undo, {type:'redo'});
+  ok(renderable(undo.present).audioClips[0].start === 1.5 && renderable(redo.present).audioClips[0].start === 2,
+    'undo and redo restore the linked sound together with the transition');
+  const shortened = historyReducer(state(editable), transition({...b.transition,duration:.4}));
+  const shorter = renderable(shortened.present).audioClips[0];
+  ok(Math.abs(shorter.start-1.8) < 1e-8 && Math.abs(shorter.in-.3) < 1e-8 && shorter.transitionFadeIn === .4 && shorter.out === 3,
+    'shortening a dissolve reads only the required cached handle and retains the other transition');
+  const restored = renderable(historyReducer(shortened,transition(b.transition)).present).audioClips[0];
+  ok(restored.start === 1.5 && restored.in === 0 && restored.out === 3, 'lengthening a dissolve restores material available in the cached WAV');
+  const free = { ...editable, audioClips:[{...wav,linkId:undefined}], videoClips:[a,b,c] };
+  ok(renderable(historyReducer(state(free),remove).present).audioClips[0].start === 1.5,
+    'after unlinking the WAV keeps its own envelope through picture transition changes');
+  const external = { ...editable, media, audioClips:[{...wav}] };
+  ok(historyReducer(state(external),remove).present.audioClips[0].transitionFadeIn === 1,
+    'a separately recorded linked microphone retains its authored envelope');
+  const locked = state({...editable,layerState:{'audio:0':{locked:true}}});
+  ok(historyReducer(locked,remove) === locked, 'a locked detached sound blocks its coupled transition change');
+  const allPre = {...wav, in:1, out:3, transitionFadeInOffset:1, detachedAudioHandles:{in:1,out:3,fileEnd:3}};
+  const pre = { ...allPre, ...sliceFades(allPre,0,1,2), out:2 };
+  const renderedPre = renderable({...p,audioClips:[pre]}).audioClips[0];
+  ok(audioGain(renderedPre,.25,2) === .25, 'a split retains a fade that lies entirely in the pre-roll');
+  const unlinked = {...linked, audioClips:[{...wav,linkId:undefined}], videoClips:[a,b,c]};
+  ok(renderable(unlinked).audioClips[0].start === 1.5, 'unlinking the detached WAV keeps its existing audible lead-in');
+  const moved = renderable({...unlinked,audioClips:[{...wav,start:.1}] }).audioClips[0];
+  ok(moved.start === 0 && Math.abs(moved.in - .4) < 1e-9 && Math.abs(moved.transitionFadeInOffset - .4) < 1e-9, 'moving the WAV to the start clips its pre-roll at timeline zero and preserves the envelope');
 }
 
 console.log(fails.length ? `\n${fails.length} FAILURE(S)` : '\nALL PASS');

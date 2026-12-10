@@ -63,6 +63,11 @@ const gap = (f) => rmsDb(f, 1.35, 1.55);
   for (const strength of ['light', 'standard', 'strong']) {
     const { path: out, noiseDb } = await enhance(item, { from: 0, to: 6.4, strength, cacheDir, ffmpegPath: ff.ffmpegPath });
     ok(fs.existsSync(out), `${strength}: enhanced file rendered (measured floor ${noiseDb.toFixed(1)} dB)`);
+    if (strength === 'light') {
+      const known = await enhance({ ...item, channels: 1 }, { from: 0, to: 6.4, strength,
+        cacheDir: path.join(dir, 'known-mono'), ffmpegPath: ff.ffmpegPath });
+      ok(Math.abs(burst(known.path) - burst(out)) < .01, 'legacy mono clips and probed mono clips have the same enhanced level');
+    }
     drops[strength] = g0 - gap(out);
     const bd = burst(out) - b0;
     console.log(`  ${strength}: gap drop ${drops[strength].toFixed(1)} dB, burst change ${bd.toFixed(1)} dB`);

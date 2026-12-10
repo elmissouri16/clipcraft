@@ -4,12 +4,13 @@
 // graphic's code and inputs, so edit_graphic can change data or design and render again; placement,
 // keyframes, fades and pinning work as on any overlay. The render returns sample frames, so the
 // agent sees what it drew. Plan: docs/design/motion-graphics.md.
-import { clipLen, clipLocked, uid, videoLayout } from '../../state/store.js';
+import { clipLocked, uid, videoLayout } from '../../state/store.js';
 import { projectRevision } from './context.js';
 import { graphicsGuide, GRAPHICS_TOPICS } from './graphicsGuide.js';
 import { bundledGraphicFamilies } from '../graphics/graphicFonts.js';
 import { libraryPictures } from '../graphics/graphicImages.js';
 import { renderGraphicMedia, swapGraphicActions } from '../graphics/graphicMedia.js';
+import { graphicSourceDuration } from '../graphics/graphicEdits.js';
 import { SCENE3D_MODE, effectiveScene3d, graphicModelRefs, normalizeScene3d, patchScene3d } from '../../../shared/scene3d.mjs';
 
 const S = { type: 'STRING' }, N = { type: 'NUMBER' };
@@ -24,7 +25,9 @@ export const GRAPHICS_DECLARATIONS = [
     parameters: { type: 'OBJECT', properties: { code: S, inputs: { type: 'OBJECT', description: 'Values for the component inputs (data, text, colours, library picture media ids)' }, fonts: FONTS,
       start_sec: N, duration_sec: N, name: S, graphic_role: { ...ROLE, description: 'Use title for a readable editorial title, decorative for a logo or accent, or auto to infer from the graphic.' } }, required: ['code', 'duration_sec'] } },
   { name: 'edit_graphic', description: 'Change a graphic added with add_graphic and render it again in place: new inputs (merged unless replace_inputs), new code, fonts or duration. The clip keeps its position, keyframes and effects.',
-    parameters: { type: 'OBJECT', properties: { clip_id: S, inputs: { type: 'OBJECT' }, replace_inputs: { type: 'BOOLEAN' }, code: S, fonts: FONTS, duration_sec: N, graphic_role: ROLE }, required: ['clip_id'] } },
+    parameters: { type: 'OBJECT', properties: { clip_id: S, inputs: { type: 'OBJECT' }, replace_inputs: { type: 'BOOLEAN' }, code: S, fonts: FONTS,
+      duration_sec: { ...N, description: 'Full animation duration in source seconds. Supplying it keeps the current in-point and moves the out-point to the new end. Omit it to keep both trims.' },
+      graphic_role: ROLE }, required: ['clip_id'] } },
   { name: 'get_3d_graphic', description: 'Read a scene by clip ID, inspect a GLB by model ID, or read the 3D authoring guide and available GLBs.',
     parameters: { type: 'OBJECT', properties: { clip_id: S, model_id: S } } },
   { name: 'search_3d_assets', description: 'Find downloadable models. Discover installed providers with list_options media_sources.',
@@ -57,8 +60,8 @@ export function createGraphicsTools({ project, dispatch, after, api, requestId, 
   const drafts = new Map();
   // Render through the agent job (sample frames for the model); returns { media, result } or { error }.
   const render = async (args) => {
-    const { draftKey, ...recipe } = args;
-    const out = await renderGraphicMedia({ api, project: project(), ...recipe, agent: { requestId, revision: projectRevision(project()), draftKey } });
+    const { draftKey, sampleWindow, ...recipe } = args;
+    const out = await renderGraphicMedia({ api, project: project(), ...recipe, agent: { requestId, revision: projectRevision(project()), draftKey, sampleWindow } });
     return isCanceled?.() && !out.error ? { error: 'Graphic render stopped.', canceled: true } : out;
   };
   // Sample frames as one contact sheet for the model.
@@ -202,12 +205,8 @@ export function createGraphicsTools({ project, dispatch, after, api, requestId, 
       if (clip.in >= out.media.duration) return { error: 'The requested duration ends before the current trim point.' };
       const current = placed(project(), clip_id);
       if (current.clip !== clip || projectRevision(project()) !== revision) return { error: 'The project changed during 3D rendering. Read the clip and retry.' };
-      const update = swapGraphicActions(project(), track, clip, out.media);
       const end = resize ? out.media.duration : Math.min(out.media.duration, clip.out);
-      Object.assign(update.actions[1].patch, { in: clip.in, out: end });
-      const coverage = update.actions.find(action => action.type === 'extendVideoTo');
-      if (coverage) coverage.end = (clip.start || 0) + (end - clip.in) / (clip.speed || 1);
-      dispatch(update);
+      dispatch(swapGraphicActions(project(), track, clip, out.media, end));
       await settle?.();
       const updated = placed(project(), clip_id);
       return updated.clip?.mediaId === out.media.id ? report3d(out, updated.clip, start_sec) : { error: 'Could not update the 3D graphic.' };
@@ -234,9 +233,7 @@ export function createGraphicsTools({ project, dispatch, after, api, requestId, 
 
     async edit_graphic({ clip_id, inputs, replace_inputs = false, code, fonts, duration_sec, graphic_role } = {}) {
       if (graphic_role !== undefined && !ROLE.enum.includes(graphic_role)) return { error: 'graphic_role must be title, decorative or auto.' };
-      const p = project(), found = [['overlay', p.overlayClips || []], ['video', p.videoClips]].map(([track, list]) => [track, list.find((c) => c.id === clip_id)]).find(([, c]) => c);
-      const [track, clip] = found || [];
-      const old = clip && p.media.find((m) => m.id === clip.mediaId);
+      const p = project(), { track, clip, media: old } = placed(p, clip_id);
       if (!clip || !old?.graphic) return { error: `Clip "${clip_id}" is not a graphic added with add_graphic. Call get_project to see the real ids.` };
       if (old.graphic.renderer === SCENE3D_MODE) return { error: 'Use edit_3d_graphic for this 3D scene.' };
       if (clipLocked(p, track, clip)) return { error: 'Unlock the graphic’s layer before editing it.' };
@@ -246,14 +243,24 @@ export function createGraphicsTools({ project, dispatch, after, api, requestId, 
         return after({ clip_id, graphic_role });
       }
       const g = { ...old.graphic, inputs: clip.graphicDraft?.inputs || old.graphic.inputs };
+      const duration = duration_sec ?? Math.max(.2, graphicSourceDuration(clip, old), clip.out);
+      if (duration <= (clip.in || 0)) return { error: 'The requested duration ends before the current trim point.' };
+      const revision = projectRevision(p);
+      const start = track === 'overlay' ? clip.start || 0 : videoLayout(p.videoClips).find(row => row.clip.id === clip.id).start;
       const out = await render({ code: code ?? g.code, inputs: replace_inputs ? inputs || {} : { ...g.inputs, ...(inputs || {}) }, fonts: fonts ?? g.fonts,
-        duration_sec: duration_sec ?? clipLen(clip), start_sec: clip.start || 0, name: old.name });
+        duration_sec: duration, start_sec: start, name: old.name,
+        sampleWindow: { from: clip.in || 0, to: duration_sec === undefined ? clip.out : duration, speed: clip.speed || 1 } });
       if (out.error) return out;
-      const update = swapGraphicActions(project(), track, clip, out.media);
+      const current = project();
+      if (projectRevision(current) !== revision) return { error: 'The project changed during graphic rendering. Read the clip and retry.' };
+      const end = duration_sec === undefined ? clip.out : out.media.duration;
+      if (end <= (clip.in || 0)) return { error: 'The requested duration ends before the current trim point.' };
+      const update = swapGraphicActions(current, track, placed(current, clip_id).clip, out.media, end);
       if (graphic_role !== undefined) update.actions.push(roleEdit);
       dispatch(update);
       await settle?.();
-      return report(out, { clip_id: clip.id, start_sec: clip.start || 0, graphic_role: graphic_role ?? clip.graphicRole });
+      if (placed(project(), clip_id).clip?.mediaId !== out.media.id) return { error: 'Could not update the graphic. Check whether its layer is locked.' };
+      return report(out, { clip_id: clip.id, start_sec: start, graphic_role: graphic_role ?? clip.graphicRole });
     },
   };
 }

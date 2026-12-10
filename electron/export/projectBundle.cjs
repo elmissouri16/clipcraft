@@ -2,10 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
-const { graphicImageRefs } = require('../../shared/graphicImageRefs.mjs');
-const { graphicRecipe } = require('../../shared/graphicPhotoInputs.mjs');
-const { SCENE3D_MODE, sceneModelIds } = require('../../shared/scene3d.mjs');
-const { visitProjectAssets } = require('../project/projectfile.cjs');
+const { clipMediaReferences, visitProjectAssets } = require('../../shared/clipMediaReferences.mjs');
 const { bundleLicenses } = require('./bundleLicenses.cjs');
 
 const clipLists = ['videoClips', 'overlayClips', 'audioClips', 'customClips'];
@@ -15,28 +12,11 @@ const cleanName = value => {
 };
 
 function referencedMedia(project) {
-  const media = new Map(project.media.map(item => [item.id, item]));
-  const used = new Set();
-  const add = id => {
-    if (id == null || used.has(id)) return;
-    const item = media.get(id);
-    if (!item?.path) throw Error(`Missing project media: ${item?.name || id}`);
-    used.add(id);
-    for (const image of graphicImageRefs(project, graphicRecipe(item)?.inputs)) add(image.id);
-    if (graphicRecipe(item)?.renderer === SCENE3D_MODE) for (const model of sceneModelIds(graphicRecipe(item).inputs.scene)) add(model);
-  };
-  for (const key of clipLists) {
-    for (const clip of project[key] || []) {
-      if (clip.gap) continue;
-      add(clip.mediaId);
-      add(clip.reversed?.mediaId);
-      for (const image of graphicImageRefs(project, clip.graphicDraft?.inputs)) add(image.id);
-      if (graphicRecipe(media.get(clip.mediaId))?.renderer === SCENE3D_MODE) {
-        for (const model of sceneModelIds(clip.graphicDraft?.inputs?.scene)) add(model);
-      }
-    }
-  }
-  return project.media.filter(item => used.has(item.id));
+  const clips = clipLists.flatMap(key => project[key] || []);
+  const { media, missing } = clipMediaReferences(project, clips);
+  if (missing.length) throw Error(`Missing project media: ${missing[0]}`);
+  const ids = new Set(media.map(item => item.id));
+  return project.media.filter(item => ids.has(item.id));
 }
 
 function beginProjectBundle(parent, name, extension) {
@@ -66,6 +46,7 @@ async function prepareProjectBundle(bundle, source, onProgress, listPacks) {
   visitProjectAssets(project, (object, key, label) => references.push({ object, key, label }));
   const media = new Set(project.media);
   const copies = new Map();
+  const renderPaths = new Map();
   for (const { object, key, label } of references) {
     signal.throwIfAborted();
     const file = object[key];
@@ -73,14 +54,15 @@ async function prepareProjectBundle(bundle, source, onProgress, listPacks) {
       const sourcePath = await fs.promises.realpath(file);
       let copy = copies.get(sourcePath);
       if (!copy) {
-        const stat = await fs.promises.stat(sourcePath);
+        const stat = await fs.promises.stat(sourcePath, { bigint: true });
         if (!stat.isFile()) throw Error('The source is not a file.');
         const ext = path.extname(file);
         const name = `${copies.size + 1}-${cleanName(path.basename(file, ext))}${/^\.[a-z0-9]{1,12}$/i.test(ext) ? ext : ''}`;
-        copy = { sourcePath, name, size: stat.size };
+        copy = { sourcePath, name, size: Number(stat.size), stat };
         copies.set(sourcePath, copy);
       }
       object[key] = `media/${copy.name}`;
+      renderPaths.set(file, path.join(assetDir, copy.name));
       if (key === 'path' && media.has(object)) object.size = copy.size;
     } catch (error) {
       throw Error(`${label || path.basename(file)}: ${error.message}`);
@@ -88,7 +70,7 @@ async function prepareProjectBundle(bundle, source, onProgress, listPacks) {
   }
   const total = [...copies.values()].reduce((bytes, file) => bytes + file.size, 0);
   let copied = 0, reportedAt = 0;
-  for (const { sourcePath, name, size } of copies.values()) {
+  for (const { sourcePath, name, size, stat } of copies.values()) {
     signal.throwIfAborted();
     const input = fs.createReadStream(sourcePath);
     let bytes = 0;
@@ -101,7 +83,10 @@ async function prepareProjectBundle(bundle, source, onProgress, listPacks) {
       }
     });
     await pipeline(input, fs.createWriteStream(path.join(assetDir, name), { flags: 'wx' }), { signal });
-    if (bytes !== size) throw Error(`Media changed during export: ${path.basename(sourcePath)}`);
+    const after = await fs.promises.stat(sourcePath, { bigint: true });
+    if (bytes !== size || ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(key => after[key] !== stat[key])) {
+      throw Error(`Media changed during export: ${path.basename(sourcePath)}`);
+    }
     copied += bytes;
   }
   signal.throwIfAborted();
@@ -110,6 +95,7 @@ async function prepareProjectBundle(bundle, source, onProgress, listPacks) {
   await fs.promises.writeFile(bundle.projectFile, JSON.stringify(project, null, 2), { flag: 'wx', signal });
   onProgress(1);
   bundle.prepared = true;
+  return [...renderPaths];
 }
 
 function publishProjectBundle(bundle) {

@@ -4,6 +4,7 @@
 // from its autocorrelation, then dynamic-programming beat placement. Downbeats
 // are an estimate (strongest 4-beat phase), reported as such.
 const fs = require('node:fs');
+const { audioStreamSpec } = require('../media/quality.cjs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('../system/childProcesses.cjs');
@@ -162,13 +163,13 @@ function parseLoudness(log) {
   return { integrated_lufs: num(/I:\s*(-?[\d.]+)\s*LUFS/), loudness_range_lu: num(/LRA:\s*(-?[\d.]+)\s*LU/), true_peak_db: num(/Peak:\s*(-?[\d.]+|-inf)\s*dBFS/) };
 }
 
-function measureFileLoudness(ffmpegPath, file, { start_sec, end_sec, signal } = {}) {
+function measureFileLoudness(ffmpegPath, file, { start_sec, end_sec, signal, media } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(aborted());
     const bounded = end_sec !== undefined;
     const filter = bounded ? `atrim=start=${start_sec ?? 0}:end=${end_sec},asetpts=PTS-STARTPTS,ebur128=peak=true` : 'ebur128=peak=true';
     const child = spawn(ffmpegPath, ['-hide_banner', '-nostats', ...(bounded ? ['-t', String(end_sec)] : []),
-      '-i', file, '-map', '0:a:0', '-vn', '-af', filter, '-f', 'null', '-'], { windowsHide: true, ...(signal ? { signal } : {}) });
+      '-i', file, '-map', audioStreamSpec(0, media), '-vn', '-af', filter, '-f', 'null', '-'], { windowsHide: true, ...(signal ? { signal } : {}) });
     let log = '';
     child.stderr.on('data', chunk => { log = (log + chunk).slice(-20000); });
     child.on('error', error => reject(error.name === 'AbortError' ? aborted() : error));
@@ -181,10 +182,10 @@ function measureFileLoudness(ffmpegPath, file, { start_sec, end_sec, signal } = 
 }
 
 function createRhythmService({ renderAudio, ffmpegPath }) {
-  const withWav = async (project, opts, run) => {
+  const withWav = async (project, opts, run, stereo = false) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clipcraft-rhythm-'));
     try {
-      const wav = await renderAudio(project, path.join(tmp, 'a.wav'), { source: opts.source || 'all', clip_ids: opts.clip_ids, signal: opts.signal });
+      const wav = await renderAudio(project, path.join(tmp, 'a.wav'), { source: opts.source || 'all', clip_ids: opts.clip_ids, signal: opts.signal, stereo });
       return await run(wav);
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   };
@@ -202,8 +203,8 @@ function createRhythmService({ renderAudio, ffmpegPath }) {
       }
       return withWav(project, opts, async wav => ({
         ok: true, ...await measureFileLoudness(ffmpegPath, wav, { start_sec, end_sec, signal: opts.signal }),
-        note: 'Measured on the 16 kHz analysis mix; true peak is approximate.',
-      }));
+        note: 'Measured on the 48 kHz stereo timeline mix before encoding.',
+      }), true);
     },
   };
 }

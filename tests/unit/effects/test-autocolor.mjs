@@ -2,6 +2,11 @@
 // must come out close to neutral and normal once the sliders autoGrade picks are applied; a good picture is left
 // nearly as it is.
 // Usage: node tests/unit/effects/test-autocolor.mjs
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import ff from '../../../electron/media/ffmpeg.cjs';
 import { autoGrade, measureFrames } from "../../../src/features/effects/autocolor.js";
 
 const assert = (ok, what) => { if (!ok) { console.error('FAIL:', what); process.exit(1); } };
@@ -44,4 +49,29 @@ check('dark', scene({ gain: 0.45 }), (g, b, a) => assert(g.exposure > 30 && a.p5
 check('bright', scene({ gain: 1.5 }), (g, b, a) => assert(g.exposure < -10 || g.highlight < 0, 'brought down'));
 check('flat', scene({ squeeze: 0.55 }), (g, b, a) => assert(g.contrast > 10 && (a.p98 - a.p02) > (b.p98 - b.p02) + 0.1, 'contrast added'));
 check('washed out', scene({ desat: 0.25 }), (g) => assert(g.saturation > 5, 'more color'));
+const bright = { data: [170, 170, 170] };
+const matte = hidden => ({ channels: 4, data: [hidden, hidden, hidden, 0, 170, 170, 170, 255] });
+for (const hidden of [0, 255]) assert(JSON.stringify(autoGrade([matte(hidden)])) === JSON.stringify(autoGrade([bright])), 'hidden RGB has no effect on the visible subject');
+assert(Object.values(autoGrade([{ channels: 4, data: [255, 0, 0, 0] }])).every(v => v === 0), 'an empty transparent frame leaves all sliders neutral');
+// A downsampled boundary must not blend the hidden matte RGB into a visible edge.
+const dir = mkdtempSync(path.join(tmpdir(), 'clipcraft-auto-alpha-'));
+try {
+  const width = 384, height = 192;
+  const sampled = [];
+  for (const hidden of [0, 255]) {
+    const rgba = Buffer.alloc(width * height * 4);
+    for (let i = 0; i < rgba.length; i += 4) {
+      const x = i / 4 % width, y = Math.floor(i / 4 / width);
+      const opaque = (x - 190) ** 2 + (y - 85) ** 2 < 49 ** 2;
+      rgba.fill(opaque ? 128 : hidden, i, i + 3);
+      rgba[i + 3] = opaque ? 255 : 0;
+    }
+    const file = path.join(dir, hidden + '.png');
+    execFileSync(ff.ffmpegPath, ['-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', width+'x'+height, '-i', '-', '-frames:v', '1', file], { input: rgba });
+    const [frame] = await ff.sampleFrames({ path: file, type: 'image', pixFmt: 'rgba' }, 0, 1);
+    assert(frame.channels === 4 && frame.width === 160, 'alpha remains available after downsampling');
+    sampled.push(frame.data);
+  }
+  assert(Buffer.from(sampled[0]).equals(sampled[1]), 'premultiplied scaling excludes invisible color even at edges');
+} finally { rmSync(dir, { recursive: true, force: true }); }
 console.log('AUTOCOLOR OK');

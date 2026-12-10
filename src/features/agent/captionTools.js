@@ -1,7 +1,7 @@
 import { exportDuration, isLayerLocked, layerOf, renderable, uid } from '../../state/store.js';
 import { parseSRT } from '../text/subtitles.js';
 import { TEXT_TEMPLATES } from '../text/catalog.js';
-import { validWordTiming } from '../text/timing.js';
+import { validWordTiming, fitSubtitlePreset } from '../text/timing.js';
 const S = { type: 'STRING' }, N = { type: 'NUMBER' }, I = { type: 'INTEGER' }, B = { type: 'BOOLEAN' };
 export const CAPTION_DECLARATIONS = [
   { name: 'edit_caption_words', description: 'For spelling or punctuation use replacements with zero-based word_index; stored times are preserved. For realignment give words with the complete cue and absolute timeline times, labelled edited. Supply one mode.',
@@ -144,8 +144,10 @@ export function createCaptionTools(env) {
           let layer = base;
           while (layer < 128 && (isLayerLocked(p, 'text', layer) || [...existing, ...clips].some(c => layerOf(c) === layer && c.start < cue.end && c.start + c.duration > cue.start))) layer++;
           if (layer === 128) throw Error('No unlocked text layer is available for these subtitle cues.');
-          clips.push({ y: .8, size: Math.round(Math.min(p.width, p.height) * .075), ...tpl.patch, template: tpl.id,
-            id: uid(), caption: true, source: 'srt', text: cue.text, start: cue.start, duration: cue.end - cue.start, layer, word_timing: 'unavailable' });
+          const duration = cue.end - cue.start;
+          const style = fitSubtitlePreset({ ...tpl.patch, template: tpl.id }, duration, p.fps);
+          clips.push({ y: .8, size: Math.round(Math.min(p.width, p.height) * .075), ...style,
+            id: uid(), caption: true, source: 'srt', text: cue.text, start: cue.start, duration, layer, word_timing: 'unavailable' });
         }
         dispatch({ type: 'replaceCaptionCues', ids: removed.map(c => c.id), clips });
         return after({ imported_cues: clips.length, clip_ids: clips.slice(0, 64).map(c => c.id), omitted_clip_ids: Math.max(0, clips.length - 64) });

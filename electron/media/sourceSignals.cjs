@@ -2,6 +2,7 @@
 // they do not recognize actions, emotions or the meaning of audio.
 const { spawn } = require('../system/childProcesses.cjs');
 const fs = require('node:fs');
+const { audioStreamSpec, videoStreamSpec } = require('./quality.cjs');
 const { ffmpegPath, probe, toSdr } = require('./ffmpeg.cjs');
 const abortError = () => Object.assign(Error('Video indexing stopped.'), { name: 'AbortError' });
 function decode(args, signal, consume, diagnostic = () => {}) {
@@ -18,10 +19,11 @@ function decode(args, signal, consume, diagnostic = () => {}) {
   });
 }
 const round = n => Math.round(n * 1000) / 1000;
-async function scanChunk(file, start, end, hasAudio, signal) {
+async function scanChunk(file, start, end, hasAudio, signal, info) {
+  const media = info || await probe(file);
   const duration = end - start, input = ['-ss', String(start), '-t', String(duration), '-i', file];
   const bins = [], cuts = [], size = 96 * 54;let pending = Buffer.alloc(0), previous, count = 0, log = '';
-  await decode(['-v', 'info', ...input, '-map', '0:V:0', '-an', '-vf',
+  await decode(['-v', 'info', ...input, '-map', videoStreamSpec(0, media), '-an', '-vf',
     'scale=96:54:force_original_aspect_ratio=decrease,pad=96:54:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS,scdet=threshold=10,metadata=print:key=lavfi.scd.time,fps=2,format=gray',
     '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], signal, bytes => {
     pending = Buffer.concat([pending, bytes]);
@@ -41,7 +43,7 @@ async function scanChunk(file, start, end, hasAudio, signal) {
   if (hasAudio) {
     let rest = Buffer.alloc(0), squares = 0, peak = 0, samples = 0, bin = 0;
     const flush = () => { if (bins[bin] && samples) { bins[bin].rms_db = round(Math.max(-120, 10 * Math.log10(Math.max(1e-12, squares / samples))));bins[bin].peak = round(peak); }bin++;squares = 0;peak = 0;samples = 0; };
-    await decode(['-v', 'error', ...input, '-map', '0:a:0', '-vn', '-ac', '2', '-ar', '8000', '-f', 'f32le', '-'], signal, bytes => {
+    await decode(['-v', 'error', ...input, '-map', audioStreamSpec(0, media), '-vn', '-ac', '2', '-ar', '8000', '-f', 'f32le', '-'], signal, bytes => {
       rest = Buffer.concat([rest, bytes]);let at = 0;
       for (; at + 4 <= rest.length; at += 4) { const v = rest.readFloatLE(at);if (!Number.isFinite(v)) throw Error('Invalid decoded audio.');squares += v * v;peak = Math.max(peak, Math.abs(v));samples++;if (samples === 8000) flush(); }
       rest = Buffer.from(rest.subarray(at));if (bin > Math.ceil(duration * 2) + 4) throw Error('Audio decoder exceeded its chunk.');
@@ -52,9 +54,10 @@ async function scanChunk(file, start, end, hasAudio, signal) {
 }
 async function encodePreview(file, target, start, end, signal) {
   try {
-    const sdr = toSdr(await probe(file)).replace(/^,/, '');
+    const media = await probe(file);
+    const sdr = toSdr(media).replace(/^,/, '');
     await decode(['-v', 'error', '-y', '-ss', String(start), '-t', String(end - start), '-i', file,
-      '-map', '0:V:0', '-map', '0:a:0?', '-vf', `${sdr ? sdr + ',' : ''}scale=w='min(640,iw)':h='min(640,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1`,
+      '-map', videoStreamSpec(0, media), '-map', audioStreamSpec(0, media) + '?', '-vf', `${sdr ? sdr + ',' : ''}scale=w='min(640,iw)':h='min(640,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1`,
       '-r', '24', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-c:a', 'aac', '-ac', '2', '-b:a', '96k', '-movflags', '+faststart', target], signal, () => {});
   } catch (error) { fs.rmSync(target, { force: true });throw error; }
 }

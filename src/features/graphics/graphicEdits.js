@@ -4,6 +4,14 @@ import { renderGraphicMedia, swapGraphicActions } from './graphicMedia.js';
 import { videoLayout } from '../../state/store.js';
 import { SCENE3D_MODE } from '../../../shared/scene3d.mjs';
 
+// Older 2D drafts stored the visible timeline duration and baked through the
+// clip's source out-point. New drafts also carry the full animation clock.
+export function graphicSourceDuration(clip, media) {
+  const draft = clip.graphicDraft;
+  if (media.graphic.renderer === SCENE3D_MODE) return draft?.duration_sec ?? media.duration;
+  return draft ? draft.source_duration_sec ?? clip.out : media.duration ?? clip.out;
+}
+
 export function graphicDraftRows(project) {
   return [...videoLayout(project.videoClips).map(row => ({ ...row, track: 'video' })),
     ...(project.overlayClips || []).map(clip => ({ clip, start: clip.start, track: 'overlay' }))]
@@ -31,18 +39,15 @@ export function createGraphicEdits({ getProject, getGesture = () => false, dispa
       const m = p.media.find(m => m.id === row.clip.mediaId), g = m.graphic;
       try {
         const out = await render({ api, project: p, renderer: g.renderer, code: g.code, fonts: g.fonts || [], inputs: job.draft.inputs,
-          duration_sec: g.renderer === SCENE3D_MODE ? job.draft.duration_sec : row.clip.out,
+          duration_sec: Math.max(.2, graphicSourceDuration(row.clip, m)),
           start_sec: row.start, name: m.name, requestId: job.requestId });
         if (job.canceled || !matches(job)) return;
         if (out.error) throw Error(out.error);
         const current = getProject(), clip = graphicDraftRows(current).find(row => row.clip.id === job.id).clip;
-        const action = swapGraphicActions(current, row.track, clip, out.media);
-        // A trim/speed edit may happen while settings are pending. Preserve the current source
-        // interval; the new render covers it, rather than resetting the timeline adjustment.
+        // Keep the timeline cut exact even if the new project frame rate
+        // rounded the 2D render down by part of a frame.
         const end = g.renderer === SCENE3D_MODE ? Math.min(clip.out, out.media.duration) : clip.out;
-        Object.assign(action.actions[1].patch, { in: clip.in, out: end });
-        const coverage = action.actions.find(a => a.type === 'extendVideoTo');
-        if (coverage) coverage.end = clip.start + (end - clip.in) / (clip.speed || 1);
+        const action = swapGraphicActions(current, row.track, clip, out.media, end);
         dispatch({ ...action, transient: true });
         // Let React publish the new project before export takes its snapshot.
         await new Promise(resolve => setTimeout(resolve, 0));

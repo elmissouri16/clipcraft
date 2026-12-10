@@ -20,14 +20,15 @@ import {refreshPluginEffects,subscribePluginEffects,pluginEffectsRevision,assert
 import { useMemo, useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { captureAnnotationContext, createTimelineAttachment } from '../features/agent/timelineContext.js';
 import { recentEntryFor } from './recents.js';
-import { LAYERED, LINK_FILE_SLACK, IMAGE_DEFAULT, openLayer, canvasFor, clipLocked, clipLayer, emptyProject, exportDuration, findClipIn, findLinkPartner, linkPairBatch, freeLen, historyReducer, isLayerLocked, layerCount, layerFree, layerName, layerOf, levelCopyState, lockedMediaUse, reverseSourceUsed, markerNear, normalizeProject, parseEffectKey, pickAttributes, playheadTrimTarget, prepareProjectAction, projectDuration, renderable, setPlaybackQuality, toFileUrl, trimActions, uid, videoClipAt, videoLayout } from "../state/store.js";
+import { LAYERED, LINK_FILE_SLACK, IMAGE_DEFAULT, openLayer, canRelinkMedia, canvasFor, clipLocked, clipLayer, emptyProject, exportDuration, findClipIn, findLinkPartner, linkPairBatch, freeLen, historyReducer, isLayerLocked, layerCount, layerFree, layerName, layerOf, levelCopyState, lockedMediaUse, reverseSourceUsed, stabilizeSourceUsed, markerNear, normalizeProject, parseEffectKey, pickAttributes, playheadTrimTarget, prepareProjectAction, projectDuration, renderable, setPlaybackQuality, toFileUrl, trimActions, uid, videoClipAt, videoLayout } from "../state/store.js";
 import HomeScreen, { PRESETS } from './components/HomeScreen.jsx';
 import { ExternalAgentApproval, ExternalAgentBadge } from './components/ExternalAgent.jsx';
 import { useExternalAgent } from './useExternalAgent.js';
 import { createExtensionEditorTools } from '../features/plugins/extensionEditorTools.js';
 import SequenceDialog from "../features/timeline/components/SequenceDialog.jsx";
 import { mismatchFor, sequencePatchFor } from "../features/timeline/sequence.js";
-import { reverseUpdates, unreverseUpdates } from "../features/timeline/reverse.js";
+import { clipMediaReferences } from '../../shared/clipMediaReferences.mjs';
+import { outerProcessing, reverseUpdates, unreverseUpdates } from "../features/timeline/reverse.js";
 import { sizeFor } from "../features/effects/effects.js";
 import { filterFx, isFilterFx } from "../features/effects/filters.js";
 import ContextMenu from "../components/ui/ContextMenu.jsx";
@@ -38,11 +39,13 @@ import {
 import { fillSlot, prepareTemplateFieldEdit, renderTemplateGraphic, templateCandidates, templateFields, withTemplateGraphicSources } from "../features/templates/templates.js";
 import { SaveTemplateDialog } from '../features/templates/components/TemplateDialog.jsx';
 import PhotoFieldDialog from '../features/templates/components/PhotoFieldDialog.jsx';
+import { gifSourceTime, isTimelineAnimatedImage } from '../features/preview/gifFrame.js';
 import { frozenGraphicRecipe, photoInputKey } from '../../shared/graphicPhotoInputs.mjs';
 import { textBox } from '../features/text/render.js';
 import SlotStrip from "../features/templates/components/SlotStrip.jsx";
 import { useRecorder } from "../features/recording/useRecorder.js";
 import { clipAudioMix } from '../features/audio/fades.js';
+import { detachedAudioWindow } from '../../shared/projectRender.mjs';
 import { resetNewProjectPreviewVolume } from '../features/audio/audioTap.js';
 import { useLayout } from './useLayout.js';
 import { customMaskImages, decoImages, maskImages } from "../features/preview/visual.js";
@@ -51,7 +54,8 @@ import { CROP_ASPECTS, aspectRatioOf, cropForAspect } from "../features/preview/
 import { chromaOf, cropOf, transformOf } from "../features/preview/visual.js";
 import { isLookPatch, lookAction, selectedPictures } from "../features/effects/look.js";
 import { prepareCaptionSegments } from "../features/text/subtitles.js";
-import { loadProjectLuts, onLutLoaded } from "../features/effects/lut.js";
+import { loadProjectLuts, onLutLoaded, releaseBundleLuts } from "../features/effects/lut.js";
+import { bundleRenderProject } from "../../shared/clipMediaReferences.mjs";
 import LeftPanel from "../features/library/components/LeftPanel.jsx";
 import Preview from "../features/preview/components/Preview.jsx";
 import Timeline, { makeSelection } from "../features/timeline/components/Timeline.jsx";
@@ -100,6 +104,8 @@ export default function App() {
 
   const [state, reduceDispatch] = useReducer(historyReducer, { past: [], present: emptyProject(), future: [] });
   const [projectLoadVersion, setProjectLoadVersion] = useState(0);
+  // Reopening the same document can bring different media bytes at an unchanged path.
+  const timelineMediaUrl = useCallback(file => `${toFileUrl(file)}?v=${projectLoadVersion}`, [projectLoadVersion]);
   const [craftMountKey, setCraftMountKey] = useState(null);
   const [frameAnnotation, setFrameAnnotation] = useState(null);
   const annotationRequest = useRef(null);
@@ -228,7 +234,12 @@ export default function App() {
   // LUTs used by the clips are read from disk once; the player draws again when one is ready.
   const [, setLutTick] = useState(0);
   useEffect(() => onLutLoaded(() => setLutTick((n) => n + 1)), []);
-  useEffect(() => { loadProjectLuts(project); }, [project]);
+  const lutDocumentVersion = useRef(null);
+  useEffect(() => {
+    const opened = lutDocumentVersion.current !== projectLoadVersion;
+    lutDocumentVersion.current = projectLoadVersion;
+    loadProjectLuts(project, { checkFiles: opened });
+  }, [project, projectLoadVersion]);
   // Auto save: a project that has a file is written to it 1.5 s after each change. A project that never had a file
   // is kept in local storage only; closing asks to save it, and the next start offers it back if it was lost.
   // On top of that, EVERY project is kept in its own autosave slot (electron/project/autosave.cjs, keyed by
@@ -948,6 +959,7 @@ export default function App() {
     const m = p.media.find((x) => x.id === id);
     if (!m) return;
     if (reverseSourceUsed(p, id)) { showAlert(t('app.media_reverse_source', { name: m.name })); return; }
+    if (stabilizeSourceUsed(p, id)) { showAlert(t('app.media_stabilize_source', { name: m.name })); return; }
     const lockedUse = lockedMediaUse(p, id);
     if (lockedUse) { showAlert(t('app.media_on_locked_layer', { name: m.name, layer: layerName(p, lockedUse.track, lockedUse.layer) })); return; }
     const prepared = prepareProjectAction(p, { type: 'removeMedia', id });
@@ -964,11 +976,21 @@ export default function App() {
     if (!m?.missing || !m.path || !window.api.locateMedia) return;
     const still = projectStamp();
     const res = await window.api.locateMedia(m.path, projectRef.current.media.filter((x) => x.missing && x.id !== id).map((x) => x.path));
-    if (!res?.path || !still()) return;
+    if (!res || !still()) return;
+    if (res.error) { showAlert(res.error); return; }
+    if (!res.path) return;
     const current = projectRef.current.media.find((x) => x.id === id);
     if (!current?.missing || current.path !== m.path) return;
     const others = projectRef.current.media.filter((x) => x.missing && x.id !== id && typeof res.moved?.[x.path] === 'string');
-    dispatch({ type: 'relinkMedia', changes: [{ id, path: res.path }, ...others.map((x) => ({ id: x.id, path: res.moved[x.path] }))] });
+    const info = res.metadata?.[res.path];
+    if (!canRelinkMedia(projectRef.current, current, info)) {
+      showAlert(t('library.locate_incompatible', { name: current.name }));
+      return;
+    }
+    dispatch({ type: 'relinkMedia', changes: [{ id, path: res.path, info }, ...others.map(x => {
+      const path = res.moved[x.path];
+      return { id: x.id, path, info: res.metadata[path], automatic: true };
+    })] });
   };
 
   const startVoiceOver = () => { recordStamp.current = projectStamp(); return recorder.start(readTime()); };
@@ -978,20 +1000,15 @@ export default function App() {
   // goes on the overlay track at the same time, cut round or square and placed where its bubble was on the screen
   // (bottom-right corner when that is unknown, e.g. a window recording).
   const [screenOpen, setScreenOpen] = useState(false);
-  const screenRec = useScreenRecorder(({ screen, camera, camShape, camStyle, camGeom }, at) => {
-    const [m, cam] = addItems(camera ? [screen, camera] : [screen]);
-    if (!m) return;
-    // The frame as it will be once the screen clip is in (it can set the canvas shape), not as it was.
-    const frame = { ...projectRef.current, ...canvasFor(projectRef.current, m) };
-    const clipId = uid();
-    const layout = videoLayout(projectRef.current.videoClips);
-    const index = layout.filter((l) => (l.start + l.end) / 2 < at).length;
-    dispatch({ type: 'addToTimeline', mediaId: m.id, clipId, index });
+  const screenRec = useScreenRecorder(({ screen, camera, camShape, camStyle, camGeom }, at, still) => {
+    const paths = [screen, camera].filter(Boolean).map(item => item.path).join('\n');
+    setScreenOpen(false);
+    if (!still()) { showAlert(t('record.saved_project_changed', { paths })); return; }
+    const p = projectRef.current, m = { ...screen, id: uid() }, cam = camera && { ...camera, id: uid() };
+    const frame = { ...p, ...canvasFor(p, m) };
+    const clipId = uid(), camId = cam && uid();
+    let cameraPatch;
     if (cam) {
-      const camId = uid();
-      // Where the screen clip starts: the clip it was put before, or the end of the track.
-      const start = index < layout.length ? layout[index].start : layout.length ? layout[layout.length - 1].end : 0;
-      dispatch({ type: 'addOverlayClip', mediaId: cam.id, clipId: camId, at: start });
       // Mask: the centered circle / rounded square the bubble showed (the camera picture fitted in the frame,
       // cropped to its height like the bubble's "cover"), in fractions of the frame.
       const { width: W, height: H } = frame;
@@ -1020,11 +1037,18 @@ export default function App() {
       const mask = { ...shape, ...(camStyle?.stroke > 0 && { stroke: camStyle.stroke, strokeColor: camStyle.strokeColor }),
         ...(camStyle?.glow > 0 && { glow: camStyle.glow, glowColor: camStyle.glowColor }) };
       const transform = { scale: target / d, ...place };
-      dispatch({ type: 'update', track: 'overlay', id: camId, patch: { start, mask, transform } });
+      cameraPatch = { mask, transform };
     }
+    finishTimelineTrim.current?.();
+    const prepared = prepareProjectAction(p, { type: 'insertRecording', at, screen: m, camera: cam, clipId, camId, cameraPatch });
+    if (prepared.project === p) {
+      dispatch({ type: 'addMedia', items: cam ? [m, cam] : [m] });
+      showAlert(t('record.saved_library_only'));
+      return;
+    }
+    dispatch(prepared.action);
     setSelection({ track: 'video', id: clipId });
-    setScreenOpen(false);
-  });
+  }, projectStamp);
 
   const replacePackDependency = request => {
     const current=projectRef.current,updates=dependencyReplacementUpdates(current,request);
@@ -1224,8 +1248,7 @@ export default function App() {
       items.set(clip.id, {
         track, clip, projectId: project.id, start: row?.start ?? clipStartTl(project, track, clip),
         ...(row?.index > 0 ? { previousMainId: main[row.index - 1].clip.id } : {}),
-        media: project.media.find(m => m.id === clip.mediaId),
-        originalMedia: clip.reversed && project.media.find(m => m.id === clip.reversed.mediaId),
+        sources: clipMediaReferences(project, [clip]),
       });
       return true;
     };
@@ -1256,7 +1279,7 @@ export default function App() {
   const paste = () => {
     if (!clipboard) return;
     const p = projectRef.current;
-    if (clipboard.some(({ clip, media, originalMedia }) => (clip.mediaId && !media) || (clip.reversed && !originalMedia))) {
+    if (clipboard.some(item => item.sources.missing.length)) {
       showAlert(t('app.paste_media_missing')); return;
     }
     const items = clipboard.map(item => ({ ...item, newId: uid() }));
@@ -1276,12 +1299,13 @@ export default function App() {
     if (!c || !m || m.type !== 'video' || !m.hasAudio || c.muted || c.linkId) return;
     setRenderJob({ kind: 'detach', label: t('app.detaching_audio'), fraction: 0 });
     const current = clipJob(sel, c);
+    const windowToDetach = detachedAudioWindow(p, sel.track, c);
     const off = window.api.onDetachProgress((pr) => {
       if (pr.path === m.path) setRenderJob((j) => (j && !j.error ? { ...j, fraction: pr.fraction } : j));
     });
     let res;
     try {
-      res = await window.api.detachRun({ path: m.path, duration: m.duration, hasAudio: m.hasAudio, type: m.type, channels: m.channels }, c.in || 0, c.out ?? m.duration);
+      res = await window.api.detachRun({ path: m.path, duration: m.duration, hasAudio: m.hasAudio, audioStream: m.audioStream, type: m.type, channels: m.channels }, windowToDetach.from, windowToDetach.to);
     } catch (e) { res = { error: e.message }; }
     off();
     if (res.canceled) { setRenderJob(null); return; }
@@ -1290,6 +1314,8 @@ export default function App() {
     if (!current()) return; // another project, or the clip changed while rendering
     const now = projectRef.current, source = findClip(now, sel);
     if (source.linkId || source.muted || clipLocked(now, sel.track, source)) return;
+    const { from, to, fadeIn, fadeOut } = detachedAudioWindow(now, sel.track, source);
+    if (from !== windowToDetach.from || to !== windowToDetach.to) return;
     const start = clipStartTl(now, sel.track, source);
     const linkId = uid();
     const audioId = uid();
@@ -1298,14 +1324,18 @@ export default function App() {
     if (!media) { media = { ...res, id: uid(), origin: 'detach' }; actions.push({ type: 'addMedia', items: [media] }); } // Media tree: Generated ▸ Processed
     // The render is padded to the clip's length; a probe a few milliseconds short of it still
     // takes the clip's whole window (the pair check would refuse a shorter one).
-    const want = c.out - c.in, speed = c.speed || 1;
+    const speed = c.speed || 1, audioIn = c.in - from, want = c.out - from;
     const out = res.duration && res.duration < want - LINK_FILE_SLACK ? res.duration : want;
+    const before = audioIn / speed, after = (to - c.out) / speed;
     actions.push({ type: 'update', track: sel.track, id: sel.id, patch: { muted: true, linkId } });
     // The sound goes on the first audio layer with room that is not locked, hidden or muted.
     actions.push({ type: 'insertAudioClip', clip: {
-      id: audioId, mediaId: media.id, start, in: 0, out, layer: openLayer(now, 'audio', start, out / speed),
-      speed, ...clipAudioMix(source, true),
-      linkId, linkOff: 0, linkInOff: -(c.in || 0),
+      id: audioId, mediaId: media.id, start, in: audioIn, out, layer: openLayer(now, 'audio', start, (out - audioIn) / speed),
+      speed, ...clipAudioMix({ ...source, in: from, out: to }, true),
+      ...(fadeIn ? { transitionFadeIn: fadeIn, transitionFadeInOffset: before } : {}),
+      ...(fadeOut ? { transitionFadeOut: fadeOut, transitionFadeOutOffset: after } : {}),
+      ...(before || after ? { detachedAudioHandles: { in: audioIn, out, fileEnd: to - from } } : {}),
+      linkId, linkOff: 0, linkInOff: -from,
     } });
     // All or nothing: one step that mutes the picture only together with the sound's insert.
     const batch = { type: 'batch', actions };
@@ -1331,7 +1361,7 @@ export default function App() {
     });
     let res;
     try {
-      res = await window.api.enhanceRun({ path: m.path, duration: m.duration, hasAudio: m.hasAudio, type: m.type }, c.in || 0, c.out ?? m.duration, strength);
+      res = await window.api.enhanceRun({ path: m.path, duration: m.duration, hasAudio: m.hasAudio, audioStream: m.audioStream, channels: m.channels, type: m.type }, c.in || 0, c.out ?? m.duration, strength);
     } catch (e) { res = { error: e.message }; }
     off();
     if (res.canceled) { setRenderJob(null); return; }
@@ -1399,6 +1429,7 @@ export default function App() {
 
   // Sound of one clip, or of the whole timeline, as an audio file.
   const exportAudio = async (format, clipSel) => {
+    if (exportRunning.current) return;
     let p = renderable(project);
     let name = project.name;
     if (clipSel) {
@@ -1409,11 +1440,19 @@ export default function App() {
       const only = { ...p, videoClips: [], overlayClips: [], audioClips: [], textClips: [] };
       p = clipSel.track === 'audio' ? { ...only, audioClips: [{ ...c, start: 0 }] } : { ...only, overlayClips: [{ ...c, start: 0, muted: false }] };
     }
+    exportRunning.current = true;
+    exportCanceled.current = false;
     setPlaying(false);
     setExporting({ progress: 0.5, stage: t('app.exporting_audio') });
-    const res = await window.api.exportAudio(p, format, name);
-    if (res.canceled) return setExporting(null);
-    setExporting(res.ok ? { done: true, file: res.file, progress: 1 } : { error: res.error });
+    try {
+      const res = await window.api.exportAudio(p, format, name);
+      if (res.canceled) return setExporting(null);
+      setExporting(res.ok ? { done: true, file: res.file, progress: 1 } : { error: res.error });
+    } catch (error) {
+      setExporting({ error: error.message });
+    } finally {
+      exportRunning.current = false;
+    }
   };
 
   // Freeze frame (item 12): hold the frame at the playhead (or the clip's start) as a 4-second
@@ -1437,10 +1476,11 @@ export default function App() {
     const splitId = uid();
     const split = { type: 'split', track: sel.track, id: c.id, t: at, newId: splitId };
     if (interior && prepareProjectAction(p, split).project === p) { showAlert(t('app.freeze_split_refused')); return; }
-    const srcT = (c.in || 0) + localTime * (c.speed || 1);
+    const animatedImage = isTimelineAnimatedImage(m);
+    const srcT = animatedImage ? gifSourceTime(c, start, at, p.fps) : (c.in || 0) + localTime * (c.speed || 1);
     const current = clipJob(sel, c);
     let fm;
-    try { fm = m.type === 'image' ? m : await window.api.frameImage(m.path, srcT); } catch (e) { fm = { error: e.message }; }
+    try { fm = m.type === 'image' && !animatedImage ? m : await window.api.frameImage(m.path, srcT); } catch (e) { fm = { error: e.message }; }
     if (!fm || fm.error) { setRenderJob({ error: fm?.error || t('app.could_not_grab_the_frame') }); return; }
     const now = projectRef.current;
     if (!current() || findClip(now, sel) !== c || clipStartTl(now, sel.track, c) !== start || clipLocked(now, sel.track, c)) return;
@@ -1487,7 +1527,7 @@ export default function App() {
     if (c.reversed) {
       // Back to the original, on the part of it this clip (or this piece of it) plays now.
       const updates = unreverseUpdates(p, sel.track, c);
-      if (!updates.length) { showAlert(t('app.reverse_source_missing')); return; }
+      if (!updates.length) { showAlert(t(outerProcessing(p, c) === 'stabilize' ? 'app.disable_stabilize_before_reverse' : 'app.reverse_source_missing')); return; }
       dispatch({ type: 'updateMany', updates });
       return;
     }
@@ -1498,7 +1538,7 @@ export default function App() {
     });
     let res;
     try {
-      res = await window.api.reverseRun({ path: m.path, duration: m.duration, hdr: m.hdr, hasAudio: m.hasAudio, type: m.type }, c.in || 0, c.out ?? m.duration);
+      res = await window.api.reverseRun({ path: m.path, duration: m.duration, hdr: m.hdr, hasAudio: m.hasAudio, videoStream: m.videoStream, audioStream: m.audioStream, pixFmt: m.pixFmt, hasAlpha: m.hasAlpha, vcodec: m.vcodec, type: m.type }, c.in || 0, c.out ?? m.duration);
     } catch (e) { res = { error: e.message }; }
     off();
     if (res.canceled) { setRenderJob(null); return; }
@@ -2540,7 +2580,7 @@ export default function App() {
   const runExportFlow = async (project, eff, presetTarget, name, review = false, presentation = {}) => {
     if (exportRunning.current) return { error: 'Another export is already running.' };
     exportRunning.current = true;exportCanceled.current = false;
-    let target, timer, off,preparation, graphicsPinned;
+    let target, timer, off,preparation, graphicsPinned, bundlePaths;
     let retrySource = presentation.source, failure;
     let documentId=null,exportTerminal=false;const operationId=presentation.operationId||crypto.randomUUID(),source=presentation.extensionId?{kind:'extension',extensionId:presentation.extensionId}:presentation.allowAgent?{kind:'agent'}:{kind:'user'};
     const publishExport=(status,value={})=>{if(!documentId||exportTerminal)return;if(['completed','canceled','failed'].includes(status))exportTerminal=true;return window.api.pluginsExtensionPublish?.('export.changed',{operationId,documentId,status,...value},{documentId,source,reason:'export'}).catch(()=>{});};
@@ -2605,22 +2645,26 @@ export default function App() {
       publish({ ready:false, project, eff, target, name, review, bundle, includeTail:presentation.includeTail, progress:0, stage:t(review ? 'app.preparing_section_preview' : 'app.preparing_your_video'), startedAt:performance.now() });
       progress.start('prepare');timer = setInterval(() => progress.emit(), 1000);
       await new Promise(resolve => setTimeout(resolve, 0));stopIfCanceled();
-      await loadProjectLuts(project,{strict:true});stopIfCanceled();
-      let toExport = { ...project, export:eff, maskImages:maskImages(project), decoImages:decoImages(project), customMaskImages:customMaskImages(project), motion:motionDataPinned(project) };
-      progress.update(1);let textFrames = 0;
+      let renderProject = project;
       if (bundle) {
+        progress.update(1);
         progress.start('bundle');
         off = window.api.onExportProgress((fraction, detail) => { if (detail?.phase === 'bundle') progress.update(fraction); });
-        const document = projectDoc(prepared);
+        const document = projectDoc(presentation.includeTail ? includeTimelineTail(prepared, exportDuration(project)) : prepared);
         const exportSettings = preparedPlan ? settingsPatch(document, storedExportSettings(preparedPlan.project)) : {};
         const copied = await window.api.exportPrepareBundle(target.frameDir, { ...document, ...exportSettings, media: document.media.map(item => restored.get(item.id) || item) });
         off();off = null;
         stopIfCanceled();
         if (copied.error) throw Error(copied.error);
+        bundlePaths = copied.renderPaths;
+        renderProject = bundleRenderProject(project, bundlePaths);
       }
+      await loadProjectLuts(renderProject,{strict:true});stopIfCanceled();
+      let toExport = { ...renderProject, export:eff, maskImages:maskImages(renderProject), decoImages:decoImages(renderProject), customMaskImages:customMaskImages(renderProject), motion:motionDataPinned(renderProject) };
+      progress.update(1);let textFrames = 0;
       if (stages.some(s => s.id === 'text')) {
         progress.start('text');
-        textFrames = await renderTextFrames(project,target.frameDir,(p,detail) => progress.update(p,detail),() => exportCanceled.current);
+        textFrames = await renderTextFrames(renderProject,target.frameDir,(p,detail) => progress.update(p,detail),() => exportCanceled.current);
         if (textFrames < 0) throw new Error('Export canceled');stopIfCanceled();
       }
       if (stages.some(s => s.id === 'effects')) {
@@ -2661,7 +2705,7 @@ export default function App() {
       else failure = {error:error.message,project,source:retrySource,eff,name,review,bundle:presentation.bundle,bundleParent:target?.parent || presentation.bundleParent,includeTail:presentation.includeTail,target:null};
       return exportCanceled.current ? { canceled: true } : { error: error.message };
     } finally {
-      clearInterval(timer);off?.();if(exportPreparation.current===preparation)exportPreparation.current=null;
+      clearInterval(timer);off?.();if(bundlePaths)releaseBundleLuts(bundlePaths);if(exportPreparation.current===preparation)exportPreparation.current=null;
       await Promise.allSettled([window.api.fxClear(),...(target?.frameDir?[window.api.exportAbort(target.frameDir)]:[]),
         ...(graphicsPinned ? [window.api.graphicsInUse([], 'export')] : [])]);
       await window.api.exportActivity?.({active:false}).catch(() => {});
@@ -3103,7 +3147,7 @@ export default function App() {
           clipSelected={selection?.track === 'video' || selection?.track === 'overlay'}
           onAddFreeEffect={(fx) => { const clipId = uid(); dispatch({ type: 'addEffectClip', clipId, fx, at: readTime() }); setSelection({ track: 'effect', id: clipId }); }}
           project={project} captions={{ ...captions, run: runCaptions }} />
-        <Preview project={cropPreviewProject} editProject={project} selection={selection} onSelect={select} dispatch={dispatch} time={time} seekVer={seekVer} playing={playing} duration={duration}
+        <Preview mediaUrl={timelineMediaUrl} project={cropPreviewProject} editProject={project} selection={selection} onSelect={select} dispatch={dispatch} time={time} seekVer={seekVer} playing={playing} duration={duration}
           onTime={setTime} onEnd={() => setPlaying(false)} onTogglePlay={togglePlay} onSeek={seek} onDropItem={dropOnPreview}
           peek={project.media.find((m) => m.id === peekId) || assetPeek} onClosePeek={() => { setPeekId(null); setAssetPeek(null); }}
           onAddPeek={(m) => { setPeekId(null); setAssetPeek(null); if (m && m.assetPath) addFile(m.assetPath, m.assetWhere || 'main'); else if (m) addToTimeline(m.id); }}

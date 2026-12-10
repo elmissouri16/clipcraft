@@ -80,6 +80,7 @@ export function shaderTemplate(src, mode) {
 }
 
 function sourceOf(ast, mode, parameterVectors = 0) {
+  const spatial = mode === 'spatial';
   const regs = Array.from({ length: 10 }, (_, i) => `float r${i} = 0.0;`).join(' ');
   const chan = (c) => `{ ${regs} o[${c}] = ${toGlsl(ast, mode, c)}; }`;
   return `#version 300 es
@@ -100,7 +101,9 @@ float Y;
 vec4 smp(sampler2D s, float x, float y) {
   vec2 px = vec2(clamp(floor(x), 0.0, W - 1.0), clamp(floor(y), 0.0, H - 1.0));
   if (uFlipY) px.y = H - 1.0 - px.y;
-  return texture(s, (px + 0.5) / vec2(W, H)) * 255.0;
+  vec4 pixel = texture(s, (px + 0.5) / vec2(W, H));
+  ${spatial ? 'pixel.rgb *= pixel.a;' : ''}
+  return pixel * 255.0;
 }
 float ftrunc(float v) { return v < 0.0 ? ceil(v) : floor(v); }
 float fmodf(float a, float b) { return a - b * ftrunc(a / b); }
@@ -110,11 +113,15 @@ float smooth3(float a, float b, float v) { float t = clamp((v - a) / (b - a), 0.
 void main() {
   X = floor(gl_FragCoord.x);
   Y = H - 1.0 - floor(gl_FragCoord.y);
-  vec3 o;
+  vec4 o;
   ${chan(0)}
   ${chan(1)}
   ${chan(2)}
-  outColor = vec4(clamp(o / 255.0, 0.0, 1.0), ${mode === 'effect' ? 'smp(uA, X, Y).a / 255.0' : '1.0'});
+  ${spatial ? `${chan(3)}
+  // A partial mirror mixes the original and reflected coverage. Return
+  // straight RGBA to the following color effects after mixing associated RGB.
+  outColor = vec4(o.a > 0.0 ? clamp(o.rgb / o.a, 0.0, 1.0) : vec3(0.0), clamp(o.a / 255.0, 0.0, 1.0));`
+  : `outColor = vec4(clamp(o.rgb / 255.0, 0.0, 1.0), ${mode === 'effect' ? 'smp(uA, X, Y).a / 255.0' : '1.0'});`}
 }`;
 }
 
@@ -128,13 +135,15 @@ uniform float W;
 uniform float H;
 uniform float N;
 uniform float K;
+uniform vec3 domainMin;
+uniform vec3 domainMax;
 uniform bool uFlipY;
 out vec4 outColor;
 void main() {
   vec2 px = vec2(floor(gl_FragCoord.x), H - 1.0 - floor(gl_FragCoord.y));
   if (uFlipY) px.y = H - 1.0 - px.y;
   vec4 src = texture(uA, (px + 0.5) / vec2(W, H));
-  vec3 c = clamp(src.rgb, 0.0, 1.0);
+  vec3 c = clamp((src.rgb - domainMin) / (domainMax - domainMin), 0.0, 1.0);
   float b = c.b * (N - 1.0);
   float b0 = floor(b);
   float b1 = min(b0 + 1.0, N - 1.0);
@@ -143,7 +152,7 @@ void main() {
   float y = (c.g * (N - 1.0) + 0.5) / N;
   vec3 l0 = texture(uL, vec2((b0 * N + x) / (N * N), y)).rgb;
   vec3 l1 = texture(uL, vec2((b1 * N + x) / (N * N), y)).rgb;
-  outColor = vec4(mix(c, mix(l0, l1, f), K), src.a);
+  outColor = vec4(mix(src.rgb, mix(l0, l1, f), K), src.a);
 }`;
 
 const VERT = `#version 300 es
@@ -411,7 +420,7 @@ export class FxGL {
     gl.useProgram(prog);
     let locations = this.uniforms.get(prog);
     if (!locations) {
-      locations = Object.fromEntries(['uA','uB','W','H','T','P','uFlipY','uParams[0]','uL','N','K','uCrop','uKeyOn','uKeyColor','uKeyParams','uCustom','uCustomOn'].map(name => [name, gl.getUniformLocation(prog, name)]));
+      locations = Object.fromEntries(['uA','uB','W','H','T','P','uFlipY','uParams[0]','uL','N','K','domainMin','domainMax','uCrop','uKeyOn','uKeyColor','uKeyParams','uCustom','uCustomOn'].map(name => [name, gl.getUniformLocation(prog, name)]));
       this.uniforms.set(prog, locations);
     }
     gl.uniform1i(locations.uA, 0);
@@ -438,6 +447,8 @@ export class FxGL {
       gl.bindTexture(gl.TEXTURE_2D, this.lutTexture(uniforms.lut));
       gl.uniform1i(locations.uL, 3);
       gl.uniform1f(locations.N, uniforms.lut.size);
+      gl.uniform3fv(locations.domainMin, uniforms.lut.domainMin || [0, 0, 0]);
+      gl.uniform3fv(locations.domainMax, uniforms.lut.domainMax || [1, 1, 1]);
       gl.uniform1f(locations.K, uniforms.K ?? 1);
     }
     gl.enableVertexAttribArray(0);
@@ -486,7 +497,7 @@ export class FxGL {
       if (passes[i].key) this.draw(this.keyProgram(), w, h, { key: passes[i].key, flipY }, target);
       else if (passes[i].lut) this.draw(this.lutProgram(), w, h, { lut: passes[i].lut, K: passes[i].K, flipY }, target);
       else {
-        const shader = this.prepared(src, 'effect');
+        const shader = this.prepared(src, passes[i].spatial ? 'spatial' : 'effect');
         this.draw(shader.program, w, h, { T: passes[i].T, flipY, params: shader.params }, target);
       }
       if (!last) {

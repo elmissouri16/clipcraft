@@ -3,6 +3,7 @@ import { freeLen } from '../../../state/store.js';
 import { createTimeIndex } from '../../timeline/timeIndex.js';
 import { retireElement, wireElement } from '../../audio/audioTap.js';
 import { useClockTime } from '../useClockTime.js';
+import { releaseGif } from '../gifFrame.js';
 import LiveGraphicFrame from '../../graphics/LiveGraphicFrame.jsx';
 
 // Only nearby free-track media owns DOM/decoder resources. The active sets are
@@ -21,7 +22,7 @@ export default function PlaybackMediaPool({ project, mediaById, layout, overlayI
     if (!callbacks.current.has(key)) callbacks.current.set(key, node => {
       const map = kind === 'overlay' ? overlayEls.current : kind === 'audio' ? audioEls.current : enhEls.current;
       const old = part ? map[id]?.[part] : map[id];
-      if (old && !node) retireElement(old);
+      if (old && !node) { if (part === 'gif') releaseGif(old); else retireElement(old); }
       if (part) {
         if (node) (map[id] ||= {})[part] = node;
         else if (map[id]) { delete map[id][part];if (!Object.keys(map[id]).length) delete map[id]; }
@@ -37,6 +38,7 @@ export default function PlaybackMediaPool({ project, mediaById, layout, overlayI
         <div className="layer" ref={refFor('overlay',clip.id,'layer')}>
           <video ref={refFor('overlay',clip.id,'v')} preload="auto" playsInline onSeeked={redraw} onLoadedData={redraw} style={{display:media?.type==='video'?'block':'none'}} />
           <img ref={refFor('overlay',clip.id,'img')} alt="" onLoad={redraw} style={{display:media?.type==='image'?'block':'none'}} />
+          <canvas ref={refFor('overlay',clip.id,'gif')} className="gif-frame" width={1} height={1} />
           {clip.graphicDraft && media?.graphic && <LiveGraphicFrame project={project} clip={clip} media={media} time={time} clockRef={clockRef}
             imageRef={refFor('overlay',clip.id,'live')} redraw={redraw} />}
           <canvas ref={refFor('overlay',clip.id,'cv')} className="keyed" />

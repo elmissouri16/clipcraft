@@ -113,7 +113,7 @@ module.exports = async (win, app, dir) => {
     result.checks.push('Photo import and replacement undo and redo together');
 
     await q('window.__fve.select(null); window.__fve.seek(1.8)');
-    await until(`[...document.querySelectorAll('.stage img')].some(img => img.src.endsWith('/portrait.png') && img.complete && img.naturalWidth > 0)`);
+    await until(`[...document.querySelectorAll('.stage img[src]')].some(img => img.complete && img.naturalWidth > 0 && new URL(img.src).pathname.endsWith('/portrait.png'))`);
     await wait(200);
     const point = await q(`(() => {
       const stage = document.querySelector('.stage').getBoundingClientRect();
@@ -287,7 +287,7 @@ module.exports = async (win, app, dir) => {
     await click('button[aria-label="Use template Graphic template"]');
     await until('window.__fve.rawProject().name === "Graphic template" && !!document.querySelector(".stage")');
     await q('window.__fve.seek(0.5)');
-    await until(`[...document.querySelectorAll('.stage video')].some(video => video.src.endsWith('.preview.webm') && video.readyState >= 2)`);
+    await until(`[...document.querySelectorAll('.stage video[src]')].some(video => video.readyState >= 2 && new URL(video.src).pathname.endsWith('.preview.webm'))`);
     const reopenedGraphic = (await read()).media.find(item => item.id === 'opening');
     check(reopenedGraphic?.proxy && fs.existsSync(reopenedGraphic.proxy),
       'Opening an older template rebuilds the alpha preview without replacing its graphic');

@@ -53,3 +53,41 @@ for (const lang of ['en', 'fr', 'es']) {
   for (const key of ['record.part_of_recording_not_saved', 'record.could_not_save_voiceover', 'main.recording_was_empty']) assert.ok(dict[key], `${lang} ${key}`);
 }
 console.log('recording failures: partial screen recordings are finished and reported; voice-over save errors are shown');
+
+
+// Inserting into the middle of a shot keeps its source windows, detached audio
+// and ripple-enabled tracks aligned. Library and camera changes share one Undo.
+const { emptyProject, historyReducer, videoLayout, newGap } = await import('../../../src/state/store.js');
+const pic = { type: 'video', duration: 60, width: 320, height: 180, hasAudio: true };
+const screen = { ...pic, id: 'screen', duration: 3 };
+const camera = { ...pic, id: 'cam', duration: 3.1, hasAudio: false };
+const action = { type: 'insertRecording', screen, camera, at: 25, clipId: 'rec', camId: 'bubble',
+  cameraPatch: { mask: { type: 'circle', w: 0.2, h: 0.2 }, transform: { scale: 1, x: 0.3, y: 0.2 } } };
+const base = { ...emptyProject(), media: [{ ...pic, id: 'original' }],
+  videoClips: [{ id: 'shot', mediaId: 'original', in: 0, out: 60, speed: 1, linkId: 'linked' }],
+  audioClips: [{ id: 'mic', mediaId: 'original', in: 0, out: 60, start: 0.5, linkOff: 0.5, linkId: 'linked' }],
+  textClips: [{ id: 'title', start: 32, duration: 1 }], layerState: { 'text:0': { ripple: true } } };
+const history = present => ({ past: [], present, future: [] });
+const placed = historyReducer(history(base), action);
+assert.deepEqual(videoLayout(placed.present.videoClips).map(r => [r.clip.mediaId, r.start, r.clip.in, r.clip.out]),
+  [['original', 0, 0, 25], ['screen', 25, 0, 3], ['original', 28, 25, 60]]);
+assert.deepEqual(placed.present.audioClips.map(c => [c.start, c.in, c.out]), [[0.5, 0, 25], [28.5, 25, 60]]);
+assert.equal(placed.present.videoClips[2].linkId, placed.present.audioClips[1].linkId);
+assert.equal(placed.present.textClips[0].start, 35);
+assert.equal(placed.present.overlayClips[0].start, 25);
+assert.deepEqual(placed.present.overlayClips[0].mask, action.cameraPatch.mask);
+assert.deepEqual(placed.present.overlayClips[0].transform, action.cameraPatch.transform);
+assert.equal(placed.past.length, 1);
+const restored = historyReducer(placed, { type: 'undo' });
+assert.deepEqual(restored.present, base);
+assert.deepEqual(historyReducer(restored, { type: 'redo' }).present, placed.present);
+for (const layer of ['video:0', 'overlay:0', 'audio:0']) {
+  const locked = history({ ...base, layerState: { [layer]: { locked: true } } });
+  assert.equal(historyReducer(locked, action), locked, 'a locked recording or linked track refuses the entire edit');
+}
+for (const [p, at] of [[emptyProject(), 6], [{ ...emptyProject(), videoClips: [newGap('gap', 10)] }, 4],
+  [base, 0], [base, 60]]) {
+  const state = historyReducer(history(p), { ...action, at, camera: null });
+  assert.equal(videoLayout(state.present.videoClips).find(r => r.clip.id === 'rec')?.start, at);
+}
+console.log('screen recording: exact placement, linked audio, ripple, camera, locks and a single Undo/Redo');

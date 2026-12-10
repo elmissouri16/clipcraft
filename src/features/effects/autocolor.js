@@ -28,7 +28,7 @@ function gradePixel(g, r, gr, b) {
   return c.map((v) => clamp(v + tone, 0, 1));
 }
 
-// Statistics of the frames ({ data: RGB bytes, width, height }) with a grade applied: average color of the
+// Statistics of the frames ({ data: RGB or RGBA bytes, width, height, channels }) with a grade applied: average color of the
 // pixels that tell the white balance, luminance percentiles, clipped shares, mean colorfulness.
 function measure(frames, grade = {}) {
   const lumas = [];
@@ -37,7 +37,9 @@ function measure(frames, grade = {}) {
   let chroma = 0; let n = 0; let hi = 0; let lo = 0;
   for (const f of frames) {
     const d = f.data;
-    for (let i = 0; i + 2 < d.length; i += 3) {
+    const stride = f.channels === 4 ? 4 : 3;
+    for (let i = 0; i + stride <= d.length; i += stride) {
+      if (stride === 4 && d[i + 3] === 0) continue;
       const [r, g, b] = gradePixel(grade, d[i] / 255, d[i + 1] / 255, d[i + 2] / 255);
       const y = luma(r, g, b);
       const mx = Math.max(r, g, b);
@@ -61,10 +63,11 @@ function measure(frames, grade = {}) {
   const top = chromas.slice(0, Math.max(1, Math.floor(chromas.length * 0.05)));
   const pct = (p) => (lumas.length ? lumas[Math.min(lumas.length - 1, Math.floor(p * lumas.length))] : 0.5);
   return {
+    samples: n,
     avg: ws ? [wr / ws, wg / ws, wb / ws] : [0.5, 0.5, 0.5],
     p02: pct(0.02), p50: pct(0.5), p98: pct(0.98), p995: pct(0.995),
     hi: n ? hi / n : 0, lo: n ? lo / n : 0, chroma: n ? chroma / n : 0,
-    vivid: top.reduce((a, b) => a + b, 0) / top.length, // how colorful the most colorful 5% are
+    vivid: top.length ? top.reduce((a, b) => a + b, 0) / top.length : 0, // how colorful the most colorful 5% are
   };
 }
 
@@ -80,7 +83,9 @@ export function autoGrade(frames) {
 
   // 1. White balance: gains that make the reference color grey (75% of the way: a warm sunset or a colored
   // light should stay a little warm or colored, not turn clinical).
-  const [R, G, B] = measure(frames).avg;
+  const initial = measure(frames);
+  if (!initial.samples) return out;
+  const [R, G, B] = initial.avg;
   const h = (R + B) / 2;
   const ti = (G - h) / (G + h / 2);
   const t = ((1 + ti / 2) * (B - R)) / Math.max(1e-3, R + B);

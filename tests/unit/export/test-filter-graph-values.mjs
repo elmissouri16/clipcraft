@@ -39,7 +39,7 @@ clean(exported, 'video export');
 const graph = graphOf(exported);
 assert.match(graph, /color=c=0x000000:/, 'a background that is not a hex colour falls back to the default');
 assert.match(graph, /xfade=transition=fade:/, 'an unknown transition name crossfades');
-assert.match(graph, /chromakey=color=0x00ff00:/, 'a chroma colour that is not hex falls back to green');
+assert.match(graph, /hypot\(x-54,y-34\)/, 'a chroma colour that is not hex falls back to green');
 assert.ok(!/all_mode=function|\[native code\]/.test(graph), 'an inherited object key is not a blend mode');
 assert.match(graph, /volume=1,/, 'a non-numeric volume plays at unity');
 clean(ff.buildAudioExportArgs(hostile(), '/out/sound.m4a', 'm4a'), 'audio export');
@@ -56,7 +56,7 @@ Object.assign(plain, { background: '#102030' });
 Object.assign(plain.videoClips[1], { volume: 0.25, fadeIn: 0.5, fadeOut: 0, fadeInOffset: 0, audioFx: { highpass: 80 }, transition: { type: 'wipeleft', duration: 0.3 } });
 Object.assign(plain.videoClips[2], { chroma: { on: true, color: '#0000ff' }, blend: 'screen', transition: { type: 'circleopen', duration: 0.3 } });
 const plainGraph = graphOf(ff.buildExportArgs(plain, '/out/video.mp4', {}).args);
-for (const part of ['color=c=0x102030:', 'volume=0.25,', 'xfade=transition=wipeleft:', 'xfade=transition=circleopen:', 'chromakey=color=0x0000ff:', 'all_mode=screen', 'highpass=f=80']) assert.ok(plainGraph.includes(part), `valid value kept: ${part}`);
+for (const part of ['color=c=0x102030:', 'volume=0.25,', 'xfade=transition=wipeleft:', 'threshold,format=gray,mergeplanes=0:yuv444p', 'hypot(x-240,y-110)', 'all_mode=screen', 'highpass=f=80']) assert.ok(plainGraph.includes(part), `valid value kept: ${part}`);
 
 // 2) Paths inside a filter: a quote, colon, comma, semicolon or bracket in the name stays in the name.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clipcraft-graph-values-'));

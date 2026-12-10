@@ -24,7 +24,7 @@
 const r2 = (n) => Math.round(n * 100) / 100;
 const HOLD_SEC = 0.25, WINDOW_SEC = 0.6;
 
-export function motionQuality(stateAt, { len, fps = 30, width, height, start = 0, entrance = false }) {
+export function motionQuality(stateAt, { len, fps = 30, width, height, start = 0, entrance = false, clipOffset = 0, clipDuration = len }) {
   // Whole frames only: a shorter last step would read as a sudden slowdown.
   const n = Math.max(1, Math.floor(len * fps + 1e-6)), half = 0.5 * Math.hypot(width, height);
   const st = [];
@@ -32,12 +32,16 @@ export function motionQuality(stateAt, { len, fps = 30, width, height, start = 0
   const at = (i) => r2(start + Math.min(len, i / fps));
   // m[i]: motion from frame i-1 to i (m[0] = 0).
   const m = [0], zoom = [0], dx = [0], dy = [0], rot = [0];
+  let peak = 0, peakPan = 0, peakZoom = 0;
   for (let i = 1; i <= n; i++) {
     const a = st[i - 1], b = st[i], radius = half * (a.s + b.s) / 2;
     dx[i] = (b.x - a.x) * width; dy[i] = (b.y - a.y) * height; zoom[i] = Math.log(b.s / a.s); rot[i] = b.r - a.r;
-    m[i] = Math.hypot(dx[i], dy[i]) + Math.abs(zoom[i]) * radius + Math.abs(rot[i]) * Math.PI / 180 * radius;
+    const panPixels = Math.hypot(dx[i], dy[i]);
+    m[i] = panPixels + Math.abs(zoom[i]) * radius + Math.abs(rot[i]) * Math.PI / 180 * radius;
+    peak = Math.max(peak, m[i]);
+    peakPan = Math.max(peakPan, panPixels);
+    peakZoom = Math.max(peakZoom, Math.abs(zoom[i]));
   }
-  const peak = Math.max(0, ...m);
   const win = Math.max(2, Math.round(WINDOW_SEC * fps)), holdFrames = Math.max(2, Math.round(HOLD_SEC * fps));
 
   // Stop-and-go: a dip well below the motion on both sides, without a real hold inside it.
@@ -99,7 +103,7 @@ export function motionQuality(stateAt, { len, fps = 30, width, height, start = 0
   }
 
   // Jerks and rotation jumps after the first frames (and outside an overlay's entrance and exit).
-  const judged = (i) => i >= 3 && (!entrance || (i / fps >= 0.5 && i / fps <= len - 0.3));
+  const judged = (i) => i >= 3 && (!entrance || (clipOffset + i / fps >= 0.5 && clipOffset + i / fps <= clipDuration - 0.3));
   const jerks = [], rotation_jumps = [];
   for (let i = 3; i <= n; i++) {
     if (!judged(i)) continue;
@@ -118,11 +122,10 @@ export function motionQuality(stateAt, { len, fps = 30, width, height, start = 0
   if (pan !== null) fast.push({ kind: 'pan', at_sec: pan });
   if (zoomFast !== null) fast.push({ kind: 'zoom', at_sec: zoomFast });
 
-  const pans = dx.map((d, i) => Math.hypot(d, dy[i]));
   return {
     peak_motion_px_per_frame: r2(peak),
-    peak_pan_frame_widths_per_sec: r2(Math.max(0, ...pans) * fps / width),
-    peak_zoom_pct_per_sec: r2(Math.min(1000, (Math.exp(Math.max(0, ...zoom.map(Math.abs)) * fps) - 1) * 100)),
+    peak_pan_frame_widths_per_sec: r2(peakPan * fps / width),
+    peak_zoom_pct_per_sec: r2(Math.min(1000, (Math.exp(peakZoom * fps) - 1) * 100)),
     stops: stops.slice(0, 12), reversals: reversals.slice(0, 12), jerks: jerks.slice(0, 12), rotation_jumps, fast,
     smooth: !stops.length && !jerks.length && !rotation_jumps.length,
   };

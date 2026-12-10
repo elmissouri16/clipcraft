@@ -9,25 +9,20 @@ import { t } from '../../../i18n/index.js';
 // A linked audio partner follows automatically (the store keeps pairs in sync).
 const PRESETS = [25, 50, 75, 100, 125, 150, 200, 400];
 // 1/16 to 16x: the range a media element can play (Chromium refuses a playbackRate outside it).
-const clampSpeed = (s) => Math.min(16, Math.max(0.0625, s));
+const MIN_SPEED = 1 / 16;
+const MAX_SPEED = 16;
 
 export default function SpeedDialog({ clip, name, onApply, onClose }) {
   const sourceLen = (clip.out - clip.in); // seconds of source the clip plays
   const cur = clip.speed || 1;
-  const [pct, setPct] = useState(Math.round(cur * 100));
-  const [dur, setDur] = useState((sourceLen / cur).toFixed(2));
-  const speed = clampSpeed((Number(pct) || 100) / 100);
-
-  const setFromPct = (v) => {
-    setPct(v);
-    const s = clampSpeed((Number(v) || 100) / 100);
-    setDur((sourceLen / s).toFixed(2));
-  };
-  const setFromDur = (v) => {
-    setDur(v);
-    const d = Number(v);
-    if (d > 0.01) setPct(Math.round((sourceLen / d) * 100));
-  };
+  const [edit, setEdit] = useState(null);
+  const value = Number(edit?.value);
+  const speed = !edit ? cur : edit.field === 'duration' ? sourceLen / value : value / 100;
+  const valid = Number.isFinite(speed) && speed >= MIN_SPEED && speed <= MAX_SPEED;
+  const pct = edit?.field === 'speed' ? edit.value : valid ? Number((speed * 100).toFixed(8)) : '';
+  const dur = edit?.field === 'duration' ? edit.value : valid ? (sourceLen / speed).toFixed(2) : '';
+  const setFromPct = value => setEdit({ field: 'speed', value });
+  const setFromDur = value => setEdit({ field: 'duration', value });
 
   return (
     <div className="modal-backdrop close-backdrop" role="dialog" aria-modal="true" aria-label={t('speed-dialog.speed_and_duration')}
@@ -48,15 +43,15 @@ export default function SpeedDialog({ clip, name, onApply, onClose }) {
         </label>
         <label className="field">
           <span>{t('speed-dialog.duration_on_the_timeline')}</span>
-          <input type="number" min="0.1" step="0.1" value={dur} aria-label={t('speed-dialog.duration_in_seconds')}
+          <input type="number" min={sourceLen / MAX_SPEED} max={sourceLen / MIN_SPEED} step="any" value={dur} aria-label={t('speed-dialog.duration_in_seconds')}
             onChange={(e) => setFromDur(e.target.value)} />
         </label>
         <p className="muted">
-          {t(clip.linkId ? 'speed-dialog.source_used_plays_in_linked' : 'speed-dialog.source_used_plays_in', { source: formatTime(sourceLen), result: formatTime(sourceLen / speed) })}
+          {t(clip.linkId ? 'speed-dialog.source_used_plays_in_linked' : 'speed-dialog.source_used_plays_in', { source: formatTime(sourceLen), result: valid ? formatTime(sourceLen / speed) : '—' })}
         </p>
         <div className="modal-actions">
           <button className="btn" onClick={onClose}>{t('app.cancel')}</button>
-          <button className="btn btn-primary" onClick={() => { onApply(speed); onClose(); }}>{t('speed-dialog.apply')}</button>
+          <button className="btn btn-primary" disabled={!valid} onClick={() => { onApply(speed); onClose(); }}>{t('speed-dialog.apply')}</button>
         </div>
       </div>
     </div>

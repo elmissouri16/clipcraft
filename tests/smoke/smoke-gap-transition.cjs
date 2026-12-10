@@ -34,5 +34,27 @@ module.exports=async(win,app,dir)=>{
    check(`the preview at ${time} s shows the clip at the export's strength (${white.toFixed(2)} vs ${exported.toFixed(2)})`,Math.abs(white-exported)<0.12);}
   check('the fade from the gap is not a hard cut',previews[0].white<0.5&&previews[2].white>0.5);
   check('the fade into a deactivated clip runs to the background',previews[3].white>0.2&&previews[3].white<0.8);
+
+  // A narrow incoming shot exposes the canvas on either side. Sample the real
+  // composited player and the same pixel of the encoded frame during the fade.
+  const narrowFile=path.join(dir,'narrow.png');
+  execFileSync(ff.ffmpegPath,['-v','error','-y','-f','lavfi','-i','color=c=red:s=90x180','-frames:v','1',narrowFile]);
+  const narrow={...await ff.probe(narrowFile),id:'narrow',path:narrowFile,name:'Portrait'};
+  const mixed={...project,id:'portrait-transition',fps:30,media:[media,narrow],videoClips:[
+    {id:'wide',mediaId:'m',in:0,out:3,speed:1},
+    {id:'portrait',mediaId:'narrow',in:0,out:3,speed:1,transition:{type:'fade',duration:1,timelineOverlap:1}},
+  ]};
+  await q('window.__fve.load('+JSON.stringify(mixed)+')');
+  await q('window.__fve.seek(2.9)');
+  await until('[...document.querySelectorAll(".stage > .slot img")].every(img=>img.complete && img.naturalWidth>0)');
+  await wait(200);
+  const sample=await q('(()=>{const r=document.querySelector(".stage").getBoundingClientRect();return {x:Math.round(r.left+r.width*.1),y:Math.round(r.top+r.height*.5),width:4,height:4};})()');
+  const bitmap=(await win.capturePage(sample)).toBitmap();
+  const preview=bitmap[0];
+  await q('window.__fve.exportNow()');
+  check('portrait transition export completes',await q('!!document.querySelector(".modal-icon.ok")'));
+  const pixel=execFileSync(ff.ffmpegPath,['-v','error','-ss','2.9','-i',file,'-vf','format=rgb24,crop=1:1:32:90','-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','-']);
+  result.margin={preview,exported:pixel[0]};
+  check('letterbox margins fade with the incoming picture',Math.abs(preview-pixel[0])<8 && preview>10 && preview<45);
  }catch(error){result.error=error.stack;}save();app.exit(result.error?1:0);
 };

@@ -1,4 +1,4 @@
-import { resolveStyle } from './style.js';
+import { resolveStyle, titleMotionTime } from './style.js';
 import { activeCaptionWord, captionPlayback } from './timing.js';
 
 // Export time advances monotonically. Sweep clip boundaries once instead of
@@ -25,9 +25,10 @@ export function createTextFrameState(project, overlayRanges = []) {
     let dynamic = overlays;
     const key = visible.map(index => {
       const clip = clips[index], style = styles[index], plan = plans[index], local = t - clip.start;
+      const motion = titleMotionTime(clip, local);
       if (clip.pin || !plan?.grouped && (style.animLoop.id !== 'none'
-        || (style.animIn.id !== 'none' && style.animIn.dur > 0 && local < style.animIn.dur)
-        || (style.animOut.id !== 'none' && style.animOut.dur > 0 && local > clip.duration - style.animOut.dur))) dynamic = true;
+        || (style.animIn.id !== 'none' && style.animIn.dur > 0 && motion.entrance < style.animIn.dur)
+        || (style.animOut.id !== 'none' && style.animOut.dur > 0 && motion.exit < style.animOut.dur))) dynamic = true;
       if (style.highlight.mode === 'karaoke') dynamic = true;
       let word = -1;
       if (plan && !plan.grouped) {

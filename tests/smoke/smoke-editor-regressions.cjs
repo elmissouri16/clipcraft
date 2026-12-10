@@ -88,6 +88,48 @@ module.exports = async (win, app, dir) => {
       await until(`!!document.querySelector('.topbar') && window.__fve.rawProject().id === ${JSON.stringify(id)}`);
       await q('document.querySelector(".welcome-go")?.click()');
     };
+    // Open the same document in the already mounted editor after replacing its source image.
+    const imagePath = path.join(dir, 'replaceable.png'), imageProject = path.join(dir, 'replaceable.clipcraft.json');
+    const writeImage = color => execFileSync(ffmpegPath, ['-y','-v','error','-f','lavfi','-i',`color=${color}:s=32x18`,'-frames:v','1',imagePath]);
+    const sound = path.join(dir, 'replaceable.wav'), replacement = path.join(dir, 'replacement.wav');
+    const tone = '0.3*sin(2*PI*750*t)';
+    for (const [file, channels] of [[sound, tone+'|0'], [replacement, '0|'+tone]]) {
+      execFileSync(ffmpegPath, ['-y','-v','error','-f','lavfi','-i',`aevalsrc=${channels}:s=48000:d=2`,'-c:a','pcm_s16le',file]);
+      fs.utimesSync(file, 1700000000, 1700000000);
+    }
+    const heard = async channel => {
+      await q('window.__fve.seek(.10);window.__fve.play()');
+      await until(`window.__fve.currentTime() > .25 && window.__meter.raw[${channel}] > -9 && window.__meter.raw[${1-channel}] < -50`);
+      await q('window.__fve.pause()');
+    };
+    writeImage('red');
+    fs.writeFileSync(imageProject, JSON.stringify({ ...fixture, id:'replaceable',
+      media:[{id:'image',name:'Test image',type:'image',path:imagePath,width:32,height:18}, media,
+        {id:'wav',type:'audio',path:sound,duration:2,hasAudio:true,channels:2}],
+      videoClips:[{id:'still',mediaId:'image',in:0,out:2}],
+      audioClips:[{id:'original-audio',mediaId:'wav',start:0,in:0,out:2}],
+      overlayClips:[{id:'enhanced-audio',mediaId:media.id,start:0,in:0,out:2,opacity:0,
+        enhance:{on:true,from:0,to:2,path:sound}}] }));
+    dialog.showOpenDialog = async () => ({canceled:false,filePaths:[imageProject]});
+    await openFile('replaceable');
+    const picturePixel = `(() => {
+      const image = Array.from(document.querySelectorAll('.stage .slot img')).find(el => el.naturalWidth && el.clientWidth);
+      if (!image) return [];
+      const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+      const ctx = canvas.getContext('2d'); ctx.drawImage(image,0,0,1,1); return [...ctx.getImageData(0,0,1,1).data];
+    })()`;
+    await until(`(${picturePixel})[0] > 180`);
+    await heard(0);
+    fs.renameSync(replacement, sound);
+    writeImage('lime');
+    await wait(350);
+    win.webContents.send('app:command','open');
+    await until(`(${picturePixel})[1] > 180`);
+    check('Reopening unchanged project JSON decodes replacement source pixels', true);
+    await heard(1);
+    check('Reopened timeline plays the replacement WAV on both original and enhanced clips', true);
+    await home();
+    dialog.showOpenDialog = async () => ({canceled:false,filePaths:[file]});
     await openFile();
     await home();
     let newer = {...fixture,name:'Changed outside ClipCraft'};
@@ -165,10 +207,41 @@ module.exports = async (win, app, dir) => {
     const broken = await q(`(()=>{const p=window.__fve.exportData().project;return window.api.exportAudio({...p,media:p.media.map(m=>({...m,path:m.path+'.missing'}))},'wav','Fixture')})()`);
     check('Failed export preserves previous bytes and clears temporary output',!broken.ok && bytes.equals(fs.readFileSync(audioResult.file)) && !fs.readdirSync(dir).some(name=>name.startsWith('.clipcraft-audio-')));
     await undo(); // undo detach
+    await q(`window.__fve.dispatch({type:'update',track:'video',id:'v',patch:{keyframes:{x:[{t:1,v:0},{t:11,v:1,e:'in'}]}}})`);
     await clipMenu('Reverse'); await until('!!window.__fve.rawProject().videoClips[0].reversed');
     await q(`window.alert = message => { window.testAlert = message; }; document.querySelector('button.asset-remove[aria-label*="Fixture"]').click()`);
     check('Library removal protects the reverse original',await q('window.testAlert?.includes("original source") && window.__fve.rawProject().media.some(m=>m.id==="m")'));
+    const positions = await q('window.__fve.exportData().project.motion.v.x');
+    const [reverseTime, x] = positions.reduce((best, point) => Math.abs(point[0]-7.5) < Math.abs(best[0]-7.5) ? point : best);
+    check('Reverse keeps the native ease in the render curve', Math.abs(x - (1 - reverseTime / 10) ** 3) < .0001);
+    await q(`window.__fve.dispatch({type:'update',track:'video',id:'v',patch:{keyframes:{x:[{t:2,v:.7}]},volumeKeys:[]}})`);
     await clipMenu('Reverse'); await until('window.__fve.rawProject().videoClips[0].mediaId==="m"');
+    const forward = (await read()).videoClips[0];
+    check('Restoring forward playback keeps the reverse-side edits', forward.keyframes.x[0].t === 9
+      && forward.keyframes.x[0].v === .7 && forward.volumeKeys.length === 0);
+
+    await clipMenu('Speed / Duration');
+    const durationInput = 'input[aria-label="Duration in seconds"]';
+    await until(`!!document.querySelector('${durationInput}')`);
+    await q(`(() => {
+      const input = document.querySelector('${durationInput}');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '10.04');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await click('.modal .btn-primary');
+    await until('window.__fve.rawProject().videoClips[0].speed !== 1');
+    const appliedSpeed = (await read()).videoClips[0].speed;
+    check('Speed / Duration applies a sub-percent duration adjustment', Math.abs(10 / appliedSpeed - 10.04) < 1e-9);
+    await clipMenu('Speed / Duration');
+    await click('.modal .btn-primary');
+    check('Reopening and applying preserves the fractional speed', (await read()).videoClips[0].speed === appliedSpeed);
+
+    const stabilizedFixture = { ...fixture, id: 'stabilized-fixture', media: [media, { ...media, id: 'stabilized', name: 'Stabilized.mp4' }],
+      videoClips: [{ ...clip, mediaId: 'stabilized', stabilize: { level: 'recommended', mediaId: 'm', in: 0, out: 12 } }] };
+    await q(`window.__fve.load(${JSON.stringify(stabilizedFixture)})`);
+    await until('window.__fve.rawProject().id==="stabilized-fixture"');
+    await q(`window.testAlert = ''; document.querySelector('button.asset-remove[aria-label*="Fixture"]').click()`);
+    check('Library removal protects the stabilization original', await q('window.testAlert?.includes("stabilized clip") && window.__fve.rawProject().media.some(m=>m.id==="m")'));
 
     // An unavailable extension still leaves its saved track and media clock editable by native range cuts.
     const type = (kind,id) => 'custom-'+kind+':fixture/'+id+'@'+'a'.repeat(64);
@@ -194,10 +267,10 @@ module.exports = async (win, app, dir) => {
       && await q(`window.api.slotRead(${JSON.stringify(p.id)}).then(s=>s?.file===null && s.project.customClips.length===2)`));
 
     await q(`window.__fve.load(${JSON.stringify({ ...fixture, id: 'held-trim', snapping: false,
-      magnet: { video: false }, videoClips: [clip, { ...clip, id: 'next' }], markers: [] })})`);
+      magnet: { video: false }, videoClips: [{ ...clip, anim: { out: { type: 'fade_out', duration: 5 } } }, { ...clip, id: 'next' }], markers: [] })})`);
     await until('window.__fve.rawProject().id==="held-trim"');
-    const startTrim = () => q(`(() => {
-      const el = document.querySelector('[data-lane="video"] .clip:not(.gap) .handle.right');
+    const startTrim = (edge = 'right') => q(`(() => {
+      const el = document.querySelector('[data-lane="video"] .clip:not(.gap) .handle.${edge}');
       const rect = el.getBoundingClientRect();
       const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
       el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, buttons: 1 }));
@@ -211,6 +284,9 @@ module.exports = async (win, app, dir) => {
     await moveTrim('pointermove', -16);
     await until('window.__fve.history().gestureStart && window.__fve.rawProject().videoClips[0].out < 11');
     const firstOut = (await read()).videoClips[0].out;
+    const retainedOpacity = await q('window.__fve.exportData().project.motion.v.o.at(-1)[1]');
+    check('The trim handle keeps the opacity of the last retained frame',
+      Math.abs(retainedOpacity - clip.opacity * Math.min(1, (clip.out - firstOut) / 5)) < .0001);
     await shortcut('m');
     await until('window.__fve.rawProject().markers.length===1');
     await moveTrim('pointermove', -32);
@@ -240,6 +316,26 @@ module.exports = async (win, app, dir) => {
       && p.videoClips[0].out === trimmedOut && p.videoClips[1].out === trimmedOut);
     await undo();
     check('Undo removes only the duplicate', (await read()).videoClips.length === 2 && (await read()).videoClips[0].out === trimmedOut);
+
+    await q(`window.__fve.load(${JSON.stringify({ ...fixture, id: 'extend-head', snapping: false, magnet: { video: true },
+      videoClips: [{ ...clip, anim: { in: { type: 'fade_in', duration: .25 } } }] })})`);
+    await until('window.__fve.rawProject().id==="extend-head"');
+    const dragPixels = await q(`document.querySelector('[data-sel-id="v"]').getBoundingClientRect().width / 6`);
+    handle = await startTrim('left');
+    await moveTrim('pointermove', dragPixels);
+    await until('window.__fve.rawProject().videoClips[0].in > 1.25');
+    await moveTrim('pointerup', dragPixels);
+    await until('!window.__fve.history().gestureStart');
+    const trimmedSnapshot = await read();
+    await q(`window.__fve.load(${JSON.stringify({ ...trimmedSnapshot, id: 'extend-reloaded' })})`);
+    await until('window.__fve.rawProject().id==="extend-reloaded"');
+    handle = await startTrim('left');
+    await moveTrim('pointermove', -dragPixels);
+    await moveTrim('pointerup', -dragPixels);
+    await until('window.__fve.rawProject().videoClips[0].in < 1.01');
+    const uncovered = await read(), opacity = await q('window.__fve.exportData().project.motion.v.o[0][1]');
+    check('Extending the handle after reopening restores the fully trimmed entrance and effect phase',
+      opacity < .01 && Math.abs(uncovered.videoClips[0].effectTimeOffset || 0) < .01);
 
     await home();
     const offlineProject = path.join(dir, 'offline.clipcraft.json');

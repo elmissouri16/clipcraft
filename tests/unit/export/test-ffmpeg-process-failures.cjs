@@ -64,6 +64,19 @@ const ff = require('../../../electron/media/ffmpeg.cjs');
     await assert.rejects(ff.exportAudio(project,alias,'wav'), /source file/);
     assert.equal(fs.readFileSync(source,'utf8'), 'source bytes');
     assert.deepEqual(fs.readdirSync(dir).sort(), ['alias.wav','input.wav','output.wav']);
+
+    mode = 'real';
+    realExecFileSync(ff.ffmpegPath, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=duration=1', source]);
+    const controller = new AbortController();
+    const encoding = ff.exportAudio(project, out, 'wav', { signal: controller.signal });
+    assert.ok(fs.readdirSync(dir).some(name => name.startsWith('.clipcraft-audio-')));
+    controller.abort();
+    await assert.rejects(encoding, { name: 'AbortError' });
+    await assert.rejects(ff.exportAudio(project, out, 'wav', { signal: controller.signal }), { name: 'AbortError' });
+    assert.equal(fs.readFileSync(out, 'utf8'), 'previous export');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['alias.wav','input.wav','output.wav']);
+    await ff.exportAudio(project, out, 'wav');
+    assert.equal((await ff.probe(out)).duration, 1);
   } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 
   mode = 'wedged';

@@ -141,7 +141,7 @@ export default function GradePanel({ grade = {}, adjust = {}, onGrade, onAdjust,
   const runAuto = async () => {
     setAuto('busy');
     const c = autoFrom.clip;
-    const res = await window.api.colorSample({ path: m.path, type: m.type, duration: m.duration, hdr: m.hdr }, c.in || 0, c.out ?? m.duration);
+    const res = await window.api.colorSample({ path: m.path, type: m.type, duration: m.duration, hdr: m.hdr, pixFmt: m.pixFmt, vcodec: m.vcodec, hasAlpha: m.hasAlpha }, c.in || 0, c.out ?? m.duration);
     if (res.error) return setAuto({ error: res.error });
     setAuto(null);
     onGrade({ ...g, ...autoGrade(res.frames) });

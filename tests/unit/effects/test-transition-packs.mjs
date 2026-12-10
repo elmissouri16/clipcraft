@@ -103,3 +103,18 @@ const whipMid = runTransition(A, B, new Uint8ClampedArray(A.length), W, H, 0.5, 
 assert.ok(hGrad(whipMid) < hGrad(A) * 0.6, `whip mid frame is motion-blurred (grad ${hGrad(whipMid).toFixed(1)} vs source ${hGrad(A).toFixed(1)})`);
 
 console.log(`transition packs OK: 5 packs, 35 real engine transitions, ${Object.keys(UPGRADES).length} catalog upgrades, direction groups wired`);
+
+// A grayscale striped image stays neutral away from Prism Leak's front.
+// At (318,2) the theoretical red/blue displacement is less than .001 pixels.
+{
+  const width=320, height=180, stripes=new Uint8Array(width*height*4);
+  for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+    const v=Math.floor(x/3)%2 ? 255 : 0;
+    stripes.set([v,v,v,255],(y*width+x)*4);
+  }
+  const result=runTransition(stripes,stripes,new Uint8Array(stripes.length),width,height,.25,fxTransition('fx_prismleak').expr);
+  for (const [x,y] of [[318,2],[318,3],[315,4]]) {
+    const i=(y*width+x)*4;
+    assert.deepEqual([...result.subarray(i,i+3)],[...stripes.subarray(i,i+3)]);
+  }
+}

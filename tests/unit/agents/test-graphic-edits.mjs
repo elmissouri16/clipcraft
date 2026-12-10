@@ -1,6 +1,6 @@
 // Coalescing, persistence, stale-result boundaries and export waiting for generic graphic edits.
 import assert from 'node:assert/strict';
-import { createGraphicEdits } from '../../../src/features/graphics/graphicEdits.js';
+import { createGraphicEdits, graphicSourceDuration } from '../../../src/features/graphics/graphicEdits.js';
 import { emptyProject, historyReducer } from '../../../src/state/store.js';
 
 const original = { id: 'm', name: 'Graphic', type: 'video', path: '/original.mov', duration: 2, width: 320, height: 180, fps: 30,
@@ -14,7 +14,7 @@ const render = async args => {
   requests.push(args);
   if (args.inputs.rate === 2) await new Promise(resolve => { deferred = resolve; });
   if (fail) return { error: 'Invalid component data' };
-  return { media: { ...original, id: `m-${args.inputs.rate}`, path: `/rate-${args.inputs.rate}.mov`, graphic: { ...original.graphic, inputs: args.inputs } } };
+  return { media: { ...original, id: `m-${args.inputs.rate}`, duration:args.duration_sec, path: `/rate-${args.inputs.rate}.mov`, graphic: { ...original.graphic, inputs: args.inputs } } };
 };
 const edits = createGraphicEdits({ getProject: () => state.present, getGesture: () => !!state.gestureStart, dispatch,
   api: { cancelGraphicRender: id => canceled.push(id) }, render, delay: 5 });
@@ -42,7 +42,16 @@ try {
   edit(5); edits.sync();
   dispatch({ type: 'update', track: 'overlay', id: 'c', patch: { in: .5, out: 1.5, speed: 2 } });
   edits.sync(); await edits.flush();
-  assert.equal(requests.at(-1).duration_sec, 1.5);
+  assert.equal(requests.at(-1).duration_sec, 1.5, 'older saved 2D drafts retain their source out-point as the bake duration');
   assert.deepEqual([state.present.overlayClips[0].in, state.present.overlayClips[0].out, state.present.overlayClips[0].speed], [.5, 1.5, 2], 'baking preserves timeline trims and speed');
+  const before = state.present.overlayClips[0];
+  const pending = { inputs:{rate:6}, duration_sec:(before.out - before.in) / before.speed, source_duration_sec:4 };
+  dispatch({type:'update',track:'overlay',id:'c',patch:{graphicDraft:pending}});
+  edits.sync(); await edits.flush();
+  const after = state.present.overlayClips[0], baked = state.present.media.find(m => m.id === after.mediaId);
+  assert.equal(baked.duration, 4, 'a settings-only draft bakes the entire animation, including trimmed source on both sides');
+  assert.deepEqual([after.in, after.out, after.speed], [before.in, before.out, before.speed], 'the new media keeps the authored source window');
+  assert.equal(graphicSourceDuration({...after,graphicDraft:pending},baked), 4, 'the live preview uses the same animation clock');
+  assert.equal(graphicSourceDuration({...after,graphicDraft:{inputs:{},duration_sec:5}},{...baked,graphic:{renderer:'three'}}), 5, '3D drafts continue to declare their complete source duration');
   console.log('GRAPHIC EDITS OK (saved drafts, held gestures, newest result, Undo, export flush, errors and retry)');
 } finally { edits.dispose(); }

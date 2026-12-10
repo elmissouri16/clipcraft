@@ -1,11 +1,12 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { videoStreamSpec } = require('../media/quality.cjs');
 const { randomUUID, createHash } = require('node:crypto');
 const { fileFingerprint } = require("../media/mediaAnalysis.cjs");
 const { spawn } = require('../system/childProcesses.cjs');
-const { ffmpegPath, toSdr, escapeFilterPath } = require("../media/ffmpeg.cjs");
-const { clipLen, projectDuration, videoLayout } = require('../../shared/projectRender.mjs');
+const { ffmpegPath, probe, toSdr, escapeFilterPath } = require("../media/ffmpeg.cjs");
+const { clipLen, projectDuration, videoLayout, projectTransitionHandles } = require('../../shared/projectRender.mjs');
 const stopped = () => Object.assign(new Error('Frame inspection stopped.'), { name: 'AbortError' });
 const checkStop = signal => { if (signal?.aborted) throw stopped(); };
 const frameSize = (width, height) => {
@@ -18,6 +19,37 @@ const frameSize = (width, height) => {
 function sourceSampleTime(media, time) {
   if (media.type !== 'video' || !(media.fps > 0) || !Number.isFinite(media.duration)) return time;
   return Math.min(time, Math.max(0, media.duration - 1 / media.fps - .000001));
+}
+// Version only the media that contributes to this instant, including both sides
+// of a transition. The persistent JPEG and Chromium's decoded file cache use
+// these same versions when an editor replaces an asset at its original path.
+async function frameMediaState(project, time) {
+  const { fullPreviewPath } = require('../../shared/mediaPreview.mjs');
+  const { derivedCurrent, sourceKey } = require('../media/quality.cjs');
+  const ids = new Set();
+  for (const { clip, start, end } of videoLayout(projectTransitionHandles(project).videoClips)) {
+    if (!clip.gap && !clip.disabled && start <= time && time < end) ids.add(clip.mediaId);
+  }
+  for (const clip of project.overlayClips || []) {
+    if (!clip.disabled && clip.start <= time && time < clip.start + clipLen(clip)) ids.add(clip.mediaId);
+  }
+  for (const clip of project.customClips || []) {
+    if (!clip.disabled && clip.start <= time && time < clip.start + clip.duration) ids.add(clip.mediaId);
+  }
+  const active = project.media.filter(item => ids.has(item.id) && item.path && ['image', 'video'].includes(item.type));
+  const files = new Set(active.flatMap(item => item.type === 'video' ? [item.path, fullPreviewPath(item)] : [item.path]));
+  const stats = new Map(await Promise.all([...files].map(async file => {
+    try { return [file, await fs.promises.stat(file)]; }
+    catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [file, null]; throw error; }
+  })));
+  const versions = Object.fromEntries([...stats].map(([file, stat]) =>
+    [file, stat ? sourceKey({ path: file }, stat, 'capture') : 'missing']));
+  const staleProxies = active.filter(item => {
+    if (item.type !== 'video' || !stats.get(item.path)) return false;
+    const file = fullPreviewPath(item);
+    return file !== item.path && (!stats.get(file) || !derivedCurrent(item, file, stats.get(item.path)));
+  }).map(item => item.id);
+  return { versions, staleProxies };
 }
 async function planFrames(project, source, clipId, times, mediaId) {
   if(!project||!Array.isArray(project.media)||!Array.isArray(project.videoClips))throw new Error('Invalid editor project.');
@@ -46,10 +78,12 @@ async function planFrames(project, source, clipId, times, mediaId) {
 }
 async function sourceFrame(plan, signal) {
   checkStop(signal);
+  const media = plan.media.type === 'video' && plan.media.videoStream == null ? await probe(plan.media.path) : plan.media;
+  checkStop(signal);
   return new Promise((resolve,reject)=>{
-    const sdr = toSdr(plan.media).replace(/^,/, '');
+    const sdr = toSdr(media).replace(/^,/, '');
     const child=spawn(ffmpegPath,['-v','error',...(plan.media.type==='video'?['-ss',String(plan.source_time_sec)]:[]),'-i',plan.media.path,
-      '-map', plan.media.type==='video'?'0:V:0':'0:v:0',
+      '-map', videoStreamSpec(0, media),
       '-vf',`${sdr ? sdr + ',' : ''}scale=${plan.width}:${plan.height},setsar=1`,'-frames:v','1','-q:v','3','-f','image2pipe','-vcodec','mjpeg','-'],{windowsHide:true,stdio:['ignore','pipe','pipe']});
     const chunks=[];let bytes=0,error='';
     const abort=()=>child.kill('SIGKILL');
@@ -259,4 +293,4 @@ class AgentFrames {
   clearOwner(owner){for(const [id,frame] of this.records)if(frame.owner===owner)this.drop(id);for(const[key,scope]of this.scopes)if(scope.owner===owner)this.scopes.delete(key);for(const[key,proof]of this.presentedSources)if(proof.owner===owner)this.presentedSources.delete(key);}
   dispose(){this.records.clear();this.presentedSources.clear();this.scopes.clear();if(this.dir)fs.rmSync(this.dir,{recursive:true,force:true});this.dir=null;}
 }
-module.exports={AgentFrames,planFrames,sourceFrame,frameSize,sheetLayout,composeSheet};
+module.exports={AgentFrames,frameMediaState,planFrames,sourceFrame,frameSize,sheetLayout,composeSheet};

@@ -19,7 +19,7 @@ import { catalogLabel, catalogName } from '../../../i18n/catalog.js';
 
 const TABS = [['Basic', t('clip.basic')], ['Templates', t('text.templates')], ['Bubble', t('text.bubble')], ['Effects', t('library.effects')], ['Animation', t('clip.animation')]];
 // Keys that describe how text looks (shared by "apply to all captions"); text and timing stay per clip.
-const PER_CLIP = ['id', 'text', 'start', 'duration', 'words', 'caption'];
+const PER_CLIP = ['id', 'text', 'start', 'duration', 'words', 'caption', 'textMotionOffsets'];
 
 function stylePatch(patch) {
   const out = { ...patch };

@@ -510,6 +510,7 @@ export function createToolRunner(ctx) {
     const before = ctx.getProject();
     const planned = prepareProjectAction(before, action), candidate = planned.project;
     const issues = newValidationIssues(validate(before), validate(candidate), candidate);
+    if (action.type === 'applyMediaImport') issues.push(...verifyActionResults(candidate, [action], before));
     if (issues.length) throw new Error(`Edit validation failed: ${issues.join(' ')}`);
     ctx.authorizeWrite?.();
     operation?.actions.push(action);
@@ -601,32 +602,36 @@ export function createToolRunner(ctx) {
   // the current canvas. Whole-source fit is a separate framing edit, never an
   // accidental insertion default (legacy fit arguments are intentionally ignored).
   // Returns { clip_id, track } or { error }.
-  const place = async (m, { as = 'main', start_sec = 0, main_index, name, source_in, source_out, audio_role } = {}) => {
+  const placement = (m, { as = 'main', start_sec = 0, main_index, name, source_in, source_out, audio_role } = {}, canvas = project()) => {
     if (!m) return { error: 'Could not add the file to the project.' };
     if (m.type === 'model') return { error: 'Use this model’s ID in a 3D scene. Model files are library assets.' };
-    const clipId = uid();
-    const at = Math.max(0, Number(start_sec) || 0);
+    const clipId = uid(), at = Math.max(0, Number(start_sec) || 0);
+    const actions = [];
     let track;
     if (m.type === 'audio') {
       track = 'audio';
-      dispatch({ type: 'addToTimeline', mediaId: m.id, clipId, at, audioRole: audio_role });
-    } else if (as === 'overlay') {
+      actions.push({ type: 'addToTimeline', mediaId: m.id, clipId, at, audioRole: audio_role });
+    } else if (as === 'overlay' || m.graphic) {
       track = 'overlay';
-      dispatch({ type: 'addOverlayClip', mediaId: m.id, clipId, at });
+      actions.push({ type: 'addOverlayClip', mediaId: m.id, clipId, at });
     } else {
       track = 'video';
       const n = Number(main_index);
-      dispatch({ type: 'addToTimeline', mediaId: m.id, clipId, preserveCanvas: true, ...(Number.isInteger(n) && n >= 0 ? { index: n } : {}),
+      actions.push({ type: 'addToTimeline', mediaId: m.id, clipId, preserveCanvas: true, ...(Number.isInteger(n) && n >= 0 ? { index: n } : {}),
         ...(source_in !== undefined || source_out !== undefined ? { sourceIn: source_in, sourceOut: source_out } : {}) });
     }
-    if (m.type !== 'audio') dispatch({ type: 'update', track, id: clipId, patch: {
-      crop: frameCrop(m, project().width, project().height),
-      transform: transformOf({}),
+    if (track !== 'audio') actions.push({ type: 'update', track, id: clipId, patch: {
+      crop: frameCrop(m, canvas.width, canvas.height), transform: transformOf({}),
     } });
+    return { actions, result: clip => clip ? { clip_id: clipId, track, added: name || m.name,
+      ...(track === 'audio' ? { audio_role: audioRole(clip, m) } : {}) } : { error: `Could not put "${name || m.name}" on the timeline.` }, clipId, track };
+  };
+  const place = async (media, options) => {
+    const planned = placement(media, options);
+    if (planned.error) return planned;
+    for (const action of planned.actions) dispatch(action);
     await ctx.settle();
-    const placed = findClip(clipId);
-    if (!placed) return { error: `Could not put "${name || m.name}" on the timeline.` };
-    return { clip_id: clipId, track, added: name || m.name, ...(track === 'audio' ? { audio_role: audioRole(placed.clip, m) } : {}) };
+    return planned.result(findClip(planned.clipId)?.clip);
   };
 
   // Prepare native jobs from one snapshot. Stream completed results, importing
@@ -941,7 +946,7 @@ export function createToolRunner(ctx) {
 
   const extended = createEditingTools({ project, dispatch, after, findClip, api, addProbed, settle: ctx.settle,
     requestId: ctx.requestId, setMainSpeed: args => tools.set_speed(args) });
-  const fileTools = createFileTools({ project, after, findClip, api, addProbed, place, settle: ctx.settle,
+  const fileTools = createFileTools({ project, after, api, dispatch, placement,
     requestId: ctx.requestId, revision: projectRevision, saveProject: ctx.saveProject });
   const captionTools = createCaptionTools({ project, dispatch, after, findClip, api, splitClip: extended.splitClip,
     requestId: ctx.requestId, revision: projectRevision });

@@ -6,7 +6,7 @@ import { RTL_CHARS, SHAPED_CHARS, graphemes, strongDir, wordSegments } from './s
 import { pinOffsetAt } from "../timeline/track.js";
 import { activeCaptionWord, captionPlayback } from './timing.js';
 
-import { TEXT_DEFAULTS, resolveStyle } from './style.js';
+import { TEXT_DEFAULTS, resolveStyle, titleMotionTime } from './style.js';
 export { TEXT_DEFAULTS, resolveStyle } from './style.js';
 
 // Substitute glyphs for Decode; keep rendering-only data in the renderer.
@@ -433,9 +433,9 @@ export function drawTextClip(ctx, clip, lt, W, H, pinOff = null, fps = 30) {
     indexOffset = active;
   }
 
-  const dur = st.duration;
-  const pIn = st.animIn.dur > 0 ? clamp01(lt / st.animIn.dur) : 1;
-  const pOut = st.animOut.dur > 0 ? clamp01((dur - lt) / st.animOut.dur) : 1;
+  const motion = titleMotionTime(st, lt);
+  const pIn = st.animIn.dur > 0 ? clamp01(motion.entrance / st.animIn.dur) : 1;
+  const pOut = st.animOut.dur > 0 ? clamp01(motion.exit / st.animOut.dur) : 1;
   // Unit mode (src/features/text/units.js): a slot set to animate word by word or letter by letter contributes
   // nothing but its letter-tracking to the whole-block state — tracking is a property of the shared
   // layout, so it still settles globally — and its motion is replayed per unit in the word loop below,
@@ -447,7 +447,7 @@ export function drawTextClip(ctx, clip, lt, W, H, pinOff = null, fps = 30) {
     return perUnit(slot) ? { ...IDENTITY(), ls: s.ls } : s;
   };
   let A = combine(blockOf(st.animIn, pIn, false), blockOf(st.animOut, pOut, true));
-  A = combine(A, loopState(st.animLoop.id, lt * (st.animLoop.speed || 1), st));
+  A = combine(A, loopState(st.animLoop.id, motion.loop * (st.animLoop.speed || 1), st));
   if (A.alpha <= 0.001) return;
 
   ctx.save();

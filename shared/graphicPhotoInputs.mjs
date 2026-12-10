@@ -32,9 +32,14 @@ export function updateGraphicPhotos(graphic, edits) {
   const inputs = structuredClone(graphic.inputs || {});
   for (const { inputPath, inputId } of edits) {
     if (!candidates.has(photoInputKey(inputPath))) throw Error('The graphic image input changed.');
-    const [root] = inputPath;
-    if (inputPath.length > 1 && inputs[root] == null) inputs[root] = structuredClone(graphic.schema[root].default);
-    const group = inputPath.slice(0, -1).reduce((node, key) => node[key], inputs);
+    let group = inputs, fields = graphic.schema;
+    let spec;
+    for (const key of inputPath.slice(0, -1)) {
+      spec = fields ? fields[key] : spec.items;
+      if (group[key] == null) group[key] = structuredClone(spec.default);
+      group = group[key];
+      fields = spec.fields;
+    }
     group[inputPath.at(-1)] = inputId;
   }
   return inputs;

@@ -17,6 +17,7 @@
 // clip's audio source, so both hear exactly the same thing. If the clip is re-trimmed, the
 // stored from/to no longer match and the enhancement is inert until re-run (the UI says so).
 const crypto = require('crypto');
+const { audioStreamSpec, sourceKey } = require('./quality.cjs');
 // Temporary names carry this process's tag: two running instances never write the same partial file.
 const PART_TAG = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 const fs = require('fs');
@@ -55,7 +56,7 @@ function chainFor(strength, noiseDb) {
 function measureNoise(ffmpegPath, item, from, to, isCanceled = () => false) {
   return new Promise((resolve, reject) => {
     const p = spawn(ffmpegPath, ['-hide_banner', '-v', 'error', '-ss', num(from), '-t', num(Math.max(0.1, to - from)),
-      '-i', item.path, '-map', '0:a:0', '-vn', '-f', 'f32le', '-ac', '1', '-ar', '48000', '-'], { windowsHide: true });
+      '-i', item.path, '-map', audioStreamSpec(0, item), '-vn', '-f', 'f32le', '-ac', '1', '-ar', '48000', '-'], { windowsHide: true });
     const timer = setInterval(() => { if (isCanceled()) p.kill(); }, 200);
     const WIN = 2400; // 50 ms at 48 kHz
     let sums = [];
@@ -92,9 +93,7 @@ function measureNoise(ffmpegPath, item, from, to, isCanceled = () => false) {
 
 function outFile(item, from, to, strength, noiseDb, cacheDir) {
   const st = fs.statSync(item.path);
-  const key = crypto.createHash('sha1')
-    .update(`${item.path}|${st.size}|${st.mtimeMs}|enhance4|${strength}|${num(from)}|${num(to)}|nf${Math.round(noiseDb)}`)
-    .digest('hex').slice(0, 16);
+  const key = sourceKey(item, st, `enhance5|${strength}|${num(from)}|${num(to)}|nf${Math.round(noiseDb)}`);
   return path.join(cacheDir, `${key}-enhance-${strength}.wav`);
 }
 
@@ -129,6 +128,7 @@ async function enhance(item, { from = 0, to, strength = 'standard', cacheDir, ff
   const b = Math.min(to ?? item.duration, item.duration || Infinity);
   const len = Math.max(0.1, b - a);
   fs.mkdirSync(cacheDir, { recursive: true });
+  if (!item.channels || item.audioStream == null) item = { ...item, ...await require('./ffmpeg.cjs').probe(item.path) };
   const noiseDb = await measureNoise(ffmpegPath, item, a, b, isCanceled);
   const out = outFile(item, a, b, strength, noiseDb, cacheDir);
   if (fs.existsSync(out)) { onProgress(1); return { path: out, noiseDb }; }
@@ -141,7 +141,7 @@ async function enhance(item, { from = 0, to, strength = 'standard', cacheDir, ff
   // lead-in is kept as silence, like the export chains keep it (sourceAudio in ffmpeg.cjs).
   const chain = `aresample=async=1:min_hard_comp=0.1:first_pts=0,${item.channels === 1 ? `pan=stereo|c0=c0|c1=c0,${chainFor(strength, noiseDb)}` : chainFor(strength, noiseDb)}`;
   const args = ['-ss', num(a), '-t', num(len), '-i', item.path,
-    '-map', '0:a:0', '-vn', '-af', chain, '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', '-y', part];
+    '-map', audioStreamSpec(0, item), '-vn', '-af', chain, '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', '-y', part];
   try {
     await run(ffmpegPath, args, cacheDir, (t) => onProgress(Math.min(0.99, t / len)), isCanceled, len);
     fs.renameSync(path.join(cacheDir, part), out);

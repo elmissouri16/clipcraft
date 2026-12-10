@@ -67,3 +67,19 @@ assert(by.t1 === 0 && by.t2 === 1 && by.t3 === 1, `old project rows: ${JSON.stri
 // Loading gives no undo step and an unchanged project keeps its identity (no needless re-render).
 assert(historyReducer(st, { type: 'update', track: 'text', id: 't1', patch: {} }).present.textClips.length === 3, 'update ok');
 console.log('TRACKS OK');
+
+// Moving a tracked picture between lanes keeps its identity and all followers.
+{
+  const target = { id: 'subject', mediaId: 'm', in: 0, out: 2, speed: 1,
+    track: { points: [{ t: 0, x: .1, y: .5 }, { t: 2, x: .7, y: .5 }] } };
+  const base = { ...emptyProject(), media: [{ id: 'm', type: 'image', width: 320, height: 180 }],
+    videoClips: [target, { id: 'tail', gap: true, in: 0, out: 2 }],
+    textClips: [{ id: 'label', text: 'Track', start: 0, duration: 2, pin: { to: target.id } }],
+    magnet: { video: false, overlay: false, audio: true, text: false } };
+  const overlay = historyReducer({ past: [], future: [], present: base }, { type: 'moveToOverlay', id: target.id, at: 0 });
+  assert(overlay.present.overlayClips[0].id === target.id && overlay.present.textClips[0].pin?.to === target.id, 'move to overlay preserves the tracked title');
+  const back = historyReducer(overlay, { type: 'moveToMain', id: target.id, index: 0 });
+  assert(back.present.videoClips[0].id === target.id && back.present.textClips[0].pin?.to === target.id, 'move to main preserves the tracked title');
+  const deleted = historyReducer(back, { type: 'delete', track: 'video', id: target.id });
+  assert(!deleted.present.textClips[0].pin, 'deleting the actual target still releases the pin');
+}

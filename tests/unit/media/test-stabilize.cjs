@@ -19,6 +19,7 @@ const path = require('path');
 const { execFileSync, spawn } = require('child_process');
 const { ffmpegPath, probe, toSdr } = require("../../../electron/media/ffmpeg.cjs");
 const { stabilize } = require("../../../electron/media/stabilize.cjs");
+const { prepareStabilizationMotions } = require("../../../electron/media/stabilizationMotions.cjs");
 const { makeTemplate, matchTemplate } = require("../../../electron/media/track.cjs");
 
 function grayFrames(file, W, H) {
@@ -72,6 +73,21 @@ async function jitter(file, srcW) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fve-stab-'));
   const gen = (args) => execFileSync(ffmpegPath, ['-v', 'error', '-y', ...args]);
 
+  // Exercise both detector formats even on builds that only emit one of them.
+  const binary = path.join(dir, 'detected.trf'), motions = path.join(dir, 'normalized.trf');
+  const records = Buffer.alloc(24 + 8 + 8 + 26);
+  records.write('TRF1');
+  records.writeUInt32LE(1, 24); // No local motion on the initial frame.
+  records.writeUInt32LE(2, 32);
+  records.writeUInt32LE(1, 36);
+  [-3, 2, 18, 24, 16].forEach((value, i) => records.writeInt16LE(value, 40 + 2 * i));
+  records.writeDoubleLE(0.25, 50);
+  records.writeDoubleLE(1.5, 58);
+  fs.writeFileSync(binary, records);
+  assert.equal(await prepareStabilizationMotions(binary, motions, () => false), motions);
+  assert.equal(fs.readFileSync(motions, 'utf8'), 'VID.STAB 1\nFrame 1 (List 0 [])\nFrame 2 (List 1 [(LM -3 2 18 24 16 0.25 1.5)])\n');
+  assert.equal(await prepareStabilizationMotions(motions, binary, () => false), motions);
+
   // A detailed, non-periodic still scene (seeded boxes + grain) — periodic test patterns alias under
   // template matching and flatter or sink the measurement, so the scene is deliberately irregular.
   let seed = 42;
@@ -123,6 +139,15 @@ async function jitter(file, srcW) {
   await stabilize(item, { ...opts, from: 0, to: 4, level: 'most', isCanceled: () => ++n > 2 })
     .then(() => assert.fail('not canceled'), (e) => assert.ok(e.canceled, e.message));
   assert.deepEqual(fs.readdirSync(cache).sort(), [path.basename(out), path.basename(ranged)].sort(), 'a canceled job leaves no file');
+
+  // Preserve transparent and semi-transparent pixels as well as the opaque foreground. Use an
+  // older-style request without pixel metadata to cover detection of alpha before cache lookup.
+  const alphaSource = path.join(dir, 'alpha.mov');
+  gen(['-f', 'lavfi', '-i', 'color=red:s=96x64:r=25:d=1,format=rgba,geq=r=255:g=0:b=0:a=if(lt(X\\,32)\\,0\\,if(lt(X\\,64)\\,63\\,255))',
+    '-c:v', 'qtrle', alphaSource]);
+  const alphaOut = await stabilize({ path: alphaSource, duration: 1 }, { ...opts, from: 0, to: 1 });
+  const frame = gen(['-i', alphaOut, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-']);
+  assert.deepEqual([16, 48, 80].map(x => frame[4 * (96 * 32 + x) + 3]), [0, 63, 255]);
 
   fs.rmSync(dir, { recursive: true, force: true });
   console.log('STABILIZE OK');

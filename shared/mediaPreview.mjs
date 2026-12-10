@@ -1,3 +1,9 @@
+// Full-quality playback prefers a compatible copy when Chromium needs one.
+export function fullPreviewPath(item) {
+  return item.proxy || (item.proxyRequired && [item.proxies?.high, item.proxies?.medium, item.proxies?.low]
+    .find(file => typeof file === 'string')) || item.path;
+}
+
 // Only ordinary, decoder-compatible VP8 needs the source-resolution seek copy.
 // Older media records may have no alpha metadata and are probed before encoding.
 export function supportsFullSeekProxy(item) {

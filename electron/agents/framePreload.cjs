@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('frameInspection',{
 });
 // Only the read capabilities needed by the shared preview renderer.
 contextBridge.exposeInMainWorld('api',{
+  platform:process.platform,
   fontsList:()=>ipcRenderer.invoke('fonts:list'),
   fontData:(id,face)=>ipcRenderer.invoke('fonts:data',id,face),
   readLut: async ref => {

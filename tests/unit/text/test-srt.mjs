@@ -2,6 +2,7 @@
 import assert from 'assert/strict';
 import fs from 'fs';
 import { parseSRT, parseSrtTime, srtSegments } from "../../../src/features/text/subtitles.js";
+import { captionsToSrt } from "../../../src/features/agent/captionTools.js";
 import { emptyProject, historyReducer } from "../../../src/state/store.js";
 
 // Original repository-owned fixture; no private user files or machine-specific paths.
@@ -48,4 +49,18 @@ assert.ok(p.textClips.filter((c) => c.source === 'srt').every((c) => c.color ===
 p = go({ type: 'removeSrtCaptions' });
 assert.equal(p.textClips.filter((c) => c.source === 'srt').length, 0, 'srt captions removed');
 assert.equal(p.textClips.filter((c) => c.caption).length, 1, 'auto caption kept');
+// Short word cues and the gaps between them survive import and subtitle export.
+const short = '1\n00:00:00,040 --> 00:00:00,120\nONE\n\n2\n00:00:00,160 --> 00:00:00,161\nTWO\n';
+const fade = { template: 'cap-classic', animIn: { id: 'fade', dur: .35 }, animOut: { id: 'fade', dur: .25 } };
+p = go({ type: 'importSrtCaptions', style: fade, segments: srtSegments(short) });
+const shortCues = p.textClips.filter(c => c.source === 'srt');
+assert.equal(captionsToSrt(shortCues), short);
+assert.ok(shortCues[0].animIn.dur + shortCues[0].animOut.dur <= shortCues[0].duration - 1 / p.fps + 1e-9);
+assert.equal(shortCues[1].animIn.dur + shortCues[1].animOut.dur, 0);
+p = go({ type: 'styleSrtCaptions', patch: fade });
+assert.deepEqual(p.textClips.find(c => c.id === shortCues[0].id), shortCues[0]);
+p = go({ type: 'styleCaptions', of: shortCues[0].id, patch: { animIn: { id: 'fade', dur: .4 } } });
+assert.equal(p.textClips.find(c => c.id === shortCues[0].id).animIn.dur, .4);
+p = go({ type: 'update', track: 'text', id: shortCues[0].id, patch: fade });
+assert.deepEqual(p.textClips.find(c => c.id === shortCues[0].id).animIn, shortCues[0].animIn);
 console.log(`srt OK: fixture ${cues.length} cues, edge cases + store behaviour verified`);

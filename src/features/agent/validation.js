@@ -78,12 +78,15 @@ export function newValidationIssues(before, after, afterProject) {
 export function verifyActionResults(p, actions, before) {
   const errors = [], patches = new Map();
   const need = (track, id) => { const c = lookup(p, track, id); if (!c) errors.push(`Expected ${track} clip ${id} was not created.`); return c; };
-  for (const a of actions.flatMap(a => a.type === 'batch' ? a.actions : [a])) {
+  for (const a of actions.flatMap(a => a.type === 'batch' || a.type === 'applyMediaImport' ? a.actions : [a])) {
     if (a.type === 'update' || a.type === 'updateMany') for (const u of a.type === 'update' ? [a] : a.updates) {
       const key = `${u.track}:${u.id}`, previous = patches.get(key);
       patches.set(key, { track: u.track, id: u.id, patch: { ...previous?.patch, ...u.patch } });
     }
     if (a.type === 'delete' && lookup(p, a.track, a.id)) errors.push(`Clip ${a.id} was not deleted.`);
+    if (a.type === 'addMedia') for (const item of a.items) {
+      if (!p.media.some(media => media.id === item.id)) errors.push(`Media ${item.id} was not imported.`);
+    }
     if (a.type === 'addText') need('text', a.clipId);
     if (a.type === 'insertAudioClip') need('audio', a.clip.id);
     if (a.type === 'replaceCaptionCues' || a.type === 'appendCaptionTrack') {

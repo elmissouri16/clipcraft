@@ -10,6 +10,7 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import { createRequire } from 'module';
 import { freeLen, historyReducer, normalizeProject, renderable, videoLayout } from "../../../src/state/store.js";
+import { audioGain } from '../../../src/features/audio/fades.js';
 
 const require = createRequire(import.meta.url);
 const ff = require("../../../electron/media/ffmpeg.cjs");
@@ -108,6 +109,44 @@ const get = (p, list, id) => p[list].find((c) => c.id === id);
   await ff.runExport(renderable(st2.present), withoutX, () => {}).promise;
   const v2 = meanOf(withoutX);
   ok(Number.isNaN(v2) || v2 < -60, `same project minus the extracted clip is silent (mean ${v2} dB)`);
+
+  // Compare the actual mix around BOTH ends of an extracted clip. The editor's
+  // cut-centered transition reads source handles outside the editable range.
+  const enhancedPath = path.join(dir, 'enhanced.wav');
+  execFileSync(ff.ffmpegPath, ['-v','error','-ss','1','-i',src,'-t','2','-ac','2',enhancedPath]);
+  for (const [placement, enhance, echo] of [
+    ['overlap'], ['cut'], ['cut', { on: true, from: 1, to: 3, path: enhancedPath }], ['overlap', undefined, true],
+  ]) {
+    const transition = { type: 'fade', duration: 0.6, placement };
+    const project = { ...base, videoClips: [
+      mk('left', 'm', 46 / 30, { muted: true }),
+      mk('middle', 'm', 3, { in: 1, fadeIn: 0.8, fadeOut: echo ? 0 : 0.9, transition,
+        enhance, audioFx: echo ? { echo: { delay: 220, decay: 0.6 } } : undefined }),
+      mk('right', 'm', 2.5, { in: 1, muted: true, transition: echo ? null : transition }),
+    ] };
+    const extracted = run({ past: [], present: project, future: [] },
+      { type: 'extractAudio', track: 'video', id: 'middle', newId: 'sound' }).present;
+    const sound = extracted.audioClips[0];
+    const rows = videoLayout(renderable(project).videoClips);
+    const middle = rows[1], length = middle.end - middle.start;
+    for (const lt of [0.1, 0.4, length - 0.4, length - 0.1]) {
+      const expected = audioGain(middle.clip, lt, length) * Math.min(1, lt / middle.trans)
+        * (rows[2].trans ? Math.min(1, (length - lt) / rows[2].trans) : 1);
+      ok(Math.abs(audioGain(sound, lt, length) - expected) < 1e-8, `${placement} extraction preserves preview gain at ${lt}`);
+    }
+    const samples = draft => {
+      const file = path.join(dir, 'mix.wav');
+      execFileSync(ff.ffmpegPath, ff.buildAudioExportArgs(renderable(draft), file, 'wav'), { stdio: 'ignore' });
+      return execFileSync(ff.ffmpegPath, ['-v','error','-i',file,'-f','s16le','-']);
+    };
+    const before = samples(project), after = samples(extracted);
+    let delta = 0;
+    for (let i = 0; i < Math.min(before.length, after.length); i += 2)
+      delta = Math.max(delta, Math.abs(before.readInt16LE(i) - after.readInt16LE(i)));
+    const timing = draft => videoLayout(renderable(draft).videoClips).map(({ start, end, trans }) => [start, end, trans]);
+    ok(JSON.stringify(timing(project)) === JSON.stringify(timing(extracted)), 'extraction retains the picture transition timing');
+    ok(before.length === after.length && delta < 6, `${placement} extraction matches exported PCM (enhance ${!!enhance}, echo ${!!echo}, max difference ${delta})`);
+  }
   fs.rmSync(dir, { recursive: true, force: true });
 }
 

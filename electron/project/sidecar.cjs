@@ -61,7 +61,7 @@ function documentFor(file) {
 // Write the chat atomically, or remove it when json is null (a project with no conversations).
 function writeChat(file, json) {
   const target = chatPath(file);
-  if (json == null) { try { fs.unlinkSync(target); } catch { /* nothing to remove */ } return true; }
+  if (json == null) { try { fs.unlinkSync(target); } catch (error) { if (error.code !== 'ENOENT') throw error; } return true; }
   fs.writeFileSync(`${target}.part`, json, 'utf8');
   fs.renameSync(`${target}.part`, target);
   return true;

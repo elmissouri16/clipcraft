@@ -13,6 +13,21 @@ const {TextStream}=require('../../../electron/export/textstream.cjs');
   const measured=JSON.parse(execFileSync(ffprobePath,['-v','error','-select_streams','v:0','-show_streams','-show_frames','-show_entries','stream=width,height,r_frame_rate,avg_frame_rate,duration:frame=best_effort_timestamp_time','-of','json',file],{encoding:'utf8'})),stream=measured.streams[0],fraction=value=>{const [a,b]=value.split('/').map(Number);return a/b;},timestamps=measured.frames.map(frame=>Number(frame.best_effort_timestamp_time));
   rows.push({label,requestedFps:fps,fps:fraction(stream.r_frame_rate),averageFps:fraction(stream.avg_frame_rate),width:stream.width,height:stream.height,duration:Number(stream.duration),frames:timestamps.length,timestamps});
  }
+ // A section ending just after a cut includes the new shot on the final
+ // video tick, even when its audio ends partway through that frame.
+ const picture = (id, seconds) => ({ id, mediaId:id, in:0, out:seconds });
+ for (const fps of [24, 25, 30, 50, 60]) {
+  const file = path.join(directory, 'section-' + fps + '.mp4');
+  const project = { width, height, fps:24, media:['blue','red'].map(id => ({id, type:'image', path:path.join(directory,id+'.png'), width, height})),
+   videoClips:[picture('blue',2),picture('red',1)], overlayClips:[], audioClips:[], textClips:[], effectClips:[],
+   export:{codecFamily:'h264', mode:'crf', crf:20, encoderPreset:'ultrafast', audioKbps:96, outW:width, outH:height, outFps:fps} };
+  await runExport(project,file,()=>{}, { range:{start:1, end:2.005} }).promise;
+  const rgb = execFileSync(ffmpegPath, ['-v','error','-i',file,'-map','0:v:0','-vf','scale=1:1','-f','rawvideo','-pix_fmt','rgb24','-']);
+  const streams = JSON.parse(execFileSync(ffprobePath, ['-v','error','-show_entries','stream=codec_type,duration','-of','json',file])).streams;
+  assert.equal(rgb.length / 3, fps + 1, 'the section includes its final partial frame at '+fps+' fps');
+  assert.ok(rgb.at(-4) > rgb.at(-6) && rgb.at(-3) > rgb.at(-1), 'blue cuts to red on the final frame');
+  assert.ok(Math.abs(Number(streams.find(s => s.codec_type === 'audio').duration) - 1.005) < .001, 'the audio ends at the requested sample');
+ }
  const failures=rows.filter(row=>row.fps!==row.requestedFps||row.averageFps!==row.requestedFps||row.frames!==2*row.requestedFps||Math.abs(row.duration-2)>1e-5||row.width!==width||row.height!==height||row.timestamps.some((time,i)=>Math.abs(time-i/row.requestedFps)>1e-5));
  fs.writeFileSync(path.join(directory,'result.json'),JSON.stringify({ok:failures.length===0,environment:{platform:process.platform,arch:process.arch},rows},null,2));console.log(JSON.stringify({directory,rows:rows.map(({timestamps,...row})=>row)}));assert.deepEqual(failures,[],'encoded frames and timestamps must match the requested output grid');
 })().catch(error=>{console.error(error);process.exitCode=1;});

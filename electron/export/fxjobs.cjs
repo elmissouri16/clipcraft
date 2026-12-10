@@ -7,7 +7,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('../system/childProcesses.cjs');
-const { ffmpegPath, buildExportArgs, fitSize, graphFile, narrowClip, stillInput, toSdr, effectiveExport, speedOf, positive } = require("../media/ffmpeg.cjs");
+const { ffmpegPath, buildExportArgs, effectRasterSize, graphFile, narrowClip, pictureInput, effectiveExport, speedOf, positive } = require("../media/ffmpeg.cjs");
+const { pictureScale, videoStreamSpec } = require('../media/quality.cjs');
 const { shiftCurves } = require('./layers.cjs');
 const { RenderCache } = require('./renderCache.cjs');
 const { spawnDecoder, fifoWriter, makeFifo } = require('./framePipes.cjs');
@@ -225,23 +226,19 @@ class FxJobs {
       const from = Math.max(0, spec.from || 0), to = Math.min(clipLen(clip), spec.to ?? clipLen(clip));
       if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Error('Invalid effect render range.');
       const len = to - from;
-      const { fw, fh } = fitSize(m, W, H);
+      const { fw, fh } = effectRasterSize(clip, m, W, H, project.motion?.[clip.id]);
       const frames = Math.max(1, Math.round(len * fps));
-      const cacheKey = spec.cacheKey ? this.cache.key({ signature: spec.cacheKey, W, H, fps, from, to,
-        media: { type:m.type,width:m.width,height:m.height,hdr:m.hdr,pixFmt:m.pixFmt } }, [m.path]) : null;
+      const cacheKey = spec.cacheKey ? this.cache.key({ signature: spec.cacheKey, fw, fh, W, H, fps, from, to,
+        media: { type:m.type,width:m.width,height:m.height,hdr:m.hdr,pixFmt:m.pixFmt,orientation:m.orientation, ...(m.videoStream > 0 ? {videoStream:m.videoStream} : {}) } }, [m.path]) : null;
       const cached = this.cache.get(cacheKey);
       if (cached) {
         this.jobs.set(id, {kind:'clip',file:pinCached(cached,out),frames,written:frames,decs:[],readers:[]});
         return {id,width:fw,height:fh,frames,fps,len,from,to,cached:true};
       }
-      const input = m.type === 'image'
-        ? stillInput(m.path, fps, len)
-        : ['-ss', num(clip.in + from * speedOf(clip)), '-i', m.path];
-      const pre = m.type === 'image'
-        ? `trim=duration=${num(len)},setpts=PTS-STARTPTS`
-        : `trim=duration=${num(len * speedOf(clip))},setpts=(PTS-STARTPTS)/${speedOf(clip)}${toSdr(m)}`;
+      const speed = speedOf(clip);
+      const { args: input, pre } = pictureInput(m, fps, clip.in + from * speed, len * speed, speed);
       const dec = decoder(['-hide_banner', '-loglevel', 'error', ...input, '-filter_complex',
-        `[0:v]${pre},fps=${fps},tpad=stop_mode=clone:stop_duration=1,scale=${fw}:${fh},setsar=1,format=rgba[o]`, '-map', '[o]', '-frames:v', String(frames),
+        `[${videoStreamSpec(0, m)}]${pre},fps=${fps},tpad=stop_mode=clone:stop=${frames},${pictureScale(m, fw, fh)},setsar=1,format=rgba[o]`, '-map', '[o]', '-frames:v', String(frames),
         '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1']);
       const enc = this.createEncoder(out, fw, fh, fps);
       this.jobs.set(id, { kind: 'clip', readers: [new FrameReader(dec, fw * fh * 4)], decs: [dec], enc, out, frames, written: 0, cacheKey });
@@ -259,7 +256,7 @@ class FxJobs {
     const lenA = clipLen(A);
     const frames = Math.max(1, Math.round(td * fps));
     const cacheKey = spec.cacheKey ? this.cache.key({signature:spec.cacheKey,W,H,fps,len:td,
-      media:[mediaById[A.mediaId],mediaById[B.mediaId]].map(m=>m&&({width:m.width,height:m.height,hdr:m.hdr,pixFmt:m.pixFmt}))},
+      media:[mediaById[A.mediaId],mediaById[B.mediaId]].map(m=>m&&({width:m.width,height:m.height,hdr:m.hdr,pixFmt:m.pixFmt,orientation:m.orientation,...(m.videoStream>0?{videoStream:m.videoStream}:{})}))},
       [mediaById[A.mediaId]?.path,mediaById[B.mediaId]?.path]) : null;
     const cached = this.cache.get(cacheKey);
     if(cached) {

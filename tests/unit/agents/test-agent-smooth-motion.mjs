@@ -139,4 +139,12 @@ await check('the section review carries the same measurements', async () => {
   assert.ok(Array.isArray(row.jerks_sec) && Number.isFinite(row.peak_zoom_pct_per_sec));
 });
 
+await check('short section of an hour-long clip uses its local source time', () => {
+  const p = { ...state.present, fps: 60, videoClips: [clipOf({ x: keys([[0, 0], [1800, 0], [1802, .5], [3600, .5]]) }, 3600)] };
+  const during = reviewTimelineData(p, 1800, 1802).planned_motion[0];
+  const after = reviewTimelineData(p, 1804, 1806).planned_motion[0];
+  assert.ok(during.peak_pan_frame_widths_per_sec > .2);
+  assert.equal(after.peak_pan_frame_widths_per_sec, 0);
+});
+
 console.log(`${checks.length} smooth motion checks passed`);

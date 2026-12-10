@@ -99,6 +99,25 @@ assert.equal(audioGain(preserved, 1, 3), audioGain(preHold, 3, 10), 'freeze pres
 assert.deepEqual([preserved.start, preserved.in, preserved.out], [2, 12, 15], 'picture freeze keeps the original source audio');
 assert.deepEqual(state.present.videoClips.filter(c => c.id !== hold.clip_id).map(c => [c.in, c.out]), [[10, 12], [15, 20]]);
 
+const freezeInterval = { clip_id: 'v', action: 'freeze', time_sec: 2, duration_sec: 3 };
+reset();
+state.present.audioClips = [];
+state.present.layerState = { 'video:0': { muted: true } };
+await run('clip_tools', freezeInterval);
+assert.equal(state.present.audioClips[0].muted, true, 'a muted picture cannot leak sound through its frame hold');
+reset();
+state.present.audioClips = [];
+state.present.layerState = { 'audio:0': { muted: true }, 'audio:1': { hidden: true } };
+await run('clip_tools', freezeInterval);
+assert.equal(state.present.audioClips[0].layer, 2, 'the held interval stays audible in the existing mix');
+reset();
+state.present.layerState = { 'video:0': { solo: true } };
+await blocked('clip_tools', freezeInterval, /available audio layer/);
+assert.equal(mediaCalls.length, 0, 'an incompatible solo mix is reported before generating or importing a still');
+state.present.layerState['audio:1'] = { solo: true };
+await run('clip_tools', freezeInterval);
+assert.equal(state.present.audioClips.at(-1).layer, 1);
+
 reset();state.present.videoClips.push({ id: 'next', mediaId: 'm', in: 20, out: 30, transition: { type: 'fade', duration: .8 } });
 const oldEnd = videoLayout(state.present.videoClips).at(-1).end;
 await run('clip_tools', { clip_id: 'v', action: 'freeze', time_sec: 2, duration_sec: 7.1 });

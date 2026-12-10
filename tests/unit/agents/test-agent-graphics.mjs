@@ -79,6 +79,42 @@ await check('component errors reach the agent; bad arguments are refused before 
   assert.equal(renders.length, before + 1, 'only the valid-looking request rendered');
 });
 
+await check('editing a retimed graphic keeps the source window, later source frames and other placements', async () => {
+  const before = state;
+  try {
+    const clip = state.present.overlayClips.find(c => c.id === clipId);
+    const original = state.present.media.find(m => m.id === clip.mediaId);
+    const shared = { id: 'custom-use', mediaId: original.id, trackId: 'custom-video', start: 4, duration: 2 };
+    state = { ...state, present: { ...state.present, customClips: [shared],
+      overlayClips: [{ ...clip, in: 1, out: 3, speed: 2 }] } };
+    const edit = await run('edit_graphic', { clip_id: clip.id, inputs: { title: 'New title' } });
+    assert.ok(edit.ok, JSON.stringify(edit));
+    const updated = state.present.overlayClips[0];
+    assert.deepEqual([updated.in, updated.out, updated.speed], [1, 3, 2]);
+    assert.equal(renders.at(-1).duration_sec, original.duration);
+    assert.deepEqual(renders.at(-1).sample_window, { from: 1, to: 3, speed: 2 });
+    assert.deepEqual(state.present.customClips, [shared]);
+    assert.ok(state.present.media.some(m => m.id === original.id));
+    const resized = await run('edit_graphic', { clip_id: clip.id, duration_sec: 5 });
+    assert.ok(resized.ok, JSON.stringify(resized));
+    assert.deepEqual([state.present.overlayClips[0].in, state.present.overlayClips[0].out], [1, 5]);
+    const count = renders.length;
+    assert.match((await run('edit_graphic', { clip_id: clip.id, duration_sec: .5 })).error, /trim point/);
+    assert.equal(renders.length, count);
+    const render = api.agentRenderGraphic;
+    try {
+      api.agentRenderGraphic = async req => {
+        const out = await render(req);
+        ctx.dispatch({ type: 'update', track: 'overlay', id: clip.id, patch: { in: 2 } });
+        return out;
+      };
+      const late = await run('edit_graphic', { clip_id: clip.id, inputs: { title: 'Late result' } });
+      assert.match(late.error, /project changed/);
+      assert.equal(state.present.overlayClips[0].in, 2);
+    } finally { api.agentRenderGraphic = render; }
+  } finally { state = before; }
+});
+
 await check('arbitrary input declarations preserve legacy values and validate editable controls', () => {
   const schema = { old: 2, object: { x: .2, y: .7 }, rate: { type: 'number', default: 1, min: .25, max: 4, step: .25, unit: 'turns/s' },
     direction: { type: 'choice', default: 1, options: [{ value: 1, label: 'Forward' }, { value: -1, label: 'Reverse' }] },

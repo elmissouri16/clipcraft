@@ -24,7 +24,7 @@ export function audioRevision(project, { source = 'all', clip_ids } = {}) {
       volume: c.volume ?? 1, fadeIn: c.fadeIn, fadeOut: c.fadeOut, transition: c.transition,
       enhance: c.enhance, audioFx: c.audioFx, volumeKeys: c.volumeKeys,
       fadeInOffset: c.fadeInOffset, fadeOutOffset: c.fadeOutOffset,
-      media: m && { path: m.path, duration: m.duration, hasAudio: m.hasAudio, channels: m.channels } };
+      media: m && { path: m.path, duration: m.duration, hasAudio: m.hasAudio, channels: m.channels, audioStream: m.audioStream } };
   };
   const include = list => (list || []).filter(c => !selected || selected.has(c.id)).map(clip);
   const json = JSON.stringify({ source, clip_ids,

@@ -18,14 +18,16 @@ const ffmpegPath = unpackedBinaryPath(require('ffmpeg-static'));
 // package, including arm64, so a clean Apple Silicon Mac needs no Rosetta.
 const ffprobePath = unpackedBinaryPath((() => {try{return require('@ffprobe-installer/ffprobe').path;}catch{return require('ffprobe-static').path;}})());
 
+const { videoStreamSpec, audioStreamSpec, audioStreamStamp, mayHaveAlpha, pictureScale, alphaDecoderArgs, qualityTargetSize, qualityScaleFilter, sourceKey, proxySuffix, derivedCurrent } = require('./quality.cjs');
 const layers = require("../export/layers.cjs");
 const { audioFxFilters } = require("../audio/audiofx.cjs");
 const { mediaWorkBudget } = require('./workBudget.cjs');
+const { readPngOrientation, pngDisplayArgs } = require('./pngOrientation.cjs');
 const { progressReader } = require('../export/ffmpegProgress.cjs');
 // User-facing text (main-process dictionaries), loaded only when a message is shown.
 const t = (key, params) => require('../system/i18n.cjs').t(key, params);
 
-const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'];
+const IMAGE_EXT = ['png', 'apng', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'];
 
 const num = (n) => Number(n).toFixed(3);
 // Project values reach the filter graphs only as a finite number, a strict hex colour or a name
@@ -84,7 +86,7 @@ function probe(file, { includeVideoLength = false } = {}) {
     // picture still reports a size from its header, and a looped still that never decodes would
     // keep the export encoder retrying forever.
     // A still also reports its decoded frame's EXIF orientation (a GIF carries none and may have many frames).
-    const args = ['-v', 'error', ...(IMAGE_EXT.includes(ext) ? ['-count_frames'] : []), ...(IMAGE_EXT.includes(ext) && ext !== 'gif' ? ['-show_entries', 'frame_tags=Orientation'] : []),
+    const args = ['-v', 'error', ...(IMAGE_EXT.includes(ext) ? ['-count_frames'] : []), ...(IMAGE_EXT.includes(ext) && ext !== 'gif' ? ['-show_entries', ['png', 'apng'].includes(ext) ? 'frame=duration_time,pkt_duration_time:frame_tags=Orientation' : 'frame_tags=Orientation'] : []),
       '-print_format', 'json', '-show_format', '-show_streams', file];
     const p = spawn(ffprobePath, args, { windowsHide: true });
     let out = '';
@@ -97,8 +99,12 @@ function probe(file, { includeVideoLength = false } = {}) {
       let info;
       try { info = JSON.parse(out); } catch { return reject(new Error(t('main.media_no_streams'))); }
       const streams = info.streams || [];
-      const v = streams.find((s) => s.codec_type === 'video' && !(s.disposition && s.disposition.attached_pic));
-      const a = streams.find((s) => s.codec_type === 'audio');
+      const videos = streams.filter(s => s.codec_type === 'video');
+      const playable = videos.filter(s => !s.disposition?.attached_pic);
+      const v = playable.find(s => s.disposition?.default === 1) || playable[0];
+      const audio = streams.filter(s => s.codec_type === 'audio');
+      const audioStream = Math.max(0, audio.findIndex(s => s.disposition?.default === 1));
+      const a = audio[audioStream];
       const isImage = IMAGE_EXT.includes(ext) && !a;
       if (isImage && !(Number(v && v.nb_read_frames) >= 1)) return reject(new Error('This picture is damaged or is not a readable image.'));
       // Phones store portrait videos as landscape frames plus a rotation (display matrix): FFmpeg and the player
@@ -106,10 +112,20 @@ function probe(file, { includeVideoLength = false } = {}) {
       const rotation = v ? Math.round(Number((v.side_data_list || []).find((d) => d.rotation !== undefined)?.rotation ?? (v.tags && v.tags.rotate) ?? 0)) : 0;
       // Phone photos are stored the same way with an EXIF orientation: FFmpeg and the player show them upright, so
       // a picture's size is its displayed one too (orientations 5-8 swap width and height).
-      const orientation = isImage ? (Number.parseInt((info.frames || []).find((f) => f.tags && f.tags.Orientation)?.tags.Orientation, 10) || 1) : 0;
+      const png = isImage && ['png', 'apng'].includes(ext) && ['png','apng'].includes(v.codec_name);
+      // Chromium and FFmpeg display WebP in its coded orientation. FFprobe can
+      // expose a TIFF tag even though the decoder does not rotate these pixels.
+      const photoOrientation = isImage && v.codec_name !== 'webp'
+        ? Number.parseInt((info.frames || []).find(f => f.tags?.Orientation)?.tags.Orientation, 10) : 0;
+      const orientation = png ? (await readPngOrientation(file).catch(() => null)) ?? 1
+        : isImage ? photoOrientation || 1 : 0;
       const turned = Math.abs(rotation) % 180 === 90 || orientation >= 5 && orientation <= 8;
       // HDR video (iPhone HLG / Dolby Vision, PQ): converted to normal (SDR) colors wherever we decode it.
       const hdr = !!v && ['arib-std-b67', 'smpte2084'].includes(v.color_transfer);
+      // Browser layout uses square display pixels, including anamorphic phone/DVD footage.
+      const [sarW, sarH] = String(v?.sample_aspect_ratio || '').split(':').map(Number);
+      const sampleAspectRatio = sarW > 0 && sarH > 0 ? sarW / sarH : 1;
+      const displayWidth = v ? Math.max(1, Math.round(v.width * sampleAspectRatio)) : 0;
       let duration = 0;
       if (!isImage) {
         duration = containerDuration(info);
@@ -117,7 +133,10 @@ function probe(file, { includeVideoLength = false } = {}) {
         // A clip of a file with no length would be cut to nothing in the preview and, in FFmpeg, play without end.
         if (!(duration >= MIN_CLIP_LEN)) return reject(new Error(t(v || a ? 'main.media_no_length' : 'main.media_no_streams')));
       }
+      const sourceStat = !isImage && await fs.promises.stat(file).catch(() => null);
       resolve({
+        ...(!isImage ? { audioStream, ...(sourceStat ? { audioStreamStamp: audioStreamStamp(sourceStat) } : {}) } : {}),
+        ...(v && !isImage ? { videoStream: videos.indexOf(v) } : {}),
         container:info.format?.format_name??'',
         type: isImage ? 'image' : v ? 'video' : 'audio',
         duration,
@@ -129,23 +148,32 @@ function probe(file, { includeVideoLength = false } = {}) {
         hasAudio: !!a,
         // Frame rate from the stream's average (or nominal) rate, rounded (29.97 -> 30).
         fps: v ? Math.round((() => { const r = String(v.avg_frame_rate || v.r_frame_rate || '0/1').split('/'); return (parseFloat(r[0]) || 0) / (parseFloat(r[1]) || 1); })()) : 0,
-        width: v ? (turned ? v.height : v.width) : 0,
-        height: v ? (turned ? v.width : v.height) : 0,
+        width: v ? (turned ? v.height : displayWidth) : 0,
+        height: v ? (turned ? displayWidth : v.height) : 0,
         rotation,
+        ...(v ? { sampleAspectRatio } : {}),
         ...(isImage ? { orientation } : {}),
+        ...(png ? { pngExifChecked: true } : {}),
+        ...(isImage && (ext === 'gif' || v.codec_name === 'apng') ? {
+          // APNG has no container duration. Each packet carries its displayed hold time,
+          // including the last frame and the demuxer's default for a zero delay.
+          animationDuration: v.codec_name === 'apng'
+            ? (info.frames || []).reduce((total, frame) => total + Math.round((Number(frame.duration_time ?? frame.pkt_duration_time) || 0) * 1e6), 0) / 1e6
+            : seconds(v.duration) || seconds(info.format?.duration),
+          animationFrames: Number(v.nb_read_frames),
+        } : {}),
         hdr,
         // What the player needs to know to decide on a preview proxy.
         vcodec: v ? v.codec_name : '',
         acodec: a ? a.codec_name : '',
         pixFmt: v ? v.pix_fmt : '',
-        ...(v?.codec_name === 'vp8' ? { hasAlpha: v.pix_fmt === 'yuva420p'
+        ...(['vp8', 'vp9'].includes(v?.codec_name) ? { hasAlpha: v.pix_fmt === 'yuva420p'
           || Object.entries(v.tags || {}).some(([key, value]) => key.toLowerCase() === 'alpha_mode' && String(value) === '1') } : {}),
         profile: v ? v.profile || '' : '',
         // The stream's colour matrix tag ('' when untagged): see matrixIn for how an untagged source is read.
         colorSpace: v ? v.color_space || '' : '',
         // Audio channel count: mono sources get a unity dual-mono pan in the export chains
-        // (see monoUp below); media probed before this field existed reads as undefined and
-        // simply keeps the old upmix behaviour.
+        // (see monoUp below). Older project files and autosaves recover this field when opened.
         channels: a ? a.channels || 0 : 0,
       });
     });
@@ -197,6 +225,8 @@ const matrixIn = (m) => (m && m.type === 'video' && !m.hdr && /^yuv/.test(m.pixF
 // stream holds exactly its share of the grid: joining them adds no rounding error, however
 // many cuts the track has (a per-clip rounding drifted the picture a frame per cut).
 const AUDIO_RATE = 48000;
+// Keep off-grid cuts sample aligned when moving main-track sound to a placed clip.
+const audioDelay = (start, rate = AUDIO_RATE) => `adelay=${Math.round(Math.max(0, start || 0) * rate)}S:all=1`;
 function mainGrid(clips, fps) {
   return videoLayout(clips, clipLen).map(({ start, end, trans }) => ({
     start, end, trans, f0: Math.round(start * fps), f1: Math.round(end * fps),
@@ -204,7 +234,7 @@ function mainGrid(clips, fps) {
   }));
 }
 // Exactly n frames on the fps grid: the last picture is held when the source runs short.
-const exactFrames = (n, fps) => `tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${n},setpts=N/(${fps}*TB)`;
+const exactFrames = (n, fps) => `tpad=stop_mode=clone:stop=${n},trim=end_frame=${n},setpts=N/(${fps}*TB)`;
 const sec6 = (s) => Number(s).toFixed(6);
 // Two neighbouring main-track sounds: crossfaded over their overlap in samples (a transition), else butted.
 const joinAudio = (a, b, overlap, out) => (overlap > 0 ? `[${a}][${b}]acrossfade=ns=${overlap}[${out}]` : `[${a}][${b}]concat=n=2:v=0:a=1[${out}]`);
@@ -213,7 +243,7 @@ const joinAudio = (a, b, overlap, out) => (overlap > 0 ? `[${a}][${b}]acrossfade
 // begins after its picture (recorded WebM) plays that silence first, as the player does.
 // `from`: where the clip starts in the stream (the seek residue, or clip.in for an unseeked input).
 const sourceAudio = (len, from = 0) => (from < 1e-7
-  ? [`atrim=start=0:end=${num(len)}`, 'aresample=async=1:min_hard_comp=0.1:first_pts=0']
+  ? [`atrim=start=0:end=${sec6(len)}`, 'aresample=async=1:min_hard_comp=0.1:first_pts=0']
   : [`atrim=start=${sec6(from)}:end=${sec6(from + len)}`, `asetpts=PTS-${sec6(from)}/TB`, 'aresample=async=1:min_hard_comp=0.1:first_pts=0']);
 // Input seek point for a clip starting at t source seconds: t rounded DOWN to the millisecond.
 // Rounded to nearest, a frame-aligned start such as 8/30 s (0.2667) seeked to 0.267, past
@@ -237,11 +267,11 @@ function sharedInputs(uses, addInput, { gap, max = SHARE_MAX, span = SHARE_SPAN 
   for (const use of uses) {
     const fits = last && last.id === id(use) && use.from - last.end < gap && use.from >= last.lastFrom && use.from >= last.end - 0.5
       && last.count < max && use.to - last.from <= span;
-    if (!fits) groups.push(last = { id: id(use), file: use.file, from: use.from, end: use.to, lastFrom: use.from, count: 1, idx: null });
+    if (!fits) groups.push(last = { id: id(use), file: use.file, from: use.from, end: use.to, media: use.media, lastFrom: use.from, count: 1, idx: null });
     else { last.end = Math.max(last.end, use.to); last.lastFrom = use.from; last.count++; }
     byKey.set(use.key, last);
   }
-  const open = (g) => { if (g.idx === null) g.idx = addInput(['-ss', num(seekTo(g.from)), '-i', g.file]); return { idx: g.idx, base: seekTo(g.from) }; };
+  const open = (g) => { if (g.idx === null) g.idx = addInput([...(g.media ? ['-noaccurate_seek'] : []), '-ss', num(seekTo(g.from)), ...alphaDecoderArgs(g.media), '-i', g.file]); return { idx: g.idx, base: seekTo(g.from) }; };
   return { get: (key) => (byKey.has(key) ? open(byKey.get(key)) : null), groups };
 }
 // A gap this long is cheaper to seek over than to decode (pictures 5 s, sound 60 s); when the gap and span
@@ -263,7 +293,9 @@ function clipAudioBody(c, len, up) {
   const gain = [`volume=${gainOf(c)}`, ...audioFadeFilters(c, len, num)];
   const late = !!(c.audioFx && c.audioFx.loudnorm);
   return [...(up ? [up] : []), ...atempo(speedOf(c)), ...(late ? [] : gain), 'aresample=48000', 'aformat=sample_fmts=fltp:channel_layouts=stereo',
-    ...audioFxFilters(c.audioFx), ...(late ? gain : []), ...audioAutomationFilters(c)];
+    ...audioFxFilters(c.audioFx), ...(late ? gain : []), ...audioAutomationFilters(c),
+    ...audioFadeFilters(c, len, sec6, 'transitionFade'),
+    ...(c.transitionFadeIn || c.transitionFadeOut ? [`atrim=end_sample=${Math.round(len * 48000)}`] : [])];
 }
 
 function atempo(speed) {
@@ -302,7 +334,7 @@ function adjustFilters(a) {
 }
 
 // Filters for the look of a clip (flip, color filter, adjustments, effects) on a picture of size W x H.
-function lookFilters(clip, W, H) {
+function lookFilters(clip, W, H, knownSize = true) {
   const f = [];
   const fx = clip.effects || [];
   // A classic effect carrying a region, or a strength below 1, is baked by the effects
@@ -318,20 +350,22 @@ function lookFilters(clip, W, H) {
   if (blur > 0) f.push(`boxblur=${Math.min(blur, Math.floor(Math.min(W, H) / 2) - 1)}`);
   if (fx.includes('vignette') && !viaShader('vignette')) f.push('vignette=PI/4');
   if (fx.includes('grain') && !viaShader('grain')) f.push('noise=alls=18:allf=t');
-  if (fx.includes('pixel') && !viaShader('pixel')) f.push(`scale=iw/24:ih/24,scale=${W}:${H}:flags=neighbor`);
+  if (fx.includes('pixel') && !viaShader('pixel')) {
+    // Projects missing probe dimensions still fit at runtime. Pixelize that
+    // fitted image in place so it keeps its actual aspect before padding.
+    f.push(knownSize ? `scale=iw/24:ih/24,scale=${W}:${H}:flags=neighbor` : 'pixelize=w=24:h=24:mode=avg');
+  }
   return f;
 }
 
-// The plain picture path: fit in the frame over the background color, look, constant frame rate.
-// A picture or video whose pixels may be transparent (PNG/WebP/GIF, ProRes 4444, VP9 alpha): the plain chain would
-// drop its alpha and show the hidden colours (often black) where the preview shows the project background.
-const mayHaveAlpha = (m) => !!m && /^(?:yuva|gbrap|ya\d|pal8)|rgba|argb|bgra|abgr/.test(String(m.pixFmt || ''));
-function clipVideoFilters(clip, W, H, fps, background) {
+// Clip adjustments apply to its fitted picture. Fill exposed canvas with the project background afterwards.
+function clipVideoFilters(clip, m, W, H, fps, background) {
+  const fit = m.width && m.height ? fitSize(m, W, H) : null;
   return [
-    `scale=${W}:${H}:force_original_aspect_ratio=decrease`,
-    `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=${hex(background, '#000000')}`,
+    fit ? `scale=${fit.fw}:${fit.fh}` : `scale=${W}:${H}:force_original_aspect_ratio=decrease`,
     'setsar=1',
-    ...lookFilters(clip, W, H),
+    ...lookFilters(clip, fit?.fw ?? W, fit?.fh ?? H, !!fit),
+    `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=${hex(background, '#000000')}`,
     `fps=${fps}:start_time=0`,
     'format=rgba',
     layers.TO_YUV709,
@@ -372,7 +406,7 @@ function clipAudioFilter(clip, m, idx, i, enhIdx = -1, seeked = false, samples =
   // enhance render and always reads from 0.
   const src = sourceAudio(clip.out - clip.in, enhIdx >= 0 ? 0 : typeof seeked === 'number' ? Math.max(0, clip.in - seeked) : seeked ? seekRest(clip.in) : clip.in);
   const up = monoUp(m, enhIdx >= 0);
-  return `[${enhIdx >= 0 ? enhIdx : idx}:a]` + [...src, ...clipAudioBody(clip, len, up),
+  return `[${enhIdx >= 0 ? audioStreamSpec(enhIdx) : audioStreamSpec(idx, m)}]` + [...src, ...clipAudioBody(clip, len, up),
     `apad=whole_len=${samples}`, `atrim=end_sample=${samples}`].join(',') + `[a${i}]`;
 }
 
@@ -425,17 +459,22 @@ function audioAnalysisKey(project, selection = 'all') {
   };
   const shape = (c, m) => ({ in: c.in, out: c.out, speed: speedOf(c), start: c.start || 0, muted: !!c.muted,
     volume: c.volume ?? 1, transition: c.transition, fadeIn: c.fadeIn || 0, fadeOut: c.fadeOut || 0, fadeInOffset: c.fadeInOffset || 0, fadeOutOffset: c.fadeOutOffset || 0,
-    audioFx: c.audioFx, volumeKeys: c.volumeKeys, media: c.muted ? undefined : { file: fileInfo(m.path), channels: m.channels,
+    transitionFadeIn: c.transitionFadeIn, transitionFadeOut: c.transitionFadeOut,
+    transitionFadeInOffset: c.transitionFadeInOffset, transitionFadeOutOffset: c.transitionFadeOutOffset,
+    audioFx: c.audioFx, volumeKeys: c.volumeKeys, media: c.muted ? undefined : { file: fileInfo(m.path), channels: m.channels, audioStream: m.audioStream || 0,
       enhanced: enhancePathOf(c) ? fileInfo(enhancePathOf(c)) : undefined } });
   return require('crypto').createHash('sha256').update(JSON.stringify({ version: 3, source: plan.source,
     main: plan.main.map(c => shape(c, plan.media.get(c.mediaId))),
     extras: plan.extras.map(({ clip, media, track }) => ({ track, ...shape(clip, media) })) })).digest('hex');
 }
 
-// Render analysis audio as 16 kHz mono WAV. A selection object can additionally
-// name clip_ids and a cancellation signal; string source callers stay compatible.
+// Speech and beats use 16 kHz mono. Loudness uses stereo float PCM at the native mix rate
+// so cancellation between channels and integer clipping cannot alter the measured level.
 function buildTimelineAudioArgs(project, outWav, selection = 'all') {
   const plan = analysisAudioPlan(project, selection);
+  const stereo = selection?.stereo === true;
+  const rate = stereo ? 48000 : 16000;
+  const layout = stereo ? 'stereo' : 'mono';
   const inputs = [], filters = [], mix = [];
   let n = 0;
   const addInput = (args) => { inputs.push(...args); return n++; };
@@ -459,22 +498,23 @@ function buildTimelineAudioArgs(project, outWav, selection = 'all') {
       filters.push(joinAudio(label, `a${i}`, grid[i - 1].s1 - grid[i].s0, `ja${i}`));
       label = `ja${i}`;
     }
-    filters.push(`[${label}]aresample=16000,aformat=sample_fmts=fltp:channel_layouts=mono[main]`);
+    filters.push(`[${label}]aresample=${rate},aformat=sample_fmts=fltp:channel_layouts=${layout}[main]`);
     mix.push('[main]');
   }
   plan.extras.forEach(({ clip: c, media: m }, j) => {
     const { index, enhanced, base } = input(c), len = clipLen(c);
     const up = monoUp(m, !!enhanced);
     const chain = [...sourceAudio(c.out - c.in, enhanced ? 0 : Math.max(0, c.in - base)), ...clipAudioBody(c, len, up)];
-    chain.push('aresample=16000', 'aformat=sample_fmts=fltp:channel_layouts=mono', `adelay=${Math.round(Math.max(0, c.start || 0) * 1000)}:all=1`);
-    filters.push(`[${index}:a]${chain.join(',')}[x${j}]`);
+    chain.push(`aresample=${rate}`, `aformat=sample_fmts=fltp:channel_layouts=${layout}`, audioDelay(c.start, rate));
+    filters.push(`[${audioStreamSpec(index, enhanced ? null : m)}]${chain.join(',')}[x${j}]`);
     mix.push(`[x${j}]`);
   });
-  if (mix.length === 1) filters.push(`${mix[0]}aformat=sample_fmts=s16:channel_layouts=mono[out]`);
-  else filters.push(`${mix.join('')}amix=inputs=${mix.length}:duration=longest:normalize=0,aformat=sample_fmts=s16:channel_layouts=mono[out]`);
+  const outputFormat = `aformat=sample_fmts=${stereo ? 'flt' : 's16'}:channel_layouts=${layout}`;
+  const sum = mix.length === 1 ? mix[0] : `${mix.join('')}amix=inputs=${mix.length}:duration=longest:normalize=0,`;
+  filters.push(`${sum}${outputFormat}[out]`);
   // Never longer than the timeline, whatever a source stream does past its clip.
   const total = Math.max(mainEnd(plan.main), placedEnd(plan.extras.map(e => e.clip)));
-  return ['-y', '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filters.join(';'), '-map', '[out]', '-ar', '16000', '-t', num(total), outWav];
+  return ['-y', '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filters.join(';'), '-map', '[out]', '-ar', String(rate), '-c:a', stereo ? 'pcm_f32le' : 'pcm_s16le', '-t', num(total), outWav];
 }
 
 function renderTimelineAudio(project, outWav, source = 'all') {
@@ -539,12 +579,68 @@ function fitSize(m, W, H) {
   return { fw: even(mw * k), fh: even(mh * k) };
 }
 
-// Input options for a still picture shown for `len` seconds. "-loop 1" only exists for still image files; a GIF
-// (often animated) is read by FFmpeg's GIF reader, which loops with -stream_loop instead (and plays its animation,
-// like the player does).
+// Effects are evaluated before the crop and placement. Give them enough source pixels
+// for the final framing, including the area the later crop will remove.
+function effectRasterSize(clip, media, W, H, motion) {
+  const { rw, rh } = layers.layerRasterSize(clip, media, W, H, motion);
+  const c = layers.cropOf(clip), mw = media.width || W, mh = media.height || H;
+  const cropFit = Math.min(rw / (mw * (1 - c.l - c.r)), rh / (mh * (1 - c.t - c.b)));
+  const scale = Math.max(Math.min(W / mw, H / mh), Math.min(1, cropFit));
+  return { fw: Math.max(2, Math.round(mw * scale / 2) * 2), fh: Math.max(2, Math.round(mh * scale / 2) * 2) };
+}
+
+// The still-image demuxer has different looping options from animated picture demuxers.
 function stillInput(file, fps, len) {
   if (/\.gif$/i.test(file)) return ['-stream_loop', '-1', '-t', num(len), '-i', file];
   return ['-loop', '1', '-framerate', String(fps), '-t', num(len), '-i', file];
+}
+
+// Keep the keyframe preceding the seek. Some valid recordings end their video
+// stream before their audio; even a cut wholly in that tail must hold the last
+// displayable picture. Collapse preroll onto the cut, then give fps one EOF
+// tick to emit the final frame. Downstream clips bound the hold to their grid.
+function videoWindow(media, from, length, speed, shift, fps) {
+  // Sub-frame trims hold the last available source picture until the next one
+  // starts. Keep the decoded preroll at or before zero even when the clip
+  // rounds back to an earlier timeline frame, so fps starts on the cut itself.
+  const cut = `${sec6(from)}/TB`;
+  const offset = `${sec6(shift)}/TB`;
+  const pts = `if(lte(PTS,${cut}),min(0,${offset}),(PTS-${cut})/${speed}+${offset})`;
+  // AVTB rounds source timestamps to microseconds. One tick accommodates that
+  // rounding at exact output frame boundaries.
+  return `trim=end=${sec6(from + length)},settb=AVTB,setpts='${pts}-1',tpad=stop_mode=clone:stop=1,fps=${fps}:start_time=0:round=up${matrixIn(media)}${toSdr(media)}`;
+}
+
+const isAnimatedPicture = item => item?.type === 'image' && (item.vcodec === 'apng' || item.vcodec === 'gif' || item.container === 'apng' || /\.gif$/i.test(item.path));
+function picturePhase(time, cycle) {
+  // Work in the graph's microsecond time base so an exact cycle boundary returns frame zero.
+  return Number.isFinite(cycle) && cycle > 0 ? (Math.round(time * 1e6) % Math.max(1, Math.round(cycle * 1e6))) / 1e6 : time;
+}
+
+const heldFrameFilters = micros => ['settb=AVTB', `setpts=PTS-${micros}`, 'tpad=stop_mode=clone:stop=-1', 'fps=1:start_time=0:round=up'];
+
+// A cut into a looping picture uses the same source clock as a cut into a video.
+function pictureInput(m, fps, sourceIn, sourceLength, speed, shift = 0) {
+  const len = sourceLength / speed;
+  if (m.type === 'image' && !isAnimatedPicture(m)) {
+    return { args: [...pngDisplayArgs(m), ...stillInput(m.path, fps, len)], pre: `trim=duration=${sec6(len)},setpts=PTS-STARTPTS` };
+  }
+  if (m.type === 'image') {
+    // Animated picture demuxers report the held duration of its last frame, but -stream_loop
+    // may start the next repeat one tick after that frame begins. Rebase every repeat
+    // onto the measured cycle duration while preserving each frame's delay within it.
+    const frames = m.animationFrames, cycle = m.animationDuration;
+    const known = Number.isSafeInteger(frames) && frames > 0 && Number.isFinite(cycle) && cycle > 0;
+    const phase = known ? picturePhase(sourceIn, cycle) : sourceIn;
+    const pts = known
+      ? `PTS-if(eq(mod(N,${frames}),0),st(0,PTS),ld(0))+floor(N/${frames})*${sec6(cycle)}/TB`
+      : 'PTS-STARTPTS';
+    return { args: ['-stream_loop', '-1', ...pngDisplayArgs(m), '-i', m.path],
+      // Shift before sampling: a frame whose PTS precedes the cut can still be on screen.
+      pre: `settb=AVTB,setpts='(${pts}-${sec6(phase)}/TB)/${speed}+${sec6(shift)}/TB',fps=${fps}:start_time=0:round=up,trim=duration=${sec6(len)}` };
+  }
+  return { args: ['-noaccurate_seek', '-ss', num(seekTo(sourceIn)), ...alphaDecoderArgs(m), '-i', m.path],
+    pre: videoWindow(m, seekRest(sourceIn), sourceLength, speed, shift, fps) };
 }
 
 // A copy of a clip limited to [from, to] seconds of its own timeline (for the frames of a transition).
@@ -553,7 +649,7 @@ function narrowClip(clip, m, from, to) {
   if (clip.gap) return { ...c, in: 0, out: to - from, speed: 1 };
   if (clip.videoOverride) return { ...c, in: clip.in + from * speedOf(clip), out: clip.in + to * speedOf(clip),
     videoOverride: { ...clip.videoOverride, start: clip.videoOverride.start + from, end: clip.videoOverride.start + to } };
-  if (m.type === 'image') return { ...c, in: 0, out: to - from, speed: 1 };
+
   const sp = speedOf(clip);
   return { ...c, in: clip.in + from * sp, out: clip.in + to * sp };
 }
@@ -564,7 +660,7 @@ function narrowClip(clip, m, from, to) {
 // shift: seconds added to the clip's clock, so that its picture lies at its exact timeline time on
 // the frame grid its stream starts on (the stream starts on the nearest frame, see mainGrid).
 // shared: { idx, base } of an input this clip shares with its neighbours (sharedPictureInputs), else its own.
-function pictureSource(clip, m, len, fps, addInput, filters, tag, W, H, shift = 0, shared = null) {
+function pictureSource(clip, m, len, fps, addInput, filters, tag, W, H, shift = 0, shared = null, motion = null) {
   // Perf B1: media inputs are input-seeked (-ss before -i) to the clip's first frame and
   // the trim runs from 0 — the encoder never decodes the skipped prefix (measured at
   // +48% export time for a clip starting 55 min into its source). `audioSeeked` tells
@@ -581,24 +677,25 @@ function pictureSource(clip, m, len, fps, addInput, filters, tag, W, H, shift = 
         spans.push({ ...segment, from, to, fileStart: from - segment.from });at = to;
       }
       if (at < end - 1e-7) spans.push({ from: at, to: end });
-      const { fw, fh } = fitSize(m, W, H);
+      const { fw, fh } = effectRasterSize(clip, m, W, H, motion);
       const labels = [];
       let first;
       spans.forEach((span, i) => {
         const frames = Math.ceil((span.to - start) * fps - 1e-7) - Math.ceil((span.from - start) * fps - 1e-7);
         if (frames <= 0) return;
         const duration = span.to - span.from, speed = positive(o.sourceSpeed, speedOf(clip));
-        const idx = span.file ? addInput(['-ss', num(seekTo(span.fileStart || 0)), '-i', span.file])
-          : m.type === 'image' ? addInput(stillInput(m.path, fps, duration))
-          : addInput(['-ss', num(seekTo((o.sourceIn ?? clip.in - start * speed) + span.from * speed)), '-i', m.path]);
+        const sourceIn = (o.sourceIn ?? (clip.in - start * speed)) + span.from * speed;
+        const part = span.file
+          ? { args: ['-ss', num(seekTo(span.fileStart || 0)), '-i', span.file], pre: `trim=duration=${num(duration)},setpts=PTS-STARTPTS` }
+          : pictureInput(m, fps, sourceIn, duration * speed, speed);
+        const idx = addInput(part.args);
         first ??= idx;
-        const sourceDuration = span.file || m.type === 'image' ? duration : duration * speed;
-        const clock = span.file || m.type === 'image' ? 'PTS-STARTPTS' : `(PTS-STARTPTS)/${speed}`;
         const label = `part${tag}_${i}`;labels.push(`[${label}]`);
         // Each concatenated interval owns explicit frame boundaries. fps alone
         // can drop its last frame at EOF (notably a two-frame source gap next
         // to an effect), shortening transition inputs and shifting later spans.
-        filters.push(`[${idx}:v]trim=duration=${num(sourceDuration)},setpts=${clock}${!span.file ? matrixIn(m) + toSdr(m) : ''},fps=${fps},tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${frames},setpts=N/(${fps}*TB),scale=${fw}:${fh},setsar=1,format=rgba[${label}]`);
+        const scale = span.file ? `scale=${fw}:${fh}` : pictureScale(m, fw, fh);
+        filters.push(`[${videoStreamSpec(idx, span.file ? null : m)}]${part.pre},fps=${fps},${exactFrames(frames, fps)},${scale},setsar=1,format=rgba[${label}]`);
       });
       const label = `parts${tag}`;
       filters.push(`${labels.join('')}${labels.length > 1 ? `concat=n=${labels.length}:v=1:a=0` : 'null'}[${label}]`);
@@ -608,19 +705,14 @@ function pictureSource(clip, m, len, fps, addInput, filters, tag, W, H, shift = 
     return { idx, chain: `[${idx}:v]trim=duration=${num(o.end - o.start)},setpts=PTS-STARTPTS`, own: false, audioSeeked: false };
   }
   if (m.type === 'image') {
-    const idx = addInput(stillInput(m.path, fps, len));
-    return { idx, chain: `[${idx}:v]trim=duration=${num(len)},setpts=PTS-STARTPTS${colorLutFilter(clip, m, W, H)}`, own: true, audioSeeked: false };
+    const part = pictureInput(m, fps, clip.in, clip.out - clip.in, speedOf(clip), shift);
+    const idx = addInput(part.args);
+    return { idx, chain: `[${idx}:v]${part.pre}${colorLutFilter(clip, m, W, H, motion)}`, own: true, audioSeeked: false };
   }
-  // The source frames keep their own times from clip.in (the first one can lie after it on an
-  // off-grid cut): resetting them to start at 0 moved the picture up to a frame early.
-  // A shared input starts at `base` (at or before seekTo(clip.in)): the trim skips to where the clip's own seek
-  // would have started it, so the same frames are kept and timed alike.
-  if (shared) {
-    const skip = seekTo(clip.in) - shared.base;
-    return { idx: shared.idx, chain: `[${shared.idx}:v]trim=${skip > 1e-7 ? `start=${sec6(skip)}:` : ''}duration=${num(clip.out - clip.in)},setpts=(PTS-${sec6(clip.in - shared.base)}/TB)/${speedOf(clip)}+${sec6(shift)}/TB${matrixIn(m)}${toSdr(m)}${colorLutFilter(clip, m, W, H)}`, own: true, audioSeeked: shared.base };
-  }
-  const idx = addInput(['-ss', num(seekTo(clip.in)), '-i', m.path]);
-  return { idx, chain: `[${idx}:v]trim=duration=${num(clip.out - clip.in)},setpts=(PTS-${sec6(seekRest(clip.in))}/TB)/${speedOf(clip)}+${sec6(shift)}/TB${matrixIn(m)}${toSdr(m)}${colorLutFilter(clip, m, W, H)}`, own: true, audioSeeked: true };
+  const idx = shared ? shared.idx : addInput(['-noaccurate_seek', '-ss', num(seekTo(clip.in)), ...alphaDecoderArgs(m), '-i', m.path]);
+  const base = shared ? shared.base : seekTo(clip.in);
+  const window = videoWindow(m, clip.in - base, clip.out - clip.in, speedOf(clip), shift, fps);
+  return { idx, chain: `[${videoStreamSpec(idx, m)}]${window}${colorLutFilter(clip, m, W, H, motion)}`, own: true, audioSeeked: base };
 }
 
 // A colour-only look baked into a 3D LUT (electron/export/fxjobs.cjs lut): applied where the
@@ -631,10 +723,10 @@ function pictureSource(clip, m, len, fps, addInput, filters, tag, W, H, shift = 
 // there is literal) and the option parser then unescapes \: and \'; so a quote in the path closes
 // the quoting, is escaped for both parsers, and reopens it. A bare \' would end the quoting.
 const escapeFilterPath = file => String(file).replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'\\''");
-function colorLutFilter(clip, m, W, H) {
+function colorLutFilter(clip, m, W, H, motion) {
   if (!clip.colorLut?.file || W == null) return '';
-  const { fw, fh } = fitSize(m, W, H);
-  return `,scale=${fw}:${fh},setsar=1,format=rgba,lut3d=file='${escapeFilterPath(clip.colorLut.file)}':interp=tetrahedral`;
+  const { fw, fh } = effectRasterSize(clip, m, W, H, motion);
+  return `,${pictureScale(m, fw, fh)},setsar=1,format=rgba,lut3d=file='${escapeFilterPath(clip.colorLut.file)}':interp=tetrahedral`;
 }
 
 // opts.raw: only the main track's picture, as raw RGBA frames on stdout (frames for the effects pass).
@@ -656,7 +748,7 @@ function buildExportArgs(project, outFile, opts = {}) {
   // Every clip's picture ends on exactly its frame count on the output grid, and its sound on its sample count.
   const grid = mainGrid(clips, fps);
   const sharedPictures = sharedPictureInputs(clips.filter((c) => !c.gap && !c.videoOverride && mediaById[c.mediaId].type !== 'image')
-    .map((c) => ({ key: c, file: mediaById[c.mediaId].path, from: c.in, to: c.out })), addInput);
+    .map((c) => ({ key: c, file: mediaById[c.mediaId].path, media: mediaById[c.mediaId], from: c.in, to: c.out })), addInput);
   clips.forEach((clip, i) => {
     const type = clip.transition?.type;
     if (grid[i].trans > 0 && typeof type === 'string' && type.startsWith('plugin-transition:') && !project.fxSegments?.[clip.id]) {
@@ -667,7 +759,7 @@ function buildExportArgs(project, outFile, opts = {}) {
     const fit = exactFrames(grid[i].f1 - grid[i].f0, fps), samples = grid[i].s1 - grid[i].s0;
     if (clip.gap) {
       // A gap on the main track: the project background, in silence.
-      filters.push(`color=c=${hex(bg, '#000000')}:s=${W}x${H}:r=${fps}:d=${num(len)},format=yuv420p,${fit}[v${i}]`);
+      filters.push(`color=c=${hex(bg, '#000000')}:s=${W}x${H}:r=${fps}:d=${num(len)},format=rgb24,${layers.TO_YUV709},${fit}[v${i}]`);
       if (!opts.raw) filters.push(clipAudioFilter(clip, null, -1, i, -1, false, samples));
       return;
     }
@@ -686,18 +778,18 @@ function buildExportArgs(project, outFile, opts = {}) {
       const decoIdx = decoFile ? addInput(['-loop', '1', '-framerate', String(fps), '-t', num(len), '-i', decoFile]) : null;
       const cmFile = project.customMaskFiles && project.customMaskFiles[clip.id];
       const customMaskIdx = cmFile ? addInput(['-loop', '1', '-framerate', String(fps), '-t', num(len), '-i', cmFile]) : null;
-      const layer = layers.buildLayer({ clip, media: m, W, H, fps, len, tag, srcLabel, maskIdx, decoIdx, motion, customMaskIdx }, { lookFilters, num, hex });
+      const layer = layers.buildLayer({ clip, media: m, W, H, fps, len, frameCount: grid[i].f1 - grid[i].f0, tag, srcLabel, maskIdx, decoIdx, motion, customMaskIdx }, { lookFilters, num, hex });
       filters.push(...layer.filters);
-      filters.push(`color=c=${hex(bg, '#000000')}:s=${W}x${H}:r=${fps}:d=${num(len)},format=yuv420p[bg${tag}]`);
+      filters.push(`color=c=${hex(bg, '#000000')}:s=${W}x${H}:r=${fps}:d=${num(len)},format=rgba[bg${tag}]`);
       filters.push(...layers.composite({ base: `bg${tag}`, layer: layer.out, blend: clip.blend, tag, out: `vl${i}` }));
       filters.push(`[vl${i}]${fit}[v${i}]`);
     };
-    const src = pictureSource(clip, m, len, fps, addInput, filters, `m${i}`, W, H, grid[i].start - grid[i].f0 / fps, sharedPictures.get(clip));
+    const src = pictureSource(clip, m, len, fps, addInput, filters, `m${i}`, W, H, grid[i].start - grid[i].f0 / fps, sharedPictures.get(clip), motion);
     if (layered) {
-      filters.push(`${src.chain},fps=${fps}:start_time=0,tpad=stop_mode=clone:stop=1[s${i}]`);
+      filters.push(`${src.chain},fps=${fps}:start_time=0,${fit}[s${i}]`);
       renderLayered(`s${i}`);
     } else {
-      filters.push(`${src.chain},${clipVideoFilters(clip, W, H, fps, bg)},${fit}[v${i}]`);
+      filters.push(`${src.chain},${clipVideoFilters(clip, m, W, H, fps, bg)},${fit}[v${i}]`);
     }
     // Sound comes from the media even when the picture was pre-rendered. A dedicated
     // audio input (picture came from an override file) is input-seeked too (B1).
@@ -723,6 +815,40 @@ function buildExportArgs(project, outFile, opts = {}) {
         `[v${i}]trim=start_frame=${tf},setpts=PTS-STARTPTS,setsar=1[jB${i}]`,
         `[jA${i}][jT${i}][jB${i}]concat=n=3:v=1:a=0[jv${i}]`,
       );
+    } else if (tf > 0 && ['fadeblack', 'fadewhite'].includes(clips[i].transition.type)) {
+      // Fade both pictures against an actual neutral BT.709 frame. The two
+      // joins use the authored times, including midpoints between frames.
+      const half = g.trans / 2, mid = g.start + half;
+      const color = clips[i].transition.type === 'fadeblack' ? 'black' : 'white';
+      const cross = `xfade=transition=fade:duration=${sec6(half)}`;
+      filters.push(
+        `[${cv}]settb=AVTB[jO${i}]`,
+        `color=c=${color}:s=${W}x${H}:r=${fps},trim=end_frame=${tf},settb=AVTB[jColor${i}]`,
+        `[jO${i}][jColor${i}]${cross}:offset=${sec6(g.start)}[jDip${i}]`,
+        `[v${i}]trim=start_frame=${Math.ceil(mid * fps - 1e-7) - g.f0},setpts=PTS-STARTPTS,settb=AVTB[jI${i}]`,
+        `[jDip${i}][jI${i}]${cross}:offset=${sec6(mid)}[jv${i}]`,
+      );
+    } else if (tf > 0 && clips[i].transition.type === 'circleopen') {
+      // The CSS circle radius uses the normalized diagonal. Calculate the
+      // spatial distances once, then compare with one radius per frame.
+      const radius = 0.75 * Math.hypot(W, H) / Math.SQRT2;
+      const source = `nullsrc=s=${W}x${H}:r=${fps},format=gray16le`;
+      const hold = `loop=loop=-1:size=1,trim=end_frame=${tf}`;
+      filters.push(
+        `[${cv}]split[jPre${i}][jOut${i}]`,
+        `[jPre${i}]trim=end_frame=${g.f0},setpts=PTS-STARTPTS[jA${i}]`,
+        `[jOut${i}]trim=start_frame=${g.f0},setpts=PTS-STARTPTS,format=yuv444p[jO${i}]`,
+        `[v${i}]split[jIn${i}][jTail${i}]`,
+        `[jIn${i}]trim=end_frame=${tf},setpts=PTS-STARTPTS,format=yuv444p[jI${i}]`,
+        `[jTail${i}]trim=start_frame=${tf},setpts=PTS-STARTPTS[jB${i}]`,
+        `${source},trim=end_frame=1,geq=lum='65535*hypot(X+0.5-W/2,Y+0.5-H/2)/${radius}',${hold}[dist${i}]`,
+        `nullsrc=s=2x2:r=${fps},format=gray16le,trim=end_frame=${tf},geq=lum='65535*clip(((N+${g.f0})/${fps}-${sec6(g.start)})/${sec6(g.trans)},0,1)',scale=${W}:${H}:flags=neighbor[rad${i}]`,
+        `${source},trim=end_frame=1,lut=y=65535,${hold}[jWhite${i}]`,
+        `${source},trim=end_frame=1,lut=y=0,${hold}[jBlack${i}]`,
+        `[dist${i}][rad${i}][jWhite${i}][jBlack${i}]threshold,format=gray,mergeplanes=0:yuv444p[jMask${i}]`,
+        `[jO${i}][jI${i}][jMask${i}]maskedmerge[jT${i}]`,
+        `[jA${i}][jT${i}][jB${i}]concat=n=3:v=1:a=0[jv${i}]`,
+      );
     } else if (tf > 0) {
       // xfade needs both inputs on the same time base (after an animated transition the video so far has another one).
       filters.push(
@@ -739,7 +865,7 @@ function buildExportArgs(project, outFile, opts = {}) {
   const total = grid[grid.length - 1].end;
   if (opts.raw) {
     const frames = Math.max(1, grid[grid.length - 1].f1);
-    filters.push(`[${cv}]tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${frames},setpts=N/(${fps}*TB)[rawframes]`);
+    filters.push(`[${cv}]${exactFrames(frames, fps)}[rawframes]`);
     return {
       args: ['-y', '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filters.join(';'),
         '-map', '[rawframes]', '-frames:v', String(frames), '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
@@ -769,11 +895,12 @@ function buildExportArgs(project, outFile, opts = {}) {
       return;
     }
     const startFrame = Math.round(start * fps);
-    const src = pictureSource(c, m, len, fps, addInput, filters, `o${j}`, W, H, start - startFrame / fps);
+    const layerFrames = Math.max(1, Math.ceil(Math.min(total, start + len) * fps - 1e-7) - startFrame);
+    const src = pictureSource(c, m, len, fps, addInput, filters, `o${j}`, W, H, start - startFrame / fps, null, project.motion?.[c.id]);
     // A trim/speed conversion can end between frame ticks (especially an EOF
     // trim of reversed media). Give the layer's timed canvas a final picture to
     // sample rather than allowing shortest=1 to truncate every following layer.
-    filters.push(`${src.chain},fps=${fps}:start_time=0,tpad=stop_mode=clone:stop=1[os${j}]`);
+    filters.push(`${src.chain},fps=${fps}:start_time=0,${exactFrames(layerFrames, fps)}[os${j}]`);
     const idx = src.own ? src.idx : m.hasAudio && !c.muted && m.type === 'video' ? addInput(['-ss', num(seekTo(c.in)), '-i', m.path]) : src.idx;
     const maskFile = project.maskFiles && project.maskFiles[c.id];
     const maskIdx = maskFile ? addInput(['-loop', '1', '-framerate', String(fps), '-t', num(len), '-i', maskFile]) : null;
@@ -782,7 +909,7 @@ function buildExportArgs(project, outFile, opts = {}) {
     const cmFile = project.customMaskFiles && project.customMaskFiles[c.id];
     const customMaskIdx = cmFile ? addInput(['-loop', '1', '-framerate', String(fps), '-t', num(len), '-i', cmFile]) : null;
     const motion = project.motion && project.motion[c.id];
-    const layer = layers.buildLayer({ clip: c, media: m, W, H, fps, len, tag, srcLabel: `os${j}`, maskIdx, decoIdx, motion, customMaskIdx }, { lookFilters, num, hex });
+    const layer = layers.buildLayer({ clip: c, media: m, W, H, fps, len, frameCount: layerFrames, tag, srcLabel: `os${j}`, maskIdx, decoIdx, motion, customMaskIdx }, { lookFilters, num, hex });
     filters.push(...layer.filters);
     // Transparent frames before and after, so the layer lines up with the video frame for frame.
     const after = Math.max(0, total - start - len);
@@ -812,19 +939,17 @@ function buildExportArgs(project, outFile, opts = {}) {
     // so the trim runs from 0 in both cases.
     const idx = addInput(enhP ? ['-i', enhP] : ['-ss', num(seekTo(c.in)), '-i', mediaById[c.mediaId].path]);
     const len = (c.out - c.in) / speedOf(c); // timeline length (audio clips carry a speed, e.g. detached ones)
-    const delay = Math.round(Math.max(0, c.start) * 1000);
     const up = monoUp(mediaById[c.mediaId], !!enhP);
-    const chain = [...sourceAudio(c.out - c.in, enhP ? 0 : seekRest(c.in)), ...clipAudioBody(c, len, up), `adelay=${delay}|${delay}`];
-    filters.push(`[${idx}:a]${chain.join(',')}[m${j}]`);
+    const chain = [...sourceAudio(c.out - c.in, enhP ? 0 : seekRest(c.in)), ...clipAudioBody(c, len, up), audioDelay(c.start)];
+    filters.push(`[${audioStreamSpec(idx, enhP ? null : mediaById[c.mediaId])}]${chain.join(',')}[m${j}]`);
     mixLabels.push(`[m${j}]`);
   });
   overlayAudio.forEach(({ idx, c, len, start, sp, enh }, j) => {
-    const delay = Math.round(Math.max(0, start) * 1000);
     const up = monoUp(mediaById[c.mediaId], !!enh);
     // B1: idx always names an input seeked to c.in (or the pre-trimmed enhanced render),
     // so the trim runs from 0.
-    const chain = [...sourceAudio(c.out - c.in, enh ? 0 : seekRest(c.in)), ...clipAudioBody({ ...c, speed: sp }, len, up), `adelay=${delay}|${delay}`];
-    filters.push(`[${idx}:a]${chain.join(',')}[oa${j}]`);
+    const chain = [...sourceAudio(c.out - c.in, enh ? 0 : seekRest(c.in)), ...clipAudioBody({ ...c, speed: sp }, len, up), audioDelay(start)];
+    filters.push(`[${audioStreamSpec(idx, enh ? null : mediaById[c.mediaId])}]${chain.join(',')}[oa${j}]`);
     mixLabels.push(`[oa${j}]`);
   });
   if (mixLabels.length > 1) {
@@ -871,7 +996,9 @@ function buildExportArgs(project, outFile, opts = {}) {
     // tag it explicitly — untagged yuv420p otherwise probes as color_* "unknown".
     '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
     '-c:a', videoFormat(eff.format).audioCodec, '-b:a', `${eff.audioKbps}k`,
-    '-t', range ? sec6(Math.max(1 / AUDIO_RATE, duration)) : num(total),
+    // A range already trims video by frame and audio by sample. An output
+    // -t rounds to the encoder clock and may drop its final partial frame.
+    ...(range ? [] : ['-t', num(total)]),
     ...(['mp4','mov'].includes(eff.format)?['-movflags', '+faststart']:[]),
     '-progress', 'pipe:1', '-nostats',
     '-f',videoFormat(eff.format).muxer,outFile,
@@ -919,34 +1046,36 @@ function buildAudioExportArgs(project, outFile, format = 'mp3') {
     const m = mediaById[c.mediaId];
     if (!overlayHas(c)) return;
     sound = true;
-    const delay = Math.round(Math.max(0, c.start) * 1000);
     const enhP = enhancePathOf(c);
     const upO = monoUp(m, !!enhP);
     const src = enhP ? { idx: addInput(['-i', enhP]), base: 0 } : shared.get(c);
-    filters.push(`[${src.idx}:a]${[...sourceAudio(c.out - c.in, enhP ? 0 : Math.max(0, c.in - src.base)), ...clipAudioBody(c, clipLen(c), upO)].join(',')},adelay=${delay}|${delay}[oa${j}]`);
+    filters.push(`[${audioStreamSpec(src.idx, enhP ? null : m)}]${[...sourceAudio(c.out - c.in, enhP ? 0 : Math.max(0, c.in - src.base)), ...clipAudioBody(c, clipLen(c), upO), audioDelay(c.start)].join(',')}[oa${j}]`);
     mix.push(`[oa${j}]`);
   });
   tracks.filter((c) => !c.muted && mediaById[c.mediaId]).forEach((c, j) => {
     sound = true;
     const len = (c.out - c.in) / speedOf(c);
-    const delay = Math.round(Math.max(0, c.start) * 1000);
     const enhP = enhancePathOf(c);
     const up = monoUp(mediaById[c.mediaId], !!enhP);
     const src = enhP ? { idx: addInput(['-i', enhP]), base: 0 } : shared.get(c);
     const chain = [...sourceAudio(c.out - c.in, enhP ? 0 : Math.max(0, c.in - src.base)), ...clipAudioBody(c, len, up)];
-    filters.push(`[${src.idx}:a]${chain.join(',')},adelay=${delay}|${delay}[m${j}]`);
+    filters.push(`[${audioStreamSpec(src.idx, enhP ? null : mediaById[c.mediaId])}]${chain.join(',')},${audioDelay(c.start)}[m${j}]`);
     mix.push(`[m${j}]`);
   });
   if (!sound) throw new Error('Nothing to export: no clip on the timeline has sound.');
-  filters.push(mix.length === 1 ? `${mix[0]}anull[out]` : `${mix.join('')}amix=inputs=${mix.length}:duration=longest:normalize=0[out]`);
   const codec = { mp3: ['-c:a', 'libmp3lame', '-b:a', '192k'], wav: ['-c:a', 'pcm_s16le'], m4a: ['-c:a', 'aac', '-b:a', '192k'] }[format];
   if (!codec) throw new Error(`Unknown audio format: ${format}`);
-  // Bounded by the timeline (main track, overlays, audio track), like the video export's -t.
+  // An overlay or audio clip can extend beyond its source's last audio packet.
+  // Preserve the timeline's silent tail, including a selection entirely inside that tail.
   const total = Math.max(mainEnd(clips), placedEnd([...overlays, ...tracks]));
-  return ['-y', '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filters.join(';'), '-map', '[out]', ...codec, '-t', num(total), outFile];
+  const samples = Math.round(total * AUDIO_RATE);
+  const sum = mix.length === 1 ? mix[0] : `${mix.join('')}amix=inputs=${mix.length}:duration=longest:normalize=0,`;
+  filters.push(`${sum}apad=whole_len=${samples}[out]`);
+  return ['-y', '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filters.join(';'), '-map', '[out]', ...codec, '-t', sec6(samples / AUDIO_RATE), outFile];
 }
 
-async function exportAudio(project, outFile, format = 'mp3') {
+async function exportAudio(project, outFile, format = 'mp3', { signal } = {}) {
+  signal?.throwIfAborted();
   const { exportTargetProblem } = require('../export/exportTarget.cjs');
   const args = buildAudioExportArgs(project, outFile, format);
   const mediaPaths = [...project.media.map(m => m.path), ...args.filter((_, i) => args[i - 1] === '-i')];
@@ -960,7 +1089,8 @@ async function exportAudio(project, outFile, format = 'mp3') {
   try {
     const workingFile = path.join(dir, path.basename(outFile));
     args[args.length - 1] = workingFile;
-    await runFfmpeg(graphFile(args, dir));
+    await runFfmpeg(graphFile(args, dir), { signal });
+    signal?.throwIfAborted();
     checkTarget();
     fs.renameSync(workingFile, outFile);
     return outFile;
@@ -1270,24 +1400,33 @@ function toM4a(input, output) {
 }
 
 // timeoutMs: kill FFmpeg and reject when it has not finished by then (0: no limit).
-function runFfmpeg(args, { background = false, timeoutMs = 0 } = {}) {
+function runFfmpeg(args, { background = false, timeoutMs = 0, signal } = {}) {
   return new Promise((resolve, reject) => {
     const command = background ? ['-threads','2',...args.slice(0,-1),'-threads','2',args.at(-1)] : args;
-    const p = spawn(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...command], { windowsHide: true });
+    const p = spawn(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...command], {
+      windowsHide: true, ...(signal && { signal, killSignal: 'SIGKILL' }),
+    });
     if (background) { try { os.setPriority(p.pid, 10); } catch { /* Best effort on platforms that restrict priorities. */ } }
     let err = '', timedOut = false;
     const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; try { p.kill('SIGKILL'); } catch { /* already gone */ } }, timeoutMs) : null;
     p.stderr.on('data', (d) => (err += d));
-    p.on('error', (error) => { clearTimeout(timer); reject(error); });
-    p.on('close', (code) => { clearTimeout(timer); if (timedOut) reject(new Error(`FFmpeg did not finish within ${timeoutMs} ms.`)); else if (code === 0) resolve(); else reject(new Error(err.slice(-2000))); });
+    // The abort error precedes close. Wait for the encoder to release its staging file.
+    p.on('error', (error) => { clearTimeout(timer); if (error.name !== 'AbortError') reject(error); });
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      if (signal?.aborted) reject(signal.reason);
+      else if (timedOut) reject(new Error(`FFmpeg did not finish within ${timeoutMs} ms.`));
+      else if (code === 0) resolve();
+      else reject(new Error(err.slice(-2000)));
+    });
   });
 }
 
 const runBackground = (kind, args) => mediaWorkBudget.run(kind, () => runFfmpeg(args, { background: true }));
 
-async function animatedCardImage(file) {
+async function hasAnimatedImageHeader(file) {
   const ext = path.extname(file).toLowerCase();
-  if (ext !== '.webp' && ext !== '.png') return false;
+  if (ext !== '.webp' && ext !== '.png' && ext !== '.apng') return false;
   const handle = await fs.promises.open(file, 'r');
   try {
     if (ext === '.webp') {
@@ -1315,14 +1454,14 @@ async function makeMediaCardThumbnail(item, cacheDir, onUpdate) {
   const key = sourceKey(item, fs.statSync(item.path), MEDIA_CARD_SUFFIX);
   const thumbnail = path.join(cacheDir, `${key}-media-card.png`);
   if (!fs.existsSync(thumbnail)) {
-    if (await animatedCardImage(item.path)) return {};
+    if (await hasAnimatedImageHeader(item.path)) return {};
     fs.mkdirSync(cacheDir, { recursive: true });
     const partial = path.join(cacheDir, `${key}-media-card.${PART_TAG}.part.png`);
     const w = MEDIA_CARD_WIDTH, h = MEDIA_CARD_HEIGHT;
     const vf = `crop=w='min(iw,ih*${w}/${h})':h='min(ih,iw*${h}/${w})':exact=1,` +
       `scale=w='min(iw,${w})':h='min(ih,${h})':force_original_aspect_ratio=decrease:flags=lanczos`;
     try {
-      await runBackground('visual', ['-i', item.path, '-an', '-vf', vf, '-frames:v', '1', '-pix_fmt', 'rgba', '-compression_level', '1', partial]);
+      await runBackground('visual', [...pngDisplayArgs(item), '-i', item.path, '-map', videoStreamSpec(0, item), '-an', '-vf', vf, '-frames:v', '1', '-pix_fmt', 'rgba', '-compression_level', '1', partial]);
       if (!fs.existsSync(item.path) || !derivedCurrent(item, thumbnail)) return {};
       fs.renameSync(partial, thumbnail);
     } finally { fs.rmSync(partial, { force: true }); }
@@ -1363,10 +1502,10 @@ async function makeVisuals(item, cacheDir, onUpdate = () => {}) {
       `scale=${tw}:${th},tile=${count}x1:padding=0`;
     const meta = { thumbCount: count, thumbInterval: interval, thumbW: tw, thumbH: th };
     const fast = path.join(cacheDir, `${key}-sprite-fast.jpg`);
-    await runBackground('visual', ['-skip_frame', 'nokey', '-i', item.path, '-an', '-vf', vf, '-frames:v', '1', '-q:v', '6', fast]).catch(() => {});
+    await runBackground('visual', ['-skip_frame', 'nokey', '-i', item.path, '-map', videoStreamSpec(0, item), '-an', '-vf', vf, '-frames:v', '1', '-q:v', '6', fast]).catch(() => {});
     if (fs.existsSync(fast)) onUpdate({ ...meta, thumb: fast });
     const exact = path.join(cacheDir, `${key}-sprite.jpg`);
-    await runBackground('visual', ['-i', item.path, '-an', '-vf', vf, '-frames:v', '1', '-q:v', '5', exact]).catch(() => {});
+    await runBackground('visual', ['-i', item.path, '-map', videoStreamSpec(0, item), '-an', '-vf', vf, '-frames:v', '1', '-q:v', '5', exact]).catch(() => {});
     if (fs.existsSync(exact)) {
       Object.assign(out, meta, { thumb: exact });
       onUpdate({ ...meta, thumb: exact });
@@ -1378,7 +1517,7 @@ async function makeVisuals(item, cacheDir, onUpdate = () => {}) {
     // representative frame rather than a fade-in instant or a mid-transition blur.
     const poster = path.join(cacheDir, `${key}-poster.jpg`);
     const pt = Math.min(2, Math.max(0.4, item.duration * 0.1));
-    await runBackground('visual', ['-ss', pt.toFixed(3), '-i', item.path, '-an', '-frames:v', '1',
+    await runBackground('visual', ['-ss', pt.toFixed(3), '-i', item.path, '-map', videoStreamSpec(0, item), '-an', '-frames:v', '1',
       '-vf', 'scale=640:640:force_original_aspect_ratio=decrease', '-q:v', '3', poster]).catch(() => {});
     if (fs.existsSync(poster)) {
       out.poster = poster;
@@ -1389,7 +1528,7 @@ async function makeVisuals(item, cacheDir, onUpdate = () => {}) {
     const wave = path.join(cacheDir, `${key}-wave.png`);
     const w = Math.min(8000, Math.max(600, Math.round(item.duration * 60)));
     await runBackground('visual', ['-i', item.path, '-vn', '-filter_complex',
-      `aformat=channel_layouts=mono,compand=gain=4,showwavespic=s=${w}x96:colors=white:scale=sqrt`, '-frames:v', '1', wave]).catch(() => {});
+      `[${audioStreamSpec(0, item)}]aformat=channel_layouts=mono,compand=gain=4,showwavespic=s=${w}x96:colors=white:scale=sqrt`, '-frames:v', '1', wave]).catch(() => {});
     if (fs.existsSync(wave)) {
       out.wave = wave;
       onUpdate({ wave });
@@ -1447,7 +1586,6 @@ async function makeProxy(item, cacheDir) {
 
 // Scaled playback copies cap the longest side at the selected level. A Full
 // seek copy keeps the source dimensions. All use short GOPs for fast seeking.
-const { qualityTargetSize, qualityScaleFilter, sourceKey, proxySuffix, derivedCurrent } = require('./quality.cjs');
 const proxyJobs = new Map();
 async function makeQualityProxy(item, cacheDir, quality, { force = false } = {}) {
   const full = quality === 'full';
@@ -1456,22 +1594,31 @@ async function makeQualityProxy(item, cacheDir, quality, { force = false } = {})
   const st = fs.statSync(item.path);
   const key = sourceKey(item, st, proxySuffix(item, quality));
   fs.mkdirSync(cacheDir, { recursive: true });
-  const out = path.join(cacheDir, `${key}-q${quality}.mp4`);
+  const alpha = mayHaveAlpha(item);
+  const ext = alpha ? 'webm' : 'mp4';
+  const out = path.join(cacheDir, `${key}-q${quality}.${ext}`);
   if (fs.existsSync(out)) return out;
   if (proxyJobs.has(out)) return proxyJobs.get(out);
   const job = (async () => {
-    const part = path.join(cacheDir, `${key}-q${quality}.${PART_TAG}.part.mp4`);
+    const part = path.join(cacheDir, `${key}-q${quality}.${PART_TAG}.part.${ext}`);
     const crf = { full: 18, high: 23, medium: 26, low: 28 }[quality] || 26;
+    const scale = full ? null : size ? qualityScaleFilter(quality) : `scale=${Math.max(2, Math.round(item.width / 2) * 2)}:${Math.max(2, Math.round(item.height / 2) * 2)}`;
+    const tone = item.hdr && alpha
+      ? `split[p][a];[a]alphaextract[mask];[p]${TONEMAP}[color];[color][mask]alphamerge`
+      : item.hdr ? TONEMAP : null;
+    const filter = [scale, tone, alpha ? 'format=yuva420p' : 'format=yuv420p'].filter(Boolean).join(',');
+    const audioRate = quality === 'high' || full ? '128k' : '96k';
     try {
-      await runBackground('proxy', ['-i', item.path, '-map', '0:v:0', '-map', '0:a:0?',
-        '-vf', full ? 'format=yuv420p' : `${size ? qualityScaleFilter(quality) : `scale=${Math.max(2, Math.round(item.width / 2) * 2)}:${Math.max(2, Math.round(item.height / 2) * 2)}`}${item.hdr ? `,${TONEMAP}` : ''},format=yuv420p`,
+      await runBackground('proxy', [...alphaDecoderArgs(item), '-i', item.path, '-map', videoStreamSpec(0, item), '-map', audioStreamSpec(0, item) + '?',
+        '-vf', filter,
         ...(item.hdr ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'] : []),
         ...(full ? ['-fps_mode', 'passthrough'] : []),
-        '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'fastdecode', '-crf', String(crf), '-g', '15', '-keyint_min', '15', '-sc_threshold', '0',
-        // AAC sound is copied, not re-encoded (the common case for MP4 sources); anything else is
-        // re-encoded to AAC so the copy always plays.
-        ...(item.acodec === 'aac' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', quality === 'high' || full ? '128k' : '96k']),
-        '-movflags', '+faststart', part]);
+        ...(alpha
+          ? ['-c:v', 'libvpx-vp9', '-b:v', '0', '-crf', String(crf), '-deadline', 'realtime', '-cpu-used', '6', '-g', '15',
+            '-c:a', 'libopus', '-b:a', audioRate]
+          : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'fastdecode', '-crf', String(crf), '-g', '15', '-keyint_min', '15', '-sc_threshold', '0',
+            ...(item.acodec === 'aac' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', audioRate]), '-movflags', '+faststart']),
+        part]);
       if (full && (!fs.existsSync(item.path) || !derivedCurrent(item, out))) return null;
       fs.renameSync(part, out);
       return out;
@@ -1484,11 +1631,21 @@ async function makeQualityProxy(item, cacheDir, quality, { force = false } = {})
 }
 
 // Small frames of a clip for Adjust > Auto: `count` pictures spread over [from, to] (source seconds), 160 px wide,
-// as raw RGB. HDR is mapped to normal colors first, like the export does. A photo gives one frame.
+// as raw RGB or RGBA. HDR is mapped to normal colors first, like the export does. A photo gives one frame.
 async function sampleFrames(item, from, to, count = 8) {
+  const alpha = mayHaveAlpha(item) || !item.pixFmt;
+  const channels = alpha ? 4 : 3;
+  const format = alpha ? 'rgba' : 'rgb24';
+  // Resize premultiplied colors so even an antialiased edge sees none of a transparent pixel's RGB.
+  const scale = alpha
+    ? 'format=gbrap,premultiply=inplace=1,scale=160:-2,format=gbrap,unpremultiply=inplace=1'
+    : 'scale=160:-2';
+  const tone = item.hdr && alpha
+    ? `,split[colorIn][alphaIn];[alphaIn]alphaextract[mask];[colorIn]${TONEMAP}[color];[color][mask]alphamerge`
+    : toSdr(item);
   const one = (t) => new Promise((resolve) => {
-    const args = ['-v', 'error', ...(t != null ? ['-ss', String(Math.max(0, t))] : []), '-i', item.path, '-frames:v', '1',
-      '-vf', `scale=160:-2${toSdr(item)},format=rgb24`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'];
+    const args = ['-v', 'error', ...(t != null ? ['-ss', String(Math.max(0, t))] : []), ...alphaDecoderArgs(item), ...pngDisplayArgs(item), '-i', item.path, '-frames:v', '1',
+      '-vf', `${scale}${tone},format=${format}`, '-f', 'rawvideo', '-pix_fmt', format, '-'];
     const p = spawn(ffmpegPath, args, { windowsHide: true });
     const chunks = [];
     p.stdout.on('data', (d) => chunks.push(d));
@@ -1496,8 +1653,8 @@ async function sampleFrames(item, from, to, count = 8) {
     p.on('close', () => {
       const data = Buffer.concat(chunks);
       const width = 160;
-      const height = Math.floor(data.length / (width * 3));
-      resolve(height > 0 ? { data: new Uint8Array(data.subarray(0, width * height * 3)), width, height } : null); // its own copy for IPC
+      const height = Math.floor(data.length / (width * channels));
+      resolve(height > 0 ? { data: new Uint8Array(data.subarray(0, width * height * channels)), width, height, channels } : null); // its own copy for IPC
     });
   });
   if (item.type === 'image') return [await one(null)].filter(Boolean);
@@ -1508,5 +1665,5 @@ async function sampleFrames(item, from, to, count = 8) {
 }
 
 module.exports = {
-  sampleFrames, analysisAudioPlan, speedOf, positive, hex, xfadeName, escapeFilterPath, audioAnalysisKey, buildTimelineAudioArgs,
+  isAnimatedPicture, hasAnimatedImageHeader, picturePhase, heldFrameFilters, pictureInput, effectRasterSize, sampleFrames, analysisAudioPlan, speedOf, positive, hex, xfadeName, escapeFilterPath, audioAnalysisKey, buildTimelineAudioArgs,
   toSdr, stillInput, graphFile, longGraph, pickEncoder, warmEncoders, hasLibx265, hasVp9, effectiveExport, makeScene, needsProxy, makeProxy, makeQualityProxy, ffmpegPath, ffprobePath, probe, lookFilters, fitSize, narrowClip, buildExportArgs, buildAudioExportArgs, exportAudio, runExport, toM4a, renderMainAudio, renderTimelineAudio, detectSilences, audibleIntervals, makeVisuals };

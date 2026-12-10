@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { analyzeSamples, parseLoudness, createRhythmService, SR } = require('../../../electron/audio/rhythm.cjs');
-const { ffmpegPath } = require('../../../electron/media/ffmpeg.cjs');
+const { ffmpegPath, buildAudioExportArgs, renderTimelineAudio } = require('../../../electron/media/ffmpeg.cjs');
+const { measureFileLoudness } = require('../../../electron/audio/rhythm.cjs');
 
 const checks = [];
 const check = async (name, fn) => { await fn(); checks.push(name); };
@@ -59,6 +60,22 @@ function clicks(bpm, seconds, { offset = 0.25, accent = 2 } = {}) {
       const res = await service.loudness({ id: 'p' }, {});
       assert.equal(res.ok, true); assert.ok(Number.isFinite(res.integrated_lufs) && res.integrated_lufs < 0, String(res.integrated_lufs));
       assert.ok(Number.isFinite(res.true_peak_db));
+    });
+    await check('stereo loudness matches an exported mix with trim, effects, automation and a crossfade', async () => {
+      const source = path.join(dir, 'stereo.mkv');
+      execFileSync(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', 'color=black:s=64x36:d=6',
+        '-f', 'lavfi', '-i', 'aevalsrc=0.3*sin(2*PI*440*t)|-0.3*sin(2*PI*440*t):s=48000:d=6',
+        '-c:v', 'libx264', '-c:a', 'pcm_s16le', source]);
+      const project = { fps: 30, media: [{ id: 'm', type: 'video', hasAudio: true, channels: 2, path: source }],
+        videoClips: [{ id: 'a', mediaId: 'm', in: .5, out: 3, speed: 1.25, volume: .8, fadeIn: .3 },
+          { id: 'b', mediaId: 'm', in: 3, out: 6, transition: { type: 'fade', duration: .5 }, audioFx: { highpass: 100 } }],
+        audioClips: [{ id: 'c', mediaId: 'm', start: 1, in: 1, out: 3, volume: .2, volumeKeys: [{ t: 1, v: 0 }, { t: 3, v: 1 }] }] };
+      const reference = path.join(dir, 'reference.wav');
+      execFileSync(ffmpegPath, buildAudioExportArgs(project, reference, 'wav'));
+      const actual = await createRhythmService({ ffmpegPath, renderAudio: renderTimelineAudio }).loudness(project);
+      const expected = await measureFileLoudness(ffmpegPath, reference);
+      assert.ok(expected.integrated_lufs > -30 && Math.abs(actual.integrated_lufs - expected.integrated_lufs) < .2);
+      assert.ok(Math.abs(actual.true_peak_db - expected.true_peak_db) < .2);
     });
     await check('abort stops analysis', async () => {
       const controller = new AbortController(); controller.abort();

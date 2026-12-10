@@ -4,6 +4,8 @@
 //
 // The numbers (defaults, chroma mapping) mirror src/features/preview/visual.js; tests/unit/editor/test-layers.mjs checks they stay equal.
 
+const { mayHaveAlpha, pictureScale, resampleAlpha } = require('../media/quality.cjs');
+
 const DEFAULT_TRANSFORM = { scale: 1, scaleX: 1, scaleY: 1, uniform: true, x: 0, y: 0, rot: 0 };
 const DEFAULT_CHROMA = { on: false, color: '#00ff00', intensity: 20, feather: 20, spill: 0 };
 const DEFAULT_CROP = { l: 0, t: 0, r: 0, b: 0 };
@@ -82,6 +84,19 @@ function isLayered(clip, motion) {
     || hasCrop(clip) || hasCustomMask(clip);
 }
 
+// Preserve source samples that become visible after a punch-in. Both the fitted picture
+// and its frame-space mask use this raster. Placement always finishes on the output canvas.
+function layerRasterSize(clip, media, W, H, motion) {
+  const t = { ...DEFAULT_TRANSFORM, ...clip.transform };
+  const zoom = motion?.s?.reduce((max, point) => Math.max(max, point[1]), 0) ?? t.scale;
+  const magnification = zoom * (t.uniform ? 1 : Math.max(t.scaleX, t.scaleY));
+  const c = cropOf(clip);
+  const mw = media.width || W, mh = media.height || H;
+  const nativeScale = Math.max(mw * (1 - c.l - c.r) / W, mh * (1 - c.t - c.b) / H);
+  const factor = Math.max(1, Math.min(magnification, nativeScale));
+  return { rw: even(W * factor), rh: even(H * factor) };
+}
+
 // o: { clip, media: { width, height }, W, H, fps, len, tag, srcLabel, maskIdx, decoIdx, customMaskIdx }
 //   srcLabel: label (without brackets) of the trimmed, speed-adjusted picture stream at its native size.
 //   maskIdx: index of a looped mask PNG input (the same frame size as the project), or null.
@@ -109,28 +124,55 @@ function buildLayer(o, h) {
   const cropped = hasCrop(clip);
   const kw = 1 - crop.l - crop.r;
   const kh = 1 - crop.t - crop.b;
-  const k = Math.min(W / (mw * kw), H / (mh * kh));
+  const { rw, rh } = layerRasterSize(clip, media, W, H, o.motion);
+  const k = Math.min(rw / (mw * kw), rh / (mh * kh));
   const fw = even(mw * kw * k);
   const fh = even(mh * kh * k);
   const cropFilter = cropped
     ? `crop=w='iw*${h.num(1 - crop.l - crop.r)}':h='ih*${h.num(1 - crop.t - crop.b)}':x='iw*${h.num(crop.l)}':y='ih*${h.num(crop.t)}'`
     : null;
-  const chain = [...(cropFilter ? [cropFilter] : []), `scale=${fw}:${fh}`, 'setsar=1', ...h.lookFilters(clip, fw, fh)];
+  const source = clip.videoOverride ? { ...media, hasAlpha: true } : media;
+  const fit = pictureScale(source, fw, fh, mw * kw, mh * kh);
+  // A png_pipe PNG has one picture. Fit its pixels once, then let time-dependent
+  // looks, masks and motion consume the full timeline. APNG and rendered FX can vary.
+  const fitStill = media.type === 'image' && media.container === 'png_pipe' && media.vcodec === 'png'
+    && !clip.videoOverride && o.frameCount > 1 && mayHaveAlpha(source) && (mw * kw !== fw || mh * kh !== fh);
+  const chain = [...(fitStill ? ['trim=end_frame=1'] : []), ...(cropFilter ? [cropFilter] : []), fit,
+    ...(fitStill ? [`tpad=stop_mode=clone:stop=${o.frameCount - 1}`] : []), 'setsar=1', ...h.lookFilters(clip, fw, fh)];
   if (chroma.on) {
     const p = chromaParams(chroma);
     // h.hex admits only a hex colour (a project file is not trusted to name a filter value).
     const color = h.hex(chroma.color, DEFAULT_CHROMA.color);
-    chain.push('format=yuva420p', `chromakey=color=${color}:similarity=${h.num(p.similarity)}:blend=${h.num(p.blend)}`);
-    const n = parseInt(color.slice(2, 8), 16);
-    const r = (n >> 16) & 255;
-    const g = (n >> 8) & 255;
-    const b = n & 255;
-    // despill only knows green and blue spill.
-    if (p.spill > 0 && (g >= r || b >= r)) chain.push('format=gbrap', `despill=type=${g >= b ? 'green' : 'blue'}:mix=${h.num(p.spill)}:expand=0`);
-  }
-  const pad = `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black@0`;
+    const n = parseInt(color.slice(2), 16), r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    const keyU = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+    const keyV = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+    const match = `round(255*clip((hypot(x-${keyU},y-${keyV})/${255 * Math.SQRT2}-${h.num(p.similarity)})/${h.num(p.blend)},0,1))`;
+    // Match the preview's per-pixel BT.601 chroma distance. lut2 computes
+    // the 256x256 distance table once. Keep source RGB and alpha separately.
+    filters.push(
+      `[${srcLabel}]${chain.join(',')},format=rgba,split=3[ckpic${tag}][cksrc${tag}][ckbase${tag}]`,
+      `[ckbase${tag}]alphaextract[ckalpha${tag}]`,
+      `[cksrc${tag}]scale=out_color_matrix=bt601:out_range=tv,format=yuv444p,extractplanes=u+v[cku${tag}][ckv${tag}]`,
+      `[cku${tag}][ckv${tag}]lut2=c0='${match}'[ckmatte${tag}]`,
+      `[ckalpha${tag}][ckmatte${tag}]blend=all_mode=multiply:shortest=1[ckout${tag}]`,
+    );
+    let picture = `ckpic${tag}`;
+    if (p.spill > 0) {
+      // Lower just the key's dominant channel towards the mean of the other
+      // two. Darken keeps pixels below that mean at their original color.
+      const channel = g >= r && g >= b ? 'g' : b >= r ? 'b' : 'r';
+      const mix = ['r', 'g', 'b'].map(c => `${channel}${c}=${h.num(c === channel ? 1 - p.spill : p.spill / 2)}`).join(':');
+      filters.push(
+        `[${picture}]format=gbrp,split[ckorig${tag}][ckmix${tag}]`,
+        `[ckmix${tag}]colorchannelmixer=${mix}[cklimit${tag}]`,
+        `[ckorig${tag}][cklimit${tag}]blend=all_mode=darken:shortest=1[ckrgb${tag}]`,
+      );
+      picture = `ckrgb${tag}`;
+    }
+    filters.push(`[${picture}][ckout${tag}]alphamerge[fit${tag}]`);
+  } else filters.push(`[${srcLabel}]${chain.join(',')},format=rgba[fit${tag}]`);
+  const pad = `pad=${rw}:${rh}:(ow-iw)/2:(oh-ih)/2:color=black@0`;
   let cur = `fr${tag}`;
-  filters.push(`[${srcLabel}]${chain.join(',')},format=rgba[fit${tag}]`);
   if (o.customMaskIdx !== null && o.customMaskIdx !== undefined) {
     // Custom removal: the painted keep-map (source geometry, so the same crop + fit) MULTIPLIES
     // the alpha the picture already has — painted removals union with chroma.
@@ -144,12 +186,13 @@ function buildLayer(o, h) {
     filters.push(`[cmk${tag}]${pad}[${cur}]`);
   } else filters.push(`[fit${tag}]${pad}[${cur}]`);
 
+  const frameScale = rw === W && rh === H ? '' : `scale=${rw}:${rh},`;
   // Mask: the alpha of the mask picture multiplies the alpha the picture already has (from the chroma key).
   if (maskIdx !== null && maskIdx !== undefined) {
     filters.push(
       `[${cur}]split[a${tag}][b${tag}]`,
       `[b${tag}]alphaextract[pa${tag}]`,
-      `[${maskIdx}:v]alphaextract[mg${tag}]`,
+      `[${maskIdx}:v]${frameScale}alphaextract[mg${tag}]`,
       `[pa${tag}][mg${tag}]blend=all_mode=multiply:shortest=1[ma${tag}]`,
       `[a${tag}][ma${tag}]alphamerge[mk${tag}]`,
     );
@@ -157,11 +200,13 @@ function buildLayer(o, h) {
   }
   // The mask's outline / glow on top (a picture the size of the frame, in the same place as the mask).
   if (o.decoIdx !== null && o.decoIdx !== undefined) {
-    filters.push(`[${o.decoIdx}:v]format=rgba[dc${tag}]`, `[${cur}][dc${tag}]overlay=format=auto:shortest=1,format=rgba[dk${tag}]`);
+    filters.push(`[${o.decoIdx}:v]${frameScale}format=rgba[dc${tag}]`, `[${cur}][dc${tag}]overlay=format=auto:shortest=1,format=rgba[dk${tag}]`);
     cur = `dk${tag}`;
   }
 
-  if (o.motion) return { filters: [...filters, ...animatedPlace(o, h, t, cur)], out: `L${tag}` };
+  const transparent = mayHaveAlpha(source) || fw !== rw || fh !== rh || chroma.on || maskIdx != null || o.customMaskIdx != null;
+  const resample = spatial => transparent ? resampleAlpha(spatial) : spatial;
+  if (o.motion) return { filters: [...filters, ...animatedPlace(o, h, t, cur, rw, rh, resample)], out: `L${tag}` };
 
   // Opacity, then scale / rotate the whole frame and place it around the canvas center.
   const post = [];
@@ -169,11 +214,15 @@ function buildLayer(o, h) {
   const sx = t.uniform ? t.scale : t.scale * t.scaleX;
   const sy = t.uniform ? t.scale : t.scale * t.scaleY;
   const moved = sx !== 1 || sy !== 1 || t.x !== 0 || t.y !== 0 || t.rot !== 0;
-  if (sx !== 1 || sy !== 1) post.push(`scale=w='max(2,trunc(iw*${h.num(sx)}/2)*2)':h='max(2,trunc(ih*${h.num(sy)}/2)*2)'`);
+  const placedW = Math.max(2, Math.floor(W * sx / 2) * 2);
+  const placedH = Math.max(2, Math.floor(H * sy / 2) * 2);
+  const spatial = [];
+  if (rw !== placedW || rh !== placedH) spatial.push(`scale=${placedW}:${placedH}`);
   if (t.rot !== 0) {
     const rad = h.num((t.rot * Math.PI) / 180);
-    post.push(`rotate=a=${rad}:ow=rotw(${rad}):oh=roth(${rad}):c=none`);
+    spatial.push(`rotate=a=${rad}:ow=rotw(${rad}):oh=roth(${rad}):c=none`);
   }
+  if (spatial.length) post.push(resample(spatial.join(',')));
   if (post.length) {
     filters.push(`[${cur}]${post.join(',')}[xf${tag}]`);
     cur = `xf${tag}`;
@@ -193,15 +242,16 @@ function buildLayer(o, h) {
 // result matches the preview's CSS translate / rotate / scale. The bundled FFmpeg
 // cannot change colorchannelmixer's aa through runtime commands. Evaluate alpha
 // per frame instead, multiplying the existing alpha so masks/chroma survive.
-function animatedPlace(o, h, t, cur) {
+function animatedPlace(o, h, t, cur, rw, rh, resample) {
   const { W, H, fps, len, tag, motion: mo } = o;
   const num = h.num;
-  const chain = [];
+  const opacity = [];
   if (moving(mo.o)) {
     // The curve is uniform across a row. Cache it at X=0 in each worker's
     // expression state rather than evaluating every segment for every pixel.
-    chain.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*if(eq(X,0),st(0,clip(${curveExpr(mo.o, num, 'T')},0,1)),ld(0))'`);
-  } else if (mo.o[0][1] < 1) chain.push(`colorchannelmixer=aa=${num(Math.max(0, mo.o[0][1]))}`);
+    opacity.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*if(eq(X,0),st(0,clip(${curveExpr(mo.o, num, 'T')},0,1)),ld(0))'`);
+  } else if (mo.o[0][1] < 1) opacity.push(`colorchannelmixer=aa=${num(Math.max(0, mo.o[0][1]))}`);
+  const chain = [];
   // Slow full-frame zooms need fractional sampling. Resizing to integer (even)
   // dimensions and placing with overlay's integer x/y makes them hold then jump.
   // Perspective maps this fixed canvas directly, without changing its size.
@@ -215,12 +265,21 @@ function animatedPlace(o, h, t, cur) {
     const s = `(${curveExpr(mo.s, num, clock)})`;
     const x = `(${curveExpr(mo.x, num, clock)})`;
     const y = `(${curveExpr(mo.y, num, clock)})`;
-    // W/H inside perspective include the symmetric 2px border. Translations
-    // remain fractions of the original canvas; crop restores that canvas.
-    const sx = edge => `W/2+(${edge}-W/2-${x}*${W})/${s}`;
-    const sy = edge => `H/2+(${edge}-H/2-${y}*${H})/${s}`;
-    chain.push(`pad=${W + 4}:${H + 4}:2:2:color=black@0`, 'format=gbrap', `perspective=x0='${sx('0')}':y0='${sy('0')}':x1='${sx('W')}':y1='${sy('0')}':x2='${sx('0')}':y2='${sy('H')}':x3='${sx('W')}':y3='${sy('H')}':sense=source:eval=frame:interpolation=cubic`, `crop=${W}:${H}:2:2`, 'format=rgba');
-    return [`[${cur}]${chain.join(',')}[L${tag}]`];
+    // Reduce a larger source with an antialiasing scaler before taking a fractional sample.
+    // The small residual transform compensates for rounding the working surface to whole
+    // pixels; the perspective filter always sees the same padded size and a continuous clock.
+    const sampledSize = (canvas, raster, scale) => `min(${raster},max(2,ceil(${canvas}*(${scale})/2)*2))`;
+    let sampleW = String(W), sampleH = String(H);
+    if (rw !== W || rh !== H) {
+      const scale = curveExpr(mo.s, num, 't');
+      chain.push(`scale=w='${sampledSize(W, rw, scale)}':h='${sampledSize(H, rh, scale)}':eval=frame:flags=lanczos`);
+      sampleW = sampledSize(W, rw, s);
+      sampleH = sampledSize(H, rh, s);
+    }
+    const sx = edge => `W/2+(${edge}-W/2-${x}*${W})*(${sampleW}/${W})/${s}`;
+    const sy = edge => `H/2+(${edge}-H/2-${y}*${H})*(${sampleH}/${H})/${s}`;
+    chain.push(`pad=${rw + 4}:${rh + 4}:(ow-iw)/2:(oh-ih)/2:color=black@0:eval=frame`, 'format=gbrap', `perspective=x0='${sx('0')}':y0='${sy('0')}':x1='${sx('W')}':y1='${sy('0')}':x2='${sx('0')}':y2='${sy('H')}':x3='${sx('W')}':y3='${sy('H')}':sense=source:eval=frame:interpolation=cubic`, `crop=${W}:${H}:(iw-ow)/2:(ih-oh)/2`, 'format=rgba');
+    return [`[${cur}]${[...opacity, resample(chain.join(','))].join(',')}[L${tag}]`];
   }
   if (!t.uniform && (t.scaleX !== 1 || t.scaleY !== 1)) {
     chain.push(`scale=w='max(2,trunc(iw*${num(t.scaleX)}/2)*2)':h='max(2,trunc(ih*${num(t.scaleY)}/2)*2)'`);
@@ -232,14 +291,15 @@ function animatedPlace(o, h, t, cur) {
   }
   if (moving(mo.s)) {
     const s = curveExpr(mo.s, num);
-    chain.push(`scale=w='max(2,trunc(iw*(${s})/2)*2)':h='max(2,trunc(ih*(${s})/2)*2)':eval=frame`);
-  } else if (mo.s[0][1] !== 1) {
-    chain.push(`scale=w='max(2,trunc(iw*${num(mo.s[0][1])}/2)*2)':h='max(2,trunc(ih*${num(mo.s[0][1])}/2)*2)'`);
+    chain.push(`scale=w='max(2,trunc(iw*(${s})*${W}/${rw}/2)*2)':h='max(2,trunc(ih*(${s})*${H}/${rh}/2)*2)':eval=frame`);
+  } else if (mo.s[0][1] !== 1 || rw !== W || rh !== H) {
+    chain.push(`scale=w='max(2,trunc(iw*${num(mo.s[0][1])}*${W}/${rw}/2)*2)':h='max(2,trunc(ih*${num(mo.s[0][1])}*${H}/${rh}/2)*2)'`);
   }
   const filters = [];
   let src = cur;
-  if (chain.length) {
-    filters.push(`[${cur}]${chain.join(',')}[xf${tag}]`);
+  if (chain.length || opacity.length) {
+    if (chain.length) opacity.push(resample(chain.join(',')));
+    filters.push(`[${cur}]${opacity.join(',')}[xf${tag}]`);
     src = `xf${tag}`;
   }
   const x = `(W-w)/2+(${curveExpr(mo.x, num)})*${W}`;
@@ -286,4 +346,4 @@ function composite({ base, layer, blend, tag, out, rgb = false, active }) {
   ];
 }
 
-module.exports = { TO_YUV709, buildLayer, composite, isLayered, curveExpr, shiftCurves, chromaParams, cropOf, hasCrop, DEFAULT_TRANSFORM, DEFAULT_CHROMA, DEFAULT_CROP, BLEND_FF };
+module.exports = { layerRasterSize, TO_YUV709, buildLayer, composite, isLayered, curveExpr, shiftCurves, chromaParams, cropOf, hasCrop, DEFAULT_TRANSFORM, DEFAULT_CHROMA, DEFAULT_CROP, BLEND_FF };

@@ -33,6 +33,8 @@ function manifest(root, id) {
   if (!isId(id)) return null;
   const m = read(path.join(root, id, 'index.json'));
   return m?.version === VERSION && m.index_id === id && Number.isFinite(m.duration_sec) && m.duration_sec > 0 && typeof m.has_audio === 'boolean'
+    && (m.video_stream === undefined || Number.isInteger(m.video_stream) && m.video_stream >= 0)
+    && (m.audio_stream === undefined || Number.isInteger(m.audio_stream) && m.audio_stream >= 0)
     && Number.isInteger(m.options?.chunk_sec) && m.options.chunk_sec >= 10 && m.options.chunk_sec <= 300
     && typeof m.options.speech === 'boolean' && /^(auto|[a-z]{2,3})$/.test(m.options.language)
     && m.total_chunks === Math.ceil(m.duration_sec / m.options.chunk_sec) ? m : null;
@@ -42,12 +44,20 @@ function scanValid(c, m, n) {
     && Array.isArray(c.bins) && c.bins.length > 0 && c.bins.every(b => b && Number.isFinite(b.time_sec) && b.time_sec >= c.start_sec && b.time_sec < c.end_sec && Number.isFinite(b.change))
     && Array.isArray(c.cuts) && c.cuts.every(t => Number.isFinite(t) && t >= c.start_sec && t < c.end_sec);
 }
-function collect(root, fingerprint, duration) {
+// Earlier scans had no explicit program selection. Pool that evidence only
+// when both current tracks are known to be the first. Freshly probed manifests
+// record the program even when the caller has a legacy media record.
+function sameProgram(manifest, audioStream, videoStream) {
+  if (!manifest) return false;
+  const match = (recorded, current) => current === undefined ? Number.isInteger(recorded) : (recorded ?? 0) === current;
+  return match(manifest.audio_stream, audioStream) && match(manifest.video_stream, videoStream);
+}
+function collect(root, fingerprint, duration, audioStream, videoStream) {
   const views = [], records = [];let names = [];
   try { names = fs.readdirSync(root).filter(isId).sort(); } catch { /* first analysis */ }
   for (const name of names) {
     const m = manifest(root, name);
-    if (!m || m.fingerprint !== fingerprint || m.duration_sec !== duration) continue;
+    if (!sameProgram(m, audioStream, videoStream) || m.fingerprint !== fingerprint || m.duration_sec !== duration) continue;
     const chunks = [];
     for (let n = 0; n < m.total_chunks; n++) {
       const c = read(path.join(root, name, `${n}.chunk.json`));
@@ -149,4 +159,4 @@ function evidenceWarnings(index, status = transcriptStatus(index)) {
   if (status.uncertain_boundary_segments) return [{ code: 'transcript_timing_uncertain', message: 'Some recognized sentences cross cached evidence boundaries without word timings. Their exact word placement is uncertain.' }];
   return [];
 }
-module.exports = { VERSION, isId, read, manifest, scanValid, collect, reuseScan, selectTranscript, sliceTranscript, transcriptStatus, evidenceWarnings, mergeRanges, missingRanges, coveredSeconds };
+module.exports = { VERSION, isId, read, manifest, scanValid, sameProgram, collect, reuseScan, selectTranscript, sliceTranscript, transcriptStatus, evidenceWarnings, mergeRanges, missingRanges, coveredSeconds };

@@ -18,7 +18,7 @@
 // transform before taking the stage-space delta. A reframed subject can therefore
 // remain stationary while a label attached to it also remains stationary.
 import { videoLayout, clipLen, clipEffectTime, freeLen } from "../../state/store.js";
-import { stateAt, hasMotion, MOTION_TOLERANCE } from './anim.js';
+import { stateAt, hasMotion, MOTION_TOLERANCE, simplifyMotionPoints } from './anim.js';
 
 export const CLIP_LISTS = [
   ['video', 'videoClips'],
@@ -187,29 +187,6 @@ export function frozenAppearance(project, track, clip, localTime, length) {
 // through stateAtPinned, so a pinned clip's curves carry its own motion plus the track's. Unpinned clips
 // produce exactly the curves motionData would.
 const TOL = MOTION_TOLERANCE;
-function simplify(pts, tol) {
-  if (pts.length <= 2) return pts;
-  const out = [pts[0]];
-  let a = 0;
-  while (a < pts.length - 1) {
-    let b = a + 1;
-    while (b + 1 < pts.length) {
-      const c = b + 1;
-      const [ta, va] = pts[a];
-      const [tc, vc] = pts[c];
-      let ok = true;
-      for (let i = a + 1; i < c && ok; i++) {
-        const [ti, vi] = pts[i];
-        if (Math.abs(va + ((vc - va) * (ti - ta)) / (tc - ta) - vi) > tol) ok = false;
-      }
-      if (!ok) break;
-      b = c;
-    }
-    out.push(pts[b]);
-    a = b;
-  }
-  return out;
-}
 const round5 = (v) => Math.round(v * 1e5) / 1e5;
 
 export function motionCurvesPinned(project, fRef, len, fps) {
@@ -228,7 +205,7 @@ export function motionCurvesPinned(project, fRef, len, fps) {
   for (const k of Object.keys(raw)) {
     const pts = raw[k].map(([t, v]) => [round5(t), round5(v)]);
     const flat = pts.every(([, v]) => Math.abs(v - pts[0][1]) <= TOL[k] / 4);
-    out[k] = flat ? [pts[0]] : simplify(pts, TOL[k]);
+    out[k] = flat ? [pts[0]] : simplifyMotionPoints(pts, TOL[k]);
   }
   return out;
 }

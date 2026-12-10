@@ -112,8 +112,10 @@ export function projectTransitionHandles(project) {
     if (clip.gap || previous.clip.gap || clip.transition.type === 'none') continue;
     const duration = Math.max(0, Math.min(clip.transition.duration || 0, clipLen(clip) / 2, clipLen(previous.clip) / 2));
     const a = previous.clip, aMedia = media.get(a.mediaId);
-    const preSource = clip.enhance?.on && !clip.muted ? 0 : Math.max(0, clip.in / (clip.speed || 1));
-    const postSource = a.enhance?.on && !a.muted ? 0
+    // An enhanced source covers only its edited window. Muting it (including
+    // during Extract Audio) must keep the same picture and transition timing.
+    const preSource = clip.enhance?.on ? 0 : Math.max(0, clip.in / (clip.speed || 1));
+    const postSource = a.enhance?.on ? 0
       : aMedia?.type === 'image' ? duration : Math.max(0, ((aMedia?.duration ?? a.out) - a.out) / (a.speed || 1));
     const pre = Math.min(preSource, Math.max(0, start - Math.max(previous.start, lastBlendEnd)));
     const post = Math.min(postSource, Math.max(0, (layout[i + 1]?.start ?? layout[i].end) - start));
@@ -138,6 +140,32 @@ export function projectTransitionHandles(project) {
       } : {}),
     };
   }) };
+}
+
+// Capture the audio that actually plays through the transitions around this clip.
+export function detachedAudioWindow(project, track, clip) {
+  if (track !== 'video') return { from: clip.in, to: clip.out, fadeIn: 0, fadeOut: 0 };
+  const rows = videoLayout(projectTransitionHandles(project).videoClips);
+  const row = rows.find(item => item.clip.id === clip.id);
+  return { from: row.clip.in, to: row.clip.out, fadeIn: row.trans, fadeOut: rows[row.index + 1]?.trans || 0 };
+}
+
+// Detach keeps the editable WAV range aligned with the picture. The full cached
+// WAV also contains the source handles of its original crossfade. Splits and
+// trims retain a handle only on the piece that still owns its source edge.
+function expandDetachedAudio(clip) {
+  const h = clip.detachedAudioHandles;
+  if (!h) return clip;
+  const speed = clip.speed || 1;
+  const before = Math.abs(clip.in - h.in) < 1e-8 ? Math.min(clip.start, (clip.in - (h.fileStart || 0)) / speed) : 0;
+  const after = Math.abs(clip.out - h.out) < 1e-8 ? (h.fileEnd - h.out) / speed : 0;
+  if (!(before > 0 || after > 0)) return clip;
+  return { ...clip, start: clip.start - before, in: clip.in - before * speed, out: clip.out + after * speed,
+    ...(before && clip.fadeIn ? { fadeInOffset: (clip.fadeInOffset || 0) - before } : {}),
+    ...(after && clip.fadeOut ? { fadeOutOffset: (clip.fadeOutOffset || 0) - after } : {}),
+    ...(before && clip.transitionFadeIn ? { transitionFadeInOffset: (clip.transitionFadeInOffset || 0) - before } : {}),
+    ...(after && clip.transitionFadeOut ? { transitionFadeOutOffset: (clip.transitionFadeOutOffset || 0) - after } : {}),
+  };
 }
 
 // Total duration of what gets exported (the video track drives the output length).
@@ -175,6 +203,7 @@ export function projectDuration(p) {
 // silenced picture layer keeps its picture with clip.muted set, silenced audio clips go.
 export function renderable(p) {
   p = projectTransitionHandles(p);
+  if (p.audioClips?.some(c => c.detachedAudioHandles)) p = { ...p, audioClips: p.audioClips.map(expandDetachedAudio) };
   const main=videoLayout(p.videoClips);p=projectCustomTimeline(p,main.at(-1)?.end??0);
   const hasOff = [p.videoClips, p.overlayClips || [], p.audioClips, p.textClips, p.effectClips || []].some((l) => l.some((c) => c.disabled));
   const ls = p.layerState || {};

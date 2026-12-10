@@ -540,4 +540,16 @@ await check('eval scoring combines critique and expectations; runs compare by ca
   assert.deepEqual(compareRuns({ cases: [{ id: 'x', score: 70 }] }, { cases: [{ id: 'x', score: 64 }] })[0], { id: 'x', score: 70, previous: 64, delta: 6 });
 });
 
+await check('explicit recognition languages have separate transcript results', async () => {
+  const calls = [];
+  const bilingual = createToolRunner({ ...ctx, api: { ...ctx.api, runCaptions: async (_p, options) => {
+    calls.push(options.language);
+    return { ok: true, language: options.language, segments: structuredClone(SEGMENTS) };
+  } } });
+  for (const language of ['en', 'en', 'fr', undefined]) {
+    const result = await bilingual.run('log_footage', { language, include_scenes: false });
+    assert.equal(result.language, language || 'auto');
+  }
+  assert.deepEqual(calls, ['en', 'fr', 'auto']);
+});
 console.log(`${checks.length} editorial checks passed`);

@@ -176,6 +176,8 @@ export const EASINGS = {
 };
 const segEase = (e, p) => {
   if (e == null) return p;
+  if (e === 'reverseSpring') return 1 - EASINGS.spring(1 - p);
+  if (e === 'reverseBack') return 1 - EASINGS.back(1 - p);
   if (typeof e === 'string' && EASINGS[e]) return EASINGS[e](p);
   return easeValue(e, p);
 };
@@ -378,29 +380,27 @@ export function editAt(clip, values, lt) {
 export const MOTION_TOLERANCE = { s: 0.00005, x: 0.000025, y: 0.000025, r: 0.005, o: 0.001 };
 const TOL = MOTION_TOLERANCE;
 
-function simplify(pts, tol) {
+export function simplifyMotionPoints(pts, tolerance) {
   if (pts.length <= 2) return pts;
-  const out = [pts[0]];
-  let a = 0;
-  while (a < pts.length - 1) {
-    let b = a + 1;
-    // Extend the segment while every point in between stays on the line within tol.
-    while (b + 1 < pts.length) {
-      const c = b + 1;
-      const [ta, va] = pts[a];
-      const [tc, vc] = pts[c];
-      let ok = true;
-      for (let i = a + 1; i < c && ok; i++) {
-        const [ti, vi] = pts[i];
-        if (Math.abs(va + ((vc - va) * (ti - ta)) / (tc - ta) - vi) > tol) ok = false;
-      }
-      if (!ok) break;
-      b = c;
+  const result = [pts[0]];
+  let anchor = 0;
+  while (anchor < pts.length - 1) {
+    const [t0, v0] = pts[anchor];
+    let minSlope = -Infinity, maxSlope = Infinity, end = anchor;
+    for (let i = anchor + 1; i < pts.length; i++) {
+      const [time, value] = pts[i], dt = time - t0;
+      if (dt <= 0) { end = i; break; }
+      const delta = value - v0, slope = delta / dt;
+      // Each previous sample bounds the slope of every admissible endpoint.
+      if (slope < minSlope || slope > maxSlope) break;
+      end = i;
+      minSlope = Math.max(minSlope, (delta - tolerance) / dt);
+      maxSlope = Math.min(maxSlope, (delta + tolerance) / dt);
     }
-    out.push(pts[b]);
-    a = b;
+    result.push(pts[end]);
+    anchor = end;
   }
-  return out;
+  return result;
 }
 
 const round = (v) => Math.round(v * 1e5) / 1e5;
@@ -420,7 +420,7 @@ export function motionCurves(clip, len, fps) {
   for (const k of Object.keys(raw)) {
     const pts = raw[k].map(([t, v]) => [round(t), round(v)]);
     const flat = pts.every(([, v]) => Math.abs(v - pts[0][1]) <= TOL[k] / 4);
-    out[k] = flat ? [pts[0]] : simplify(pts, TOL[k]);
+    out[k] = flat ? [pts[0]] : simplifyMotionPoints(pts, TOL[k]);
   }
   return out;
 }

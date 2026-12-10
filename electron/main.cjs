@@ -72,7 +72,7 @@ const whisperDir = () => {
 
 const VIDEO_EXT = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v', 'wmv', 'flv', '3gp', 'mts', 'm2ts', 'ts', 'mpg', 'mpeg', 'ogv'];
 const AUDIO_EXT = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'wma', 'aiff', 'aif', 'amr', 'ac3', 'mka'];
-const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'];
+const IMAGE_EXT = ['png', 'apng', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'];
 
 let win;
 const pluginManager = require('./plugins/ipc.cjs').registerPlugins({
@@ -379,7 +379,7 @@ async function processVisualItem(it) {
 // (only at Full quality, so the player is never left pointing at deleted files).
 const proxyFiles = () => {
   try {
-    return fs.readdirSync(mediaCacheDir()).filter((f) => /-(lproxy|qfull|qhigh|qmedium|qlow)\.mp4$/.test(f)).map((f) => path.join(mediaCacheDir(), f));
+    return fs.readdirSync(mediaCacheDir()).filter((f) => /-(lproxy|qfull|qhigh|qmedium|qlow)\.(?:mp4|webm)$/.test(f)).map((f) => path.join(mediaCacheDir(), f));
   } catch {
     return [];
   }
@@ -460,13 +460,27 @@ ipcMain.handle('media:locate', async (_e, oldPath, others) => {
   const res = await dialog.showOpenDialog(win, { title: i18n.t('main.locate_media', { name }), properties: ['openFile'],
     filters: [{ name: i18n.t('app.media'), extensions: [...VIDEO_EXT, ...AUDIO_EXT, ...IMAGE_EXT] }, { name: i18n.t('main.filter_all_files'), extensions: ['*'] }] });
   if (res.canceled || !res.filePaths[0]) return null;
-  const chosen = res.filePaths[0], pf = require('./project/projectfile.cjs'), moved = {};
-  for (const other of Array.isArray(others) ? others.slice(0, 5000) : []) {
+  const chosen = res.filePaths[0], pf = require('./project/projectfile.cjs'), moved = {}, metadata = {};
+  const inspect = async file => {
+    if (path.extname(file).toLowerCase() === '.glb') {
+      const { size, animations } = await require('./graphics/scene3d.cjs').inspectModel(file);
+      return { type: 'model', size, animations };
+    }
+    const info = await probe(file, { includeVideoLength: true });
+    return { ...info, size: (await fs.promises.stat(file)).size };
+  };
+  try { metadata[chosen] = await inspect(chosen); }
+  catch (error) { return { error: error.message }; }
+  for (const other of new Set(Array.isArray(others) ? others.slice(0, 5000) : [])) {
     if (typeof other !== 'string' || other === oldPath) continue;
     const file = pf.relocatedPath(oldPath, chosen, other);
-    try { if (file && fs.statSync(file).isFile()) moved[other] = file; } catch { /* not under the new folder */ }
+    try {
+      if (!file || !(await fs.promises.stat(file)).isFile()) continue;
+      metadata[file] ??= await inspect(file);
+      moved[other] = file;
+    } catch { /* unavailable or unreadable siblings remain offline */ }
   }
-  return { path: chosen, moved };
+  return { path: chosen, moved, metadata };
 });
 
 // Files dropped from Explorer.
@@ -571,8 +585,8 @@ const sidecar = require('./project/sidecar.cjs');
 // sidecar as it is, null removes it. The sidecar lands first: the first save of an older file strips
 // the chat it embeds from the document, so the document must never be the only write that succeeded.
 const writeProjectFiles = async (file, json, chat) => {
-  if (chat !== undefined) await persistence.writeChat(file, chat);
-  if (json != null) await pluginManager.extensionMedia.retention.retain(json,()=>persistence.writeProject(file, json),{durable:true});
+  if (json != null) await pluginManager.extensionMedia.retention.retain(json,()=>persistence.writeProject(file, json, chat),{durable:true});
+  else if (chat !== undefined) await persistence.writeChat(file, chat);
 };
 // Choosing a destination is separate from preparation: canceling the picker
 // never runs hooks or publishes a staged editor change.
@@ -839,7 +853,7 @@ ipcMain.handle('export:prepareBundle', async (event, frameDir, document) => {
   bundle.preparing = prepareProjectBundle(bundle, document, progress => {
     if (!event.sender.isDestroyed()) event.sender.send('export:progress', progress, { phase: 'bundle' });
   }, () => pluginManager.list());
-  try { await bundle.preparing; return { ok: true }; }
+  try { return { ok: true, renderPaths: await bundle.preparing }; }
   catch (error) { return { error: error.message }; }
   finally { if (!projectExportBundles.has(frameDir)) await require('./system/workDirs.cjs').removeWorkDir(bundle.dir); }
 });
@@ -1040,18 +1054,29 @@ ipcMain.handle('export:run', async (event, projectIn, target, textFrames, range)
 // One full-resolution frame of an original media file at `at` seconds, as a JPEG in the media
 // cache (never scaled — the Export dialog's cover preview shows this, not a thumbnail-sprite
 // frame). Cached per file+position; the cache keeps only the newest few grabs.
-ipcMain.handle('media:frame', async (_e, mediaPath, at) => {
+ipcMain.handle('media:frame', async (_e, mediaPath, at, videoStream) => {
   const { execFile } = require('./system/childProcesses.cjs');
-  const { ffmpegPath } = require("./media/ffmpeg.cjs");
+  const { ffmpegPath, hasAnimatedImageHeader, isAnimatedPicture, picturePhase, heldFrameFilters } = require('./media/ffmpeg.cjs');
   try {
     if (!mediaPath || !fs.existsSync(mediaPath)) return { ok: false, error: i18n.t('main.media_file_not_found') };
     const st = fs.statSync(mediaPath);
+    const { readPngOrientation, pngDisplayArgs } = require('./media/pngOrientation.cjs');
+    const time = Math.max(0, Number(at) || 0), png = /\.a?png$/i.test(mediaPath);
+    const animation = /\.gif$/i.test(mediaPath) || png && await hasAnimatedImageHeader(mediaPath) ? await probe(mediaPath) : null;
+    const hold = isAnimatedPicture(animation);
+    const picture = videoStream == null && VIDEO_EXT.includes(path.extname(mediaPath).slice(1).toLowerCase())
+      ? await probe(mediaPath) : { videoStream };
+    const { videoStreamSpec } = require('./media/quality.cjs');
+    const micros = hold ? Math.round(picturePhase(time, animation.animationDuration) * 1e6) : null;
+    const orientation = animation?.orientation ?? (png ? await readPngOrientation(mediaPath) : 1);
+    const display = pngDisplayArgs({ type: 'image', path: mediaPath, orientation });
     const key = require('crypto').createHash('sha1')
-      .update(`${mediaPath}|${st.size}|${st.mtimeMs}|${(Number(at) || 0).toFixed(2)}`).digest('hex').slice(0, 16);
+      .update(`${mediaPath}|${st.size}|${st.mtimeMs}|${hold ? 'hold-'+micros : time.toFixed(2)}${picture.videoStream > 0 ? '|video'+picture.videoStream : ''}${display.length ? '|exif' + orientation : ''}`).digest('hex').slice(0, 16);
     const out = path.join(mediaCacheDir(), `${key}-frame.jpg`);
     if (!fs.existsSync(out)) {
       await new Promise((resolve, reject) => execFile(ffmpegPath,
-        ['-y', '-hide_banner', '-loglevel', 'error', '-ss', String(Math.max(0, Number(at) || 0)), '-i', mediaPath, '-frames:v', '1', '-vf', 'format=rgb24', '-q:v', '3', out],
+        ['-y', '-hide_banner', '-loglevel', 'error', ...(hold ? [] : ['-ss', String(time)]), ...display, '-i', mediaPath, '-map', videoStreamSpec(0, picture), '-frames:v', '1',
+          '-vf', [...(hold ? heldFrameFilters(micros) : []), 'format=rgb24'].join(','), '-q:v', '3', out],
         (e) => (e ? reject(e) : resolve())));
       // Prune older grabs (keep the newest 16) so scrubbing the cover chooser cannot fill the cache.
       try {
@@ -1091,19 +1116,20 @@ ipcMain.handle('export:coverFrame', async (event, project, at) => {
     const { planFrames } = require("./agents/agentFrames.cjs");
     const { craftAI, posterAt, posterImage, posterImageAt, ...snapshot } = project || {};
     const t = Math.max(0, Number(at) || 0);
-    const key = require('crypto').createHash('sha1').update(`${JSON.stringify(snapshot)}|${t.toFixed(3)}`).digest('hex').slice(0, 16);
-    const dir = mediaCacheDir();
-    const out = path.join(dir, `${key}-cover.jpg`);
     const request = Symbol();
     const owner = event.sender;
     latestCoverRequests.set(owner, request);
+    const frameMedia = await frameMediaState(snapshot, t);
+    const key = require('crypto').createHash('sha1').update(JSON.stringify([snapshot, t, frameMedia.versions])).digest('hex').slice(0, 16);
+    const dir = mediaCacheDir();
+    const out = path.join(dir, `${key}-cover.jpg`);
     let rendering = coverRenders.get(out);
     if (!rendering) {
       rendering = (async () => {
         try { await fs.promises.access(out); return; }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
         const [plan] = await planFrames(snapshot, 'timeline', undefined, [t]);
-        const bytes = await timelineCapture.capture(plan);
+        const bytes = await timelineCapture.capture({ ...plan, frameMedia });
         const partial = out + '.part';
         try {
           await fs.promises.writeFile(partial, bytes);
@@ -1170,22 +1196,31 @@ ipcMain.handle('export:cover', async (event, file, mediaPath, at) => {
 const AUDIO_FORMATS = { mp3: 'main.filter_mp3_audio', wav: 'main.filter_wav_audio', m4a: 'main.filter_m4a_audio' };
 ipcMain.handle('export:audio', async (_e, project, format, name) => {
   if (!AUDIO_FORMATS[format]) return { ok: false, error: i18n.t('main.unknown_audio_format') };
-  const base = String(name || 'audio').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) || 'audio';
-  let file = process.env.FVE_SMOKE ? path.join(process.env.FVE_SMOKE, `ui-audio.${format}`) : null;
-  if (!file) {
-    const res = await dialog.showSaveDialog(win, {
-      title: i18n.t('main.export_audio'),
-      defaultPath: `${base}.${format}`,
-      filters: [{ name: i18n.t(AUDIO_FORMATS[format]), extensions: [format] }],
-    });
-    if (res.canceled) return { canceled: true };
-    file = res.filePath;
+  if (currentExport || agentExportTargets.size || extensionExportTargets.size || projectExportBundles.size) {
+    return { ok: false, error: 'Another export is already running.' };
   }
+  const controller = new AbortController();
+  const job = { cancel: () => controller.abort() };
+  currentExport = job;
   try {
-    await exportAudio(project, file, format);
+    const base = String(name || 'audio').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) || 'audio';
+    let file = process.env.FVE_SMOKE ? path.join(process.env.FVE_SMOKE, `ui-audio.${format}`) : null;
+    if (!file) {
+      const res = await dialog.showSaveDialog(win, {
+        title: i18n.t('main.export_audio'),
+        defaultPath: `${base}.${format}`,
+        filters: [{ name: i18n.t(AUDIO_FORMATS[format]), extensions: [format] }],
+      });
+      if (res.canceled) return { canceled: true };
+      file = res.filePath;
+    }
+    await exportAudio(project, file, format, { signal: controller.signal });
     return { ok: true, file };
   } catch (e) {
+    if (controller.signal.aborted) return { canceled: true };
     return { ok: false, error: e.message };
+  } finally {
+    if (currentExport === job) currentExport = null;
   }
 });
 
@@ -1535,7 +1570,7 @@ ipcMain.handle('stabilize:run', async (_e, item, from, to, level) => {
     });
     const [m] = await probeAll([out]);
     if (!m || m.error) return { error: i18n.t('main.could_not_read_stabilized_video') };
-    return { ...m, name: `${path.basename(item.path).replace(/\.[^.]+$/, '')} (stabilized).mp4` };
+    return { ...m, name: `${path.basename(item.path).replace(/\.[^.]+$/, '')} (stabilized)${path.extname(out)}` };
   } catch (e) {
     return e.canceled ? { canceled: true } : { error: e.message };
   } finally {
@@ -1585,7 +1620,7 @@ ipcMain.handle('reverse:run', async (_e, item, from, to) => {
     });
     const [m] = await probeAll([out]);
     if (!m || m.error) return { error: i18n.t('main.could_not_read_reversed_video') };
-    return { ...m, name: `${path.basename(item.path).replace(/\.[^.]+$/, '')} (reversed).mp4` };
+    return { ...m, name: `${path.basename(item.path).replace(/\.[^.]+$/, '')} (reversed)${path.extname(out)}` };
   } catch (e) {
     return e.canceled ? { canceled: true } : { error: e.message };
   } finally {
@@ -1604,8 +1639,8 @@ ipcMain.handle('detach:run', async (_e, item, from, to) => {
   const job = { canceled: false };
   detachJob = job;
   try {
-    const channels = item.channels || (await probe(item.path)).channels;
-    const out = await detach({ ...item, channels }, {
+    const source = item.channels && item.audioStream != null ? item : { ...item, ...await probe(item.path) };
+    const out = await detach(source, {
       from, to, cacheDir: mediaCacheDir(), ffmpegPath: require("./media/ffmpeg.cjs").ffmpegPath,
       isCanceled: () => job.canceled,
       onProgress: (fraction) => { if (win && !win.isDestroyed()) win.webContents.send('detach:progress', { path: item.path, fraction }); },
@@ -1648,21 +1683,10 @@ ipcMain.handle('enhance:cancel', () => { if (enhanceJob) enhanceJob.canceled = t
 // Freeze frame (context menu, item 12): grab one frame of a media file as a PNG still the
 // project can hold. Cached by file + time; the file lands in the media cache like other stills.
 ipcMain.handle('media:frameImage', async (_e, mediaPath, at) => {
-  const { execFile } = require('./system/childProcesses.cjs');
-  const { ffmpegPath } = require("./media/ffmpeg.cjs");
   try {
     if (!fs.existsSync(mediaPath)) return { error: i18n.t('main.media_file_not_found') };
-    const st = fs.statSync(mediaPath);
-    const key = require('crypto').createHash('sha1').update(`${mediaPath}|${st.size}|${st.mtimeMs}|frame|${Number(at).toFixed(6)}`).digest('hex').slice(0, 16);
-    const dir = mediaCacheDir();
-    fs.mkdirSync(dir, { recursive: true });
-    const out = path.join(dir, `${key}-frame.png`);
-    if (!fs.existsSync(out)) {
-      await new Promise((resolve, reject) => execFile(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-ss', String(Math.max(0, Number(at) || 0)), '-i', mediaPath, '-frames:v', '1', out], (e) => (e ? reject(e) : resolve())));
-    }
-    const [m] = await probeAll([out]);
-    if (!m || m.error) return { error: i18n.t('main.could_not_read_frozen_frame') };
-    return m;
+    return await require('./agents/editorMedia.cjs').runEditorMediaJob(
+      { action: 'frame', item: { path: mediaPath }, at }, { cacheDir: mediaCacheDir(), probeAll });
   } catch (e) {
     return { error: e.message };
   }
@@ -1782,10 +1806,26 @@ const agentRequests = new Map();
 const nativeRuns = new Map();
 const nativeOwners = new Set();
 const { TimelineCapture } = require('./agents/timelineCapture.cjs');
+const { frameMediaState } = require('./agents/agentFrames.cjs');
 const timelineCapture = new TimelineCapture({
   url: editorURL,
   development: !!editorDevURL,
   preload: path.join(__dirname, 'agents', 'framePreload.cjs'),
+  async prepareMedia(plan) {
+    const { versions, staleProxies } = plan.frameMedia || await frameMediaState(plan.project, plan.time_sec);
+    let project = plan.project;
+    if (staleProxies.length) {
+      const stale = new Set(staleProxies);
+      const media = await Promise.all(project.media.map(async item => {
+        if (!stale.has(item.id)) return item;
+        const current = { ...await probe(item.path), path: item.path };
+        const proxy = needsProxy(current) ? await makeProxy(current, mediaCacheDir()) : item.path;
+        return { ...item, proxy };
+      }));
+      project = { ...project, media };
+    }
+    return { ...plan, project, mediaVersions: versions };
+  },
   async prepare(plan) {
     await pluginManager.ready;
     const [pluginEffects, pluginTransitions, timelineTypes] = await Promise.all([
@@ -1945,14 +1985,15 @@ const editStyle = () => editStyleService ||= require('./media/editStyle.cjs').cr
   spawnDecoder: require('./export/framePipes.cjs').spawnDecoder,
   cacheDir: path.join(process.env.FVE_SMOKE || app.getPath('userData'), 'edit-style'),
   // Speech pacing of a reference, with the local speech model when it is installed.
-  transcribe: async (file, { seconds, signal }) => {
+  transcribe: async (file, { seconds, signal, media }) => {
+    const { audioStreamSpec } = require('./media/quality.cjs');
     const dir = whisperDir();
     if (!whisper.status(dir).installed) throw new Error('the local speech model is not installed (Settings › Voice).');
     const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'clipcraft-reference-speech-'));
     try {
       const wav = path.join(tmp, 'speech.wav');
       await new Promise((resolve, reject) => {
-        const p = require('./system/childProcesses.cjs').spawn(require('./media/ffmpeg.cjs').ffmpegPath, ['-hide_banner', '-v', 'error', '-y', '-i', file, '-t', String(seconds), '-vn', '-ac', '1', '-ar', '16000', wav], { windowsHide: true, stdio: 'ignore', signal });
+        const p = require('./system/childProcesses.cjs').spawn(require('./media/ffmpeg.cjs').ffmpegPath, ['-hide_banner', '-v', 'error', '-y', '-i', file, '-t', String(seconds), '-map', audioStreamSpec(0, media), '-vn', '-ac', '1', '-ar', '16000', wav], { windowsHide: true, stdio: 'ignore', signal });
         p.once('error', reject); p.once('close', code => code === 0 ? resolve() : reject(new Error('Could not read the reference audio.')));
       });
       // Segments keep their words: the timed transcript and the speech pacing both come from them.
@@ -2283,13 +2324,32 @@ const graphics = () => graphicsService ||= new (require('./graphics/service.cjs'
 });
 ipcMain.handle('agent:renderGraphic', (event, req = {}) => withAgentJob(event, req.requestId, async signal => {
   let last = 0;
-  const result = await graphics().render(req, { signal, sampleTimes: req.sample_times_sec, samples: req.renderer !== 'three' || req.samples !== false, onProgress: (done, total) => {
+  const cut = req.sample_window;
+  const sampleOffsets = new Map();
+  let sampleTimes = req.sample_times_sec;
+  if (cut && [cut.from, cut.to, cut.speed].every(Number.isFinite) && cut.from >= 0 && cut.to > cut.from && cut.speed > 0) {
+    // Pick frames the editor actually displays, including when playback skips source frames.
+    const fps = req.fps || 30;
+    const lastFrame = Math.max(0, Math.round(req.duration_sec * fps) - 1);
+    const lastTick = Math.max(0, Math.ceil((cut.to - cut.from) * fps / cut.speed - 1e-8) - 1);
+    sampleTimes = [0, .2, .4, .6, .8, 1].map(fraction => {
+      const tick = Math.round(lastTick * fraction);
+      const frame = Math.min(lastFrame, Math.floor(cut.from * fps + tick * cut.speed + 1e-8));
+      const time = Math.round(frame / fps * 1000) / 1000;
+      if (!sampleOffsets.has(time)) sampleOffsets.set(time, tick / fps);
+      return frame / fps;
+    });
+  }
+  const result = await graphics().render(req, { signal, sampleTimes, samples: req.renderer !== 'three' || req.samples !== false, onProgress: (done, total) => {
     const now = Date.now(); if ((now - last < 150 && done < total) || event.sender.isDestroyed()) return; last = now;
     event.sender.send('agent:graphicProgress', { requestId: req.requestId, done, total });
   } });
   const start = Number.isFinite(req.start_sec) ? req.start_sec : 0;
-  const frames = result.samples.map(sample => agentFrames.addRendered(event.sender.id, sample.bytes, { revision: req.revision, time_sec: start + sample.time_sec, render_time_sec: sample.time_sec, width: sample.width, height: sample.height,
-    label: `Graphic frame at ${sample.time_sec}s of the graphic (timeline ${Math.round((start + sample.time_sec) * 1000) / 1000}s), drawn over neutral grey: grey is transparent.` }));
+  const frames = result.samples.map(sample => {
+    const time = start + (sampleOffsets.get(sample.time_sec) ?? sample.time_sec);
+    return agentFrames.addRendered(event.sender.id, sample.bytes, { revision: req.revision, time_sec: time, render_time_sec: sample.time_sec, width: sample.width, height: sample.height,
+      label: `Graphic frame at ${sample.time_sec}s of the graphic (timeline ${Math.round(time * 1000) / 1000}s), drawn over neutral grey: grey is transparent.` });
+  });
   const { samples, media, ...rest } = result;
   return { ok: true, ...rest, media: { ...media, path: result.file }, frames };
 }));

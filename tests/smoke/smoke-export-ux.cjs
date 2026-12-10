@@ -26,6 +26,8 @@ module.exports=async(win,app,dir)=>{
   const { BrowserWindow } = require('electron');
   const captureWindow = BrowserWindow.getAllWindows().find(window => window !== win);
   assert.ok(captureWindow, 'the offscreen renderer stays available for the next cover');
+  check('offscreen capture exposes the host platform for local media URLs',
+    await captureWindow.webContents.executeJavaScript('window.api.platform') === process.platform);
   const grab = time => q('window.api.exportCoverFrame(' + JSON.stringify(p) + ',' + time + ')');
   const duplicate = await Promise.all([grab(0.37), grab(0.37)]);
   check('identical uncached cover requests share a frame and one poster publication',
@@ -33,6 +35,25 @@ module.exports=async(win,app,dir)=>{
     !duplicate[0].poster && !!duplicate[1].poster);
   check('new covers reuse the same offscreen window',
     BrowserWindow.getAllWindows().filter(window => window !== win).every(window => window === captureWindow));
+  // Replacing an active overlay in place must refresh both the immutable cover
+  // and the reused Chromium renderer, even if path, size and mtime stay fixed.
+  const logo = path.join(dir, 'cover-logo.bmp'), replacement = path.join(dir, 'replacement.bmp');
+  for (const [file, color] of [[logo, 'red'], [replacement, 'blue']]) {
+    execFileSync(ff.ffmpegPath, ['-v','error','-y','-f','lavfi','-i',`color=${color}:s=160x90`,'-frames:v','1',file]);
+    fs.utimesSync(file, 1700000000, 1700000000);
+  }
+  const coverProject = { ...p, id: 'changed-cover', width: 160, height: 90, media: [
+    {...media,id:'logo',path:logo,width:160,height:90},
+  ],videoClips:[{id:'g',gap:true,in:0,out:1}],overlayClips:[{id:'o',mediaId:'logo',in:0,out:1,start:0}],textClips:[] };
+  const coverAt = at => q('window.api.exportCoverFrame('+JSON.stringify(coverProject)+','+at+')');
+  const rgb = file => [...execFileSync(ff.ffmpegPath,['-v','error','-i',file,'-vf','scale=1:1,format=rgb24','-frames:v','1','-f','rawvideo','-'])];
+  const initial = await coverAt(.2);
+  check('the initial cover shows the red overlay', initial.ok && rgb(initial.path)[0] > 240);
+  assert.equal(fs.statSync(logo).size, fs.statSync(replacement).size);
+  fs.renameSync(replacement, logo);
+  const changed = await coverAt(.2), fresh = await coverAt(.3);
+  check('same-path replacement refreshes cached and uncached cover pixels and the project poster',
+    changed.ok && fresh.ok && initial.path !== changed.path && [changed.path, fresh.path, changed.poster].every(file => rgb(file)[2] > 240));
   const annotation = await q('(async()=>{const project=' + JSON.stringify(p) +
     ';const frame=await window.api.captureAnnotationFrame({...project,width:360,height:640,ratio:"9:16"},0.4);' +
     'return {width:frame.width,height:frame.height,size:frame.bytes.byteLength};})()');

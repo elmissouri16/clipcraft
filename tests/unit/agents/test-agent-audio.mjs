@@ -49,7 +49,7 @@ try {
   check('enhanced audio replaces original source', () => { near(enhanceSilence[0].start, 0); near(enhanceSilence[0].end, 2); });
   const shifted = { ...overlay, overlayClips: [piece('ov', 'music', { start: 2, speed: 2 })] };
   const shiftedWav = path.join(dir, 'shifted.wav'); await ff.renderTimelineAudio(shifted, shiftedWav, 'overlay');
-  check('overlay position and speed preserve timeline seconds', () => { const args = ff.buildTimelineAudioArgs(shifted, shiftedWav, 'overlay').join(' '); assert.match(args, /atempo=2/); assert.match(args, /adelay=2000/); });
+  check('overlay position and speed preserve timeline seconds', () => { const args = ff.buildTimelineAudioArgs(shifted, shiftedWav, 'overlay').join(' '); assert.match(args, /atempo=2/); assert.match(args, /adelay=32000S:all=1/); });
   const faded = { ...p, audioClips: [piece('fade', 'music', { start: 0, fadeIn: 2, fadeOut: 1 })] };
   const fadeWav = path.join(dir, 'fade.wav'); await ff.renderTimelineAudio(faded, fadeWav);
   const pcm = runFF(['-i', fadeWav, '-f', 'f32le', '-ac', '1', '-ar', '16000', '-']);

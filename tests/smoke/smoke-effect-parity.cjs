@@ -2,7 +2,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const {execFileSync}=require('node:child_process');
 module.exports=async(win,app,dir)=>{
  const q=code=>win.webContents.executeJavaScript(code),wait=ms=>new Promise(r=>setTimeout(r,ms));
- const until=async(code)=>{for(let i=0;i<400;i++){if(await q(code))return;await wait(50);}throw Error('Timeout: '+code);};
+ const until=async(code)=>{for(let i=0;i<400;i++){const value=await q(code);if(value)return value;await wait(50);}throw Error('Timeout: '+code);};
  const ff=require('../../electron/media/ffmpeg.cjs'),result={checks:[],measurements:[]};
  const check=(name,value)=>{assert.ok(value,name);result.checks.push(name);};
  const save=()=>fs.writeFileSync(path.join(dir,'result.json'),JSON.stringify(result,null,2));
@@ -26,32 +26,49 @@ module.exports=async(win,app,dir)=>{
   const crop={l:.125,t:.125,r:.25,b:.25};
   const picture={...base.videoClips[0],crop};
   const animatedPath=path.join(dir,'animated.gif');
-  execFileSync(ff.ffmpegPath,['-v','error','-y','-f','lavfi','-i','testsrc2=s=320x180:r=10:d=0.3',animatedPath]);
+  // The crop fills with red on frame zero and blue on later frames. Its surround stays black.
+  const boxes = ["red:enable='eq(n,0)'","blue:enable='gt(n,0)'"].map(color =>
+    "drawbox=x=40:y=22:w=200:h=114:t=fill:color="+color);
+  execFileSync(ff.ffmpegPath,['-v','error','-y','-f','lavfi','-i',['color=black:s=320x180:r=10:d=0.3',...boxes].join(','),animatedPath]);
   const animated={...await ff.probe(animatedPath),id:'m',path:animatedPath,name:'Animated'};
   await q(`(()=>{
     const prototype=WebGL2RenderingContext.prototype, upload=prototype.texImage2D;
-    window.previewImageUploads=0;
+    window.previewImageUploads={still:0,animation:0};
     prototype.texImage2D=function(...args){
       const image=args.at(-1);
-      if(image instanceof HTMLImageElement&&image.closest('.stage'))window.previewImageUploads++;
+      if(image instanceof HTMLImageElement&&image.closest('.stage'))window.previewImageUploads.still++;
+      if(image instanceof HTMLCanvasElement&&image.matches('.stage canvas.gif-frame'))window.previewImageUploads.animation++;
       return upload.apply(this,args);
     };
     window.restoreImageUploads=()=>{prototype.texImage2D=upload;};
   })()`);
   try {
-   for(const [label,project,selector,shader] of [
+   for(const [label,project,selector,isAnimation] of [
     ['main still',{...base,videoClips:[picture]},'.slot:not(.ov)',false],
     ['overlay still',{...base,overlayClips:[{...picture,id:'overlay',start:0,layer:0}]},'.slot.ov',false],
     ['animated image',{...base,media:[animated],videoClips:[picture]},'.slot:not(.ov)',true],
    ]){
-    await q('window.previewImageUploads=0;window.__fve.load('+JSON.stringify(project)+')');
+    await q('window.previewImageUploads={still:0,animation:0};window.__fve.load('+JSON.stringify(project)+')');
     const filename=path.basename(project.media[0].path);
-    await until(`[...document.querySelectorAll('.stage ${selector}')].some(s=>{
-      const c=s.querySelector('canvas.keyed'),img=s.querySelector('img');
-      return img.complete&&img.currentSrc.endsWith(${JSON.stringify('/'+filename)})&&s.style.visibility==='visible'&&c.style.display==='block'
-       &&c.width===200&&c.height===113&&c.getContext('2d').getImageData(100,56,1,1).data[3]>0;
-    })`);
-    check(label+' preserves crop geometry and upload path',Boolean(await q('window.previewImageUploads'))===shader);
+    for(const [time,channel] of isAnimation ? [[0,0],[.2,2],[0,0]] : [[0,null]]){
+     await q('window.__fve.seek('+time+')');
+     const samples=await until(`(()=>{
+       for(const slot of document.querySelectorAll('.stage ${selector}')){
+         const crop=slot.querySelector('canvas.keyed'),source=slot.querySelector('${isAnimation ? 'canvas.gif-frame' : 'img'}');
+         const url=source?.currentSrc || source?.dataset.src;
+         const ready=${isAnimation ? "source?.dataset.frameReady==='true'" : 'source?.complete && source.naturalWidth>0'};
+         if(!url || !ready || !new URL(url).pathname.endsWith(${JSON.stringify('/'+filename)})
+           || slot.style.visibility!=='visible' || crop.style.display!=='block' || crop.width!==200 || crop.height!==113) continue;
+         const ctx=crop.getContext('2d'),channel=${channel};
+         const pixels=[[4,4],[100,56],[195,108]].map(([x,y])=>Array.from(ctx.getImageData(x,y,1,1).data));
+         if(pixels.every(p=>p[3]===255 && (channel===null || p[channel]>180 && p[1]<60 && p[2-channel]<60))) return pixels;
+       }
+     })()`);
+     if(isAnimation)result.measurements.push({gifCropTime:time,rgba:samples});
+    }
+    const uploads=await q('window.previewImageUploads');
+    check(label+' preserves crop geometry and upload path',uploads.still===0 && (uploads.animation>0)===isAnimation);
+    if(isAnimation)result.checks.push('paused GIF crop seeks to the blue frame and back to the red frame');
    }
   } finally { await q('window.restoreImageUploads()'); }
   const exportNow=async()=>{await q('window.__fve.exportNow()');check('app export completes',await q('!!document.querySelector(".modal-icon.ok")'));await q('[...document.querySelectorAll(".modal-backdrop button")].find(b=>b.textContent.trim()==="OK")?.click()');};

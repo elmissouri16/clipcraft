@@ -33,7 +33,53 @@ const { ffmpegPath, probe } = require('../../../electron/media/ffmpeg.cjs');
     const info = await probe(file);
     assert.deepEqual([info.type, info.width, info.height, info.orientation], ['image', ...size, orientation], `EXIF orientation ${orientation}`);
   }
+  // Four different corners distinguish rotations from mirrored transposes.
+  const quadrant = fs.readFileSync(make('corners.png', 'color=red:s=16x8,drawbox=8:0:8:4:lime:fill,drawbox=0:4:8:4:blue:fill,drawbox=8:4:8:4:yellow:fill'));
+  const { pictureInput } = require('../../../electron/media/ffmpeg.cjs');
+  const { refreshMediaSizes } = require('../../../electron/project/projectfile.cjs');
+  const arrangements = ['RGBY','GRYB','YBGR','BYRG','RBGY','BRYG','YGBR','GYRB'];
+  for (const [i, expected] of arrangements.entries()) {
+    const orientation = i + 1, file = path.join(dir, `photo-${orientation}.png`);
+    const tiff = exif(orientation).subarray(10);
+    const chunk = Buffer.alloc(12 + tiff.length);
+    chunk.writeUInt32BE(tiff.length); chunk.write('eXIf', 4); tiff.copy(chunk, 8);
+    chunk.writeUInt32BE(require('node:zlib').crc32(chunk.subarray(4, -4)), chunk.length - 4);
+    fs.writeFileSync(file, Buffer.concat([quadrant.subarray(0, 33), chunk, quadrant.subarray(33)]));
+    const info = await probe(file);
+    assert.deepEqual([info.orientation, info.width, info.height], [orientation, ...(orientation < 5 ? [16,8] : [8,16])]);
+    const { args, pre } = pictureInput({ ...info, path: file }, 10, 0, 1, 1);
+    const pixels = execFileSync(ffmpegPath, ['-v','error',...args,'-vf',`${pre},scale=2:2:flags=neighbor`,'-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','-']);
+    const colors = [0,3,6,9].map(k => pixels[k] > 150 ? pixels[k + 1] > 150 ? 'Y' : 'R' : pixels[k + 1] > 150 ? 'G' : 'B');
+    assert.equal(colors.join(''), expected, `PNG orientation ${orientation} reaches the encoder`);
+    if (orientation === 6) {
+      const media = { type: 'image', path: file, width: 16, height: 8, orientation: 1, imageThumb: 'old.png' };
+      assert.ok(await refreshMediaSizes({ media: [media] }, probe));
+      assert.deepEqual([media.width, media.height, media.orientation, media.imageThumb], [8,16,6,undefined]);
+      assert.equal(await refreshMediaSizes({ media: [media] }, probe), false);
+    }
+  }
   const { buildExportArgs } = require('../../../electron/media/ffmpeg.cjs');
+  // WebP's TIFF metadata can be exposed by FFprobe even while both picture
+  // decoders display the stored landscape raster. Exercise both EXIF layouts.
+  const webp = fs.readFileSync(make('wide.webp', 'color=red:s=16x8'));
+  const vp8x = Buffer.from('565038580a000000080000000f0000070000', 'hex');
+  for (const prefixed of [false, true]) {
+    const tiff = exif(6).subarray(prefixed ? 4 : 10);
+    const chunk = Buffer.alloc(8 + tiff.length);
+    chunk.write('EXIF'); chunk.writeUInt32LE(tiff.length, 4); tiff.copy(chunk, 8);
+    for (const leading of [false, true]) {
+      const file = path.join(dir, `geometry-${prefixed}-${leading}.webp`);
+      const chunks = leading ? [chunk,webp.subarray(12)] : [webp.subarray(12),chunk];
+      const image = Buffer.concat([webp.subarray(0,12), vp8x, ...chunks]);
+      image.writeUInt32LE(image.length - 8, 4); fs.writeFileSync(file, image);
+      const info = await probe(file);
+      assert.deepEqual([info.width,info.height,info.orientation], [16,8,1]);
+      const media = { ...info, path:file, width:8, height:16, orientation:6 };
+      assert.ok(await refreshMediaSizes({media:[media]}, probe));
+      assert.deepEqual([media.width,media.height,media.orientation], [16,8,1]);
+      assert.equal(await refreshMediaSizes({media:[media]}, probe), false);
+    }
+  }
   const photo = path.join(dir, 'photo-6.jpg'), out = path.join(dir, 'photo.mp4');
   const project = { width: 640, height: 360, fps: 10, background: '#000000', media: [{ id: 'p', path: photo, ...(await probe(photo)) }], videoClips: [{ id: 'c', mediaId: 'p', in: 0, out: 1, transform: { scale: 0.9 } }], overlayClips: [], audioClips: [], textClips: [] };
   execFileSync(ffmpegPath, buildExportArgs(project, out, { encoder: 'libx264' }).args.filter((a) => a !== '-progress' && a !== 'pipe:1'), { stdio: ['ignore', 'ignore', 'pipe'] });

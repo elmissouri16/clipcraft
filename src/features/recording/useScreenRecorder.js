@@ -42,7 +42,7 @@ export function fileRecorder(stream, kind, bitrate) {
   };
 }
 
-export function useScreenRecorder(onDone) {
+export function useScreenRecorder(onDone, projectStamp) {
   // phase: 'idle' | 'countdown' | 'recording' | 'saving'
   const [state, setState] = useState({ phase: 'idle', count: 0, seconds: 0, paused: false, error: '' });
   const live = useRef(null);
@@ -81,7 +81,7 @@ export function useScreenRecorder(onDone) {
       cleanup();
       const bad = [screen, camera].find((x) => x && x.error), cut = [screen, camera].find((x) => x && x.writeError);
       setState({ phase: 'idle', count: 0, seconds: 0, paused: false, error: bad ? bad.error : cut ? t('record.part_of_recording_not_saved', { error: cut.writeError }) : '' });
-      if (screen && !screen.error) doneRef.current({ screen, camera: camera && !camera.error ? camera : null, camShape: l.camShape, camStyle: l.camStyle, camGeom: l.camGeom }, l.at);
+      if (screen && !screen.error) doneRef.current({ screen, camera: camera && !camera.error ? camera : null, camShape: l.camShape, camStyle: l.camStyle, camGeom: l.camGeom }, l.at, l.still);
     } catch (e) {
       cleanup();
       setState({ phase: 'idle', count: 0, seconds: 0, paused: false, error: e.message });
@@ -109,7 +109,7 @@ export function useScreenRecorder(onDone) {
   const start = useCallback(async (opts) => {
     if (live.current) return;
     setState({ phase: 'countdown', count: 3, seconds: 0, paused: false, error: '' });
-    const l = { streams: [], recorders: [], offs: [], at: opts.at || 0, acc: 0, paused: false, camShape: opts.camShape, sourceId: opts.sourceId,
+    const l = { streams: [], recorders: [], offs: [], still: projectStamp(), at: opts.at || 0, acc: 0, paused: false, camShape: opts.camShape, sourceId: opts.sourceId,
       camStyle: { stroke: opts.camStroke || 0, strokeColor: opts.camStrokeColor || '#ffffff', glow: opts.camGlow || 0, glowColor: opts.camGlowColor || '#825cfb' } };
     live.current = l;
     // Cancelled while a permission prompt was open: the cleanup has run, and access granted after it
@@ -178,7 +178,7 @@ export function useScreenRecorder(onDone) {
       const msg = e.name === 'NotAllowedError' ? t('record.recording_not_allowed') : e.message;
       setState({ phase: 'idle', count: 0, seconds: 0, paused: false, error: msg });
     }
-  }, [stop, togglePause]);
+  }, [stop, togglePause, projectStamp]);
 
   useEffect(() => () => { if (live.current) stop(); }, [stop]);
 

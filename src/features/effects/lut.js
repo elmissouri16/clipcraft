@@ -27,6 +27,11 @@ const packRefs=new Map();let packGeneration=0,watchingPacks=false;
 function watchPacks(){if(watchingPacks)return;watchingPacks=true;window.api?.onPluginsChanged?.(()=>{packGeneration++;for(const [key,ref] of packRefs){cache.delete(key);loadLut(ref);}listeners.forEach(fn=>fn());});}
 export const onLutLoaded = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 
+// Each folder export owns fresh staging paths which cease to exist on publication.
+export function releaseBundleLuts(paths) {
+  for (const [, file] of paths) cache.delete(lutKey({ path: file }));
+}
+
 // The LUT if it is loaded (synchronous, for the draw loops), else null.
 export function getLut(ref) {
   const v = cache.get(lutKey(ref));
@@ -39,12 +44,14 @@ export function getLut(ref) {
 const byPath = (ref) => !!ref?.path && !ref?.bundled && !ref?.pluginDigest;
 
 // Loads (once) and returns the LUT, or { error }. reread: read a path LUT again (the user picked or
-// imported it again); check: read it again if its file changed since it was loaded (before an export).
+// imported it again); check: refresh it if the file changed since it was loaded.
 export async function loadLut(ref, { reread = false, check = false } = {}) {
   const key = lutKey(ref);
   if (key && byPath(ref) && (reread || check)) {
-    const v = cache.get(key);
-    if (v && !v.then && (reread || !v.stamp || (await window.api.lutStamp?.(ref)) !== v.stamp) && cache.get(key) === v) cache.delete(key);
+    // A document can reopen while the previous document's read is in flight.
+    const pending = cache.get(key);
+    const v = pending?.then ? await pending : pending;
+    if (v && cache.get(key) === v && (reread || !v.stamp || (await window.api.lutStamp?.(ref)) !== v.stamp) && cache.get(key) === v) cache.delete(key);
   }
   return loadCached(ref);
 }
@@ -72,14 +79,22 @@ function loadCached(ref) {
   return p;
 }
 
-// Every LUT a project uses, loaded (before an export).
-export async function loadProjectLuts(project,{strict=false}={}) {
+// Opened documents check their user LUTs. Exports also require every LUT to load.
+export async function loadProjectLuts(project,{strict=false,checkFiles=false}={}) {
   const clips = [...project.videoClips, ...(project.overlayClips || [])].filter(c=>!c.disabled&&!c.gap);
   const refs = [
     ...clips.filter((c) => lutOn(c.grade?.lut)).map((c) => c.grade.lut.ref),
     ...clips.filter(c=>(c.filterIntensity??100)>0).map(c=>packFilterLutRef(c.filter)||(typeof c.filter==='string'&&c.filter.startsWith('lut:')?{bundled:c.filter.slice(4)}:null)).filter(Boolean),
     ...(project.effectClips||[]).filter(c=>!c.disabled&&c.strength!==0&&typeof c.fx==='string'&&c.fx.startsWith('filter:')).map(c=>packFilterLutRef(c.fx.slice(7))||(c.fx.startsWith('filter:lut:')?{bundled:c.fx.slice(11)}:null)).filter(Boolean),
   ];
-  if(strict)for(const ref of refs)if(ref?.pluginDigest)cache.delete(lutKey(ref));
-  const values=await Promise.all(refs.map(ref=>loadLut(ref,{check:strict})));if(strict&&values.some(v=>v.error))throw Error('LUTs need attention before export: '+values.filter(v=>v.error).map(v=>v.error).join('; '));return values;
+  const loads = new Map();
+  for (const ref of refs) {
+    const key = lutKey(ref);
+    if (loads.has(key)) continue;
+    if (strict && ref.pluginDigest) cache.delete(key);
+    loads.set(key, loadLut(ref, { check: strict || checkFiles }));
+  }
+  const values = await Promise.all(refs.map(ref => loads.get(lutKey(ref))));
+  if (strict && values.some(v => v.error)) throw Error('LUTs need attention before export: ' + values.filter(v => v.error).map(v => v.error).join('; '));
+  return values;
 }

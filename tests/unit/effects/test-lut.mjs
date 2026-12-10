@@ -22,6 +22,15 @@ const from1d = parseCube(inv1d);
 assert.equal(from1d.size, 17); assert.equal(from1d.from1d, true);
 assert.equal(from1d.data[0], 255, '1D curve start applies (r=0 -> inverted 255)');
 assert.equal(from1d.data[16 * 4], 0, '1D curve end applies (r=16 -> inverted 0)');
+// A custom domain indexes the table independently per channel. It must never rescale the output.
+const domain = 'DOMAIN_MIN 0.25 -0.1 0.4\nDOMAIN_MAX 0.75 1.1 0.8\n';
+for (const text of [cube3d(2, () => '0.25 0.5 0.75'), 'LUT_1D_SIZE 2\n0.25 0.5 0.75\n0.25 0.5 0.75']) {
+  const lut = parseCube(domain + text);
+  assert.deepEqual(lut.domainMin, [0.25, -0.1, 0.4]);
+  assert.deepEqual(lut.domainMax, [0.75, 1.1, 0.8]);
+  assert.deepEqual([...lut.data.subarray(0, 4)], [64, 128, 191, 255]);
+}
+assert.throws(() => parseCube('DOMAIN_MAX 0 1 1\n' + inv1d), /domain/);
 // Invalid files fail with clear errors.
 assert.throws(() => parseCube('TITLE "x"\n0 0 0\n'), /no LUT_3D_SIZE/);
 assert.throws(() => parseCube('LUT_3D_SIZE 17\n0 0 0\n'), /incomplete/);

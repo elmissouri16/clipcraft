@@ -10,9 +10,9 @@
 //   transition overlap is refused with nothing changed.
 // Usage: node tests/unit/editor/test-timeline-edit-sync.mjs
 import assert from 'node:assert/strict';
-import { cutRanges, historyReducer, linkPairBatch, normalizeProject, trimActions, videoLayout } from '../../../src/state/store.js';
+import { clipEffectTime, cutRanges, historyReducer, linkPairBatch, normalizeProject, trimActions, videoLayout } from '../../../src/state/store.js';
 import { audioGain } from '../../../src/features/audio/fades.js';
-import { stateAt } from '../../../src/features/timeline/anim.js';
+import { KEY_EASINGS, stateAt } from '../../../src/features/timeline/anim.js';
 import { forwardWindow, reverseEase, reverseUpdates, unreverseUpdates } from '../../../src/features/timeline/reverse.js';
 import { pinOffsetAt } from '../../../src/features/timeline/track.js';
 
@@ -338,4 +338,106 @@ const media = [{ id: 'm', type: 'video', duration: 60, hasAudio: true }, { id: '
   close(audioGain(right, 5, 6), audioGain(clip, 5, 7), 'right drag keeps the fade out');
 }
 
+{
+  const m = { id: 'm', type: 'video', duration: 20 }, reversed = { ...m, id: 'r', duration: 6 };
+  const original = { id: 'c', mediaId: m.id, in: 3, out: 9, keyframes: { x: [
+    { t: 3, v: .1 }, { t: 5, v: .8 }, { t: 9, v: .4 },
+  ] }, volumeKeys: [{ t: 0, v: .2 }, { t: 12, v: .8 }] };
+  const p = normalizeProject({ media: [m, reversed], videoClips: [original] });
+  for (const ease of ['in', 'out', 'inout', 'spring', 'back', 'continuous', 'snapIn', 'overshoot']) {
+    const clip = { ...original, keyframes: { x: original.keyframes.x.map((k, i) => i ? { ...k, e: ease } : k) } };
+    const r = { ...clip, ...reverseUpdates(p, 'video', clip, reversed).at(-1).patch };
+    for (const t of [0, .3, 1.5, 2.8, 4, 5.7, 6]) {
+      assert.ok(Math.abs(stateAt(clip, t, 6).transform.x - stateAt(r, 6 - t, 6).transform.x) < 1e-5, 'mirrored ' + ease);
+    }
+    const saved = JSON.parse(JSON.stringify(r));
+    const back = unreverseUpdates(p, 'video', saved).at(-1).patch;
+    assert.deepEqual(back.keyframes, clip.keyframes);
+    assert.deepEqual(back.volumeKeys, clip.volumeKeys);
+  }
+  const rev = { ...original, ...reverseUpdates(p, 'video', original, reversed).at(-1).patch };
+  const edited = { ...rev, keyframes: { x: [{ t: 2, v: .7 }] }, track: { points: [{ t: 1, x: .2, y: .3 }] }, volumeKeys: [] };
+  const back = unreverseUpdates(p, 'video', edited).at(-1).patch;
+  assert.deepEqual(back.keyframes.x, [{ t: 7, v: .7 }]);
+  assert.deepEqual(back.track.points, [{ t: 8, x: .2, y: .3 }]);
+  assert.deepEqual(back.volumeKeys, []);
+  const gain = unreverseUpdates(p, 'video', { ...rev, volumeKeys: [{ t: 2, v: .9 }] }).at(-1).patch;
+  assert.ok(gain.volumeKeys.some(k => k.t === 7 && k.v === .9));
+  // The previous renderer flattened 'in' on reverse. Its unchanged full-window save still restores the original ease.
+  const oldOriginal = { keyframes: { x: [{ t: 3, v: .1 }, { t: 9, v: .4, e: 'in' }] } };
+  const oldSave = { ...rev, reversed: { mediaId: 'm', in: 3, out: 9, original: oldOriginal },
+    keyframes: { x: [{ t: 0, v: .4 }, { t: 6, v: .1 }] } };
+  assert.deepEqual(unreverseUpdates(p, 'video', oldSave).at(-1).patch.keyframes, oldOriginal.keyframes);
+}
+
+for (const track of ['video', 'overlay']) for (const magnet of [false, true]) {
+  const clip = { id: 'clip', mediaId: 'm', in: 1, out: 13, speed: 2,
+    effects: ['grain'], anim: { in: { type: 'fade_in', duration: 2 } } };
+  const p = normalizeProject({ media, magnet: { [track]: magnet },
+    videoClips: track === 'video' ? [clip] : [], overlayClips: track === 'overlay' ? [{ ...clip, start: 0 }] : [] });
+  const apply = delta => R(start(p), { type: 'trimClip', track, id: clip.id, edge: 'left', delta })
+    .present[track === 'video' ? 'videoClips' : 'overlayClips'].find(c => c.id === 'clip');
+  for (const head of [.5, 2.5]) {
+    const kept = apply(head);
+    for (const t of [0, .25, 1]) {
+      close(stateAt(kept, t, 6 - head).opacity, stateAt(clip, head + t, 6).opacity, 'trim preserves fade phase');
+      close(clipEffectTime(kept, t), clipEffectTime(clip, head + t), 'trim preserves clip effect clock');
+    }
+  }
+}
+
+// A later handle gesture can expose the original authored edges again after a save.
+for (const anim of [{ in: { type: 'fade_in', duration: 1 }, out: { type: 'fade_out', duration: 1 } },
+  { combo: { type: 'kenburns' } }]) {
+  const picture = { id: 'pic', mediaId: 'm', start: 3, in: 4, out: 16, speed: 2, anim,
+    effects: ['grain'], effectTimeOffset: .4, pin: { to: 'tracker', anchorOffset: .3 } };
+  const tracker = { id: 'tracker', mediaId: 'm', in: 0, out: 20, track: { points: [
+    { t: 0, x: .2, y: .3 }, { t: 20, x: .6, y: .4 },
+  ] } };
+  const original = normalizeProject({ media, videoClips: [tracker], overlayClips: [picture], magnet: { overlay: false } });
+  const trim = (p, edge, delta) => R(start(p), { type: 'trimClip', track: 'overlay', id: 'pic', edge, delta }).present;
+  const partial = trim(trim(original, 'left', 2), 'right', 1.5);
+  const reload = normalizeProject(JSON.parse(JSON.stringify(partial)));
+  const headExposed = trim(reload, 'left', -1.75);
+  const endExposed = trim(trim(headExposed, 'right', -1.5), 'left', -.25);
+  for (const p of [headExposed, endExposed]) {
+    const c = p.overlayClips[0], offset = (c.in - picture.in) / picture.speed;
+    const length = (c.out - c.in) / c.speed;
+    for (const t of [0, .25, length / 2, length - .25, length]) {
+      const actual = stateAt(c, t, length), expected = stateAt(picture, t + offset, 6);
+      close(actual.opacity, expected.opacity, 're-exposed fade');
+      close(actual.transform.scale, expected.transform.scale, 're-exposed combo');
+      close(clipEffectTime(c, t), clipEffectTime(picture, t + offset), 're-exposed effect');
+      close(c.start + c.pin.anchorOffset, picture.start + picture.pin.anchorOffset, 're-exposed anchor');
+    }
+  }
+  assert.deepEqual(endExposed.overlayClips[0].anim, picture.anim);
+  assert.equal(endExposed.overlayClips[0].handleTiming, undefined);
+  const changed = R(start(partial), { type: 'update', track: 'overlay', id: 'pic', patch: {
+    anim: { in: { type: 'zoom_in', duration: 2 } }, effectTimeOffset: 9, pin: { to: 'tracker', anchorOffset: 1 },
+  } }).present;
+  const authoredAgain = trim(changed, 'left', -1).overlayClips[0];
+  assert.deepEqual(authoredAgain.anim, { in: { type: 'zoom_in', duration: 2 } });
+  assert.equal(authoredAgain.effectTimeOffset, 9);
+  assert.equal(authoredAgain.pin.anchorOffset, 1);
+  const extended = trim(original, 'right', -.5).overlayClips[0];
+  assert.deepEqual(extended.anim, picture.anim, 'first outward trim uses the longer authored duration');
+  assert.equal(extended.handleTiming, undefined);
+}
+assert.ok(!KEY_EASINGS.includes('reverseSpring') && !KEY_EASINGS.includes('reverseBack'));
+
+{
+  const clip = { id: 'sound', mediaId: 's', start: 0, in: 0, out: 8, speed: 2, fadeIn: .5, fadeOut: 1 };
+  const p = { ...normalizeProject({}), media, audioClips: [clip] };
+  const trim = (edge, delta) => ({ type: 'trimClip', track: 'audio', id: clip.id, edge, delta });
+  const hidden = R(start(p), trim('left', .75), trim('right', 1.25)).present;
+  assert.deepEqual([hidden.audioClips[0].fadeIn, hidden.audioClips[0].fadeOut], [0, 0]);
+  const saved = start(normalizeProject(JSON.parse(JSON.stringify(hidden))));
+  const restored = R(saved, trim('right', -1.25), trim('left', -.75)).present.audioClips[0];
+  for (const t of [0, .25, 1, 3.75, 4]) close(audioGain(restored, t, 4), audioGain(clip, t, 4), 'restored fade');
+  const changed = R(saved, { type: 'update', track: 'audio', id: clip.id, patch: { fadeIn: 0 } },
+    trim('left', -.75), trim('right', -1.25)).present.audioClips[0];
+  assert.equal(changed.fadeIn, 0);
+  assert.equal(changed.fadeOut, 1);
+}
 console.log('timeline edit sync OK');

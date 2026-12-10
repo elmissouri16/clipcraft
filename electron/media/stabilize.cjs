@@ -4,11 +4,13 @@
 // clip's range only, full quality), cached by file, range and level, that the clip then plays; the original
 // stays untouched, so turning stabilization off gives the clip its original back.
 const crypto = require('crypto');
+const { videoStreamSpec, audioStreamSpec, mayHaveAlpha, alphaDecoderArgs, sourceKey } = require('./quality.cjs');
 // Temporary names carry this process's tag: two running instances never write the same partial file.
 const PART_TAG = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('../system/childProcesses.cjs');
+const { prepareStabilizationMotions } = require('./stabilizationMotions.cjs');
 const { t } = require('../system/i18n.cjs');
 
 // smoothing: frames averaged on each side for the camera path (more = steadier, more zoom); shakiness / accuracy
@@ -33,8 +35,8 @@ const num = (v) => Number(v.toFixed(3)).toString();
 
 function outFile(item, from, to, level, cacheDir) {
   const st = fs.statSync(item.path);
-  const key = crypto.createHash('sha1').update(`${item.path}|${st.size}|${st.mtimeMs}|stab2|${num(from)}|${num(to)}|${level}`).digest('hex').slice(0, 16);
-  return path.join(cacheDir, `${key}-stab.mp4`);
+  const key = sourceKey(item, st, `stab2|${num(from)}|${num(to)}|${level}`);
+  return path.join(cacheDir, `${key}-stab.${mayHaveAlpha(item) ? 'mov' : 'mp4'}`);
 }
 
 // Runs FFmpeg in `cwd`; onTime(seconds done) from its progress output; isCanceled() stops it.
@@ -73,27 +75,41 @@ async function stabilize(item, { from = 0, to, level = 'recommended', cacheDir, 
   const b = Math.min(to ?? item.duration, item.duration || Infinity);
   const len = Math.max(0.1, b - a);
   fs.mkdirSync(cacheDir, { recursive: true });
+  if (!item.pixFmt || ['vp8', 'vp9'].includes(item.vcodec) && item.hasAlpha === undefined) {
+    item = { ...item, ...await require('./ffmpeg.cjs').probe(item.path) };
+  }
   const out = outFile(item, a, b, level, cacheDir);
   if (fs.existsSync(out)) return out;
   // vid.stab's file options take plain names (a Windows path with "C:" would need filter escaping): FFmpeg runs in
   // the cache folder and the motion file has a simple name there.
-  const trf = `${path.basename(out, '.mp4')}.${PART_TAG}.trf`;
-  const part = `${path.basename(out, '.mp4')}.${PART_TAG}.part.mp4`;
+  const ext = path.extname(out), stem = path.basename(out, ext);
+  const trf = `${stem}.${PART_TAG}.trf`;
+  const part = `${stem}.${PART_TAG}.part${ext}`;
   const sdr = toSdr(item);
-  const input = ['-ss', num(a), '-t', num(len), '-i', item.path];
+  const input = ['-ss', num(a), '-t', num(len), ...alphaDecoderArgs(item), '-i', item.path];
+  const alpha = mayHaveAlpha(item);
+  const color = sdr ? sdr.replace(/^,/, '') + ',' : '';
   try {
-    await run(ffmpegPath, [...input, '-an', '-vf', `${sdr ? `${sdr.replace(/^,/, '')},` : ''}vidstabdetect=shakiness=${L.shakiness}:accuracy=${L.accuracy}:result=${trf}`,
+    await run(ffmpegPath, [...input, '-map', videoStreamSpec(0, item), '-an', '-vf', `${sdr ? `${sdr.replace(/^,/, '')},` : ''}vidstabdetect=shakiness=${L.shakiness}:accuracy=${L.accuracy}:result=${trf}`,
       '-f', 'null', '-'], cacheDir, (t) => onProgress(Math.min(0.5, (t / len) * 0.5)), isCanceled);
-    await run(ffmpegPath, [...input, '-map', '0:v:0', '-map', '0:a:0?',
-      '-vf', `${sdr ? `${sdr.replace(/^,/, '')},` : ''}vidstabtransform=input=${trf}:smoothing=${L.smoothing}:optzoom=${L.optzoom ?? 1}:zoom=${L.zoom}:interpol=bicubic,unsharp=5:5:0.6:3:3:0.3,crop=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p`,
+    const motionFile = await prepareStabilizationMotions(path.join(cacheDir, trf), path.join(cacheDir, trf + '.txt'), isCanceled);
+    const transform = `vidstabtransform=input=${path.basename(motionFile)}:smoothing=${L.smoothing}:optzoom=${L.optzoom ?? 1}:zoom=${L.zoom}:interpol=bicubic`;
+    const sharpen = 'unsharp=5:5:0.6:3:3:0.3';
+    // vid.stab operates on color only. Move the original matte by the same measured camera path.
+    const filters = alpha
+      ? `format=${sdr ? 'yuva444p16le' : 'rgba'},split[p][a];[p]${color}format=yuv444p,${transform},${sharpen}[color];[a]format=rgba,alphaextract,${transform},format=gray[mask];[color][mask]alphamerge,format=argb`
+      : `${color}${transform},${sharpen},crop=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p`;
+    await run(ffmpegPath, [...input, '-map', videoStreamSpec(0, item), '-map', audioStreamSpec(0, item) + '?',
+      '-vf', filters,
       ...(sdr ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'] : []),
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-y', part],
+      ...(alpha ? ['-c:v', 'qtrle'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17']), '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-y', part],
     cacheDir, (t) => onProgress(Math.min(0.99, 0.5 + (t / len) * 0.5)), isCanceled);
     fs.renameSync(path.join(cacheDir, part), out);
     onProgress(1);
     return out;
   } finally {
     fs.rmSync(path.join(cacheDir, trf), { force: true });
+    fs.rmSync(path.join(cacheDir, trf + '.txt'), { force: true });
     fs.rmSync(path.join(cacheDir, part), { force: true });
   }
 }

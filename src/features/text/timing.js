@@ -43,6 +43,21 @@ export function editWordTiming(clip, patch) {
   return patch;
 }
 
+// A subtitle preset's entrance and exit share the cue. Leave at least one frame at
+// full visibility when fitting them to a short cue. Explicit inspector edits keep their durations.
+export function fitSubtitlePreset(patch, duration, fps) {
+  if (!patch?.template) return patch;
+  const length = slot => slot?.id && slot.id !== 'none' ? Math.max(0, slot.dur || 0) : 0;
+  const total = length(patch.animIn) + length(patch.animOut);
+  const available = Math.max(0, duration - 1 / (fps > 0 ? fps : 30));
+  if (total <= available) return patch;
+  const fitted = { ...patch };
+  for (const key of ['animIn', 'animOut']) {
+    if (length(patch[key])) fitted[key] = { ...patch[key], dur: patch[key].dur * available / total };
+  }
+  return fitted;
+}
+
 export function wordDisplayMinimum(fps = 30) {
   return Math.max(.08, 2 / (fps > 0 ? fps : 30));
 }

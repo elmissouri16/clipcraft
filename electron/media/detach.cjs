@@ -4,6 +4,7 @@
 // in sync). Extraction is a plain stream render — no memory-hungry filters — so there is
 // no length cap like Reverse has. Results are cached by file + range, like reverse.cjs.
 const crypto = require('crypto');
+const { audioStreamSpec, sourceKey } = require('./quality.cjs');
 // Temporary names carry this process's tag: two running instances never write the same partial file.
 const PART_TAG = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 const fs = require('fs');
@@ -18,7 +19,7 @@ const RATE = 48000;
 
 function outFile(item, from, to, cacheDir) {
   const st = fs.statSync(item.path);
-  const key = crypto.createHash('sha1').update(`${item.path}|${st.size}|${st.mtimeMs}|detach4|${item.channels || 0}|${exact(from)}|${exact(to)}`).digest('hex').slice(0, 16);
+  const key = sourceKey(item, st, `detach4|${item.channels || 0}|${exact(from)}|${exact(to)}`);
   return path.join(cacheDir, `${key}-detach.wav`);
 }
 
@@ -63,7 +64,7 @@ async function detach(item, { from = 0, to, cacheDir, ffmpegPath, onProgress = (
   const samples = Math.ceil(len * RATE - 1e-6);
   const pan = item.channels === 1 ? 'pan=stereo|c0=c0|c1=c0,' : '';
   const args = ['-ss', exact(a), '-t', exact(len), '-i', item.path,
-    '-map', '0:a:0', '-vn', '-af', `${pan}aresample=${RATE}:async=1:min_hard_comp=0.1:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}`,
+    '-map', audioStreamSpec(0, item), '-vn', '-af', `${pan}aresample=${RATE}:async=1:min_hard_comp=0.1:first_pts=0,apad=whole_len=${samples},atrim=end_sample=${samples}`,
     '-c:a', 'pcm_s16le', '-ar', String(RATE), '-ac', '2', '-y', part];
   try {
     await run(ffmpegPath, args, cacheDir, (t) => onProgress(Math.min(0.99, t / len)), isCanceled);

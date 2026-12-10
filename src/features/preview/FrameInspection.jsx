@@ -5,7 +5,7 @@ import React,{useEffect,useState} from 'react';
 import Preview from './components/Preview.jsx';
 import {fontsReady} from "../text/fonts.js";
 import {loadProjectLuts} from "../effects/lut.js";
-import {projectDuration,setPlaybackQuality,renderable} from "../../state/store.js";
+import {projectDuration,setPlaybackQuality,renderable,toFileUrl} from "../../state/store.js";
 import "../../styles/frameInspection.css";
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
@@ -45,12 +45,12 @@ export default function FrameInspection(){
       const end=performance.now()+15000;
       // Visible picture elements must have decoded the requested frame.
       while(true){
-        const media=[...document.querySelectorAll('.stage video,.stage img')].filter(el=>{
-          const slot=el.closest('.slot');return slot?.style.visibility==='visible' && getComputedStyle(el).display!=='none' && !!(el.currentSrc||el.src);
+        const media=[...document.querySelectorAll('.stage video,.stage img,.stage .gif-frame')].filter(el=>{
+          const slot=el.closest('.slot');return slot?.style.visibility==='visible' && getComputedStyle(el).display!=='none' && !!(el.currentSrc||el.src||el.dataset.src);
         });
-        const failed=media.find(el=>el.error || (el.tagName==='IMG'&&el.complete&&!el.naturalWidth));
+        const failed=media.find(el=>el.error || el.dataset.renderError || (el.tagName==='IMG'&&el.complete&&!el.naturalWidth));
         if(failed)throw new Error('A visible media source could not be decoded.');
-        const ready=media.every(el=>el.tagName==='IMG'?el.complete&&el.naturalWidth:el.readyState>=2&&!el.seeking&&(!job.strict||!el.dataset.frameExpectedTime||Math.abs(el.currentTime-Number(el.dataset.frameExpectedTime))<=0.015));
+        const ready=media.every(el=>el.classList.contains('gif-frame') ? el.dataset.frameReady==='true' : el.tagName==='IMG'?el.complete&&el.naturalWidth:el.readyState>=2&&!el.seeking&&(!job.strict||!el.dataset.frameExpectedTime||Math.abs(el.currentTime-Number(el.dataset.frameExpectedTime))<=0.015));
         if(ready)break;
         if(performance.now()>end)throw new Error('Timed out decoding a frame for visual inspection.');
         if(canceled)return;await wait(30);
@@ -60,7 +60,8 @@ export default function FrameInspection(){
     })().catch(error=>!canceled&&window.frameInspection.ready(error.message,job.sequence));
     return()=>{canceled=true;window.removeEventListener('error',renderError);};
   },[job]);
-  return job?<div className="frame-inspection"><Preview key={job.sequence} project={job.project} time={job.time_sec} seekVer={job.sequence} playing={false}
+  return job?<div className="frame-inspection"><Preview key={job.sequence} project={job.project}
+    mediaUrl={file => job.mediaVersions?.[file] ? `${toFileUrl(file)}?v=${job.mediaVersions[file]}` : toFileUrl(file)} time={job.time_sec} seekVer={job.sequence} playing={false}
     duration={projectDuration(job.project)} selection={null} onSelect={noop} dispatch={noop} onTime={noop} onEnd={noop}
     onTogglePlay={noop} onSeek={noop} onDropItem={noop} quality="full" onQualityChange={noop}/></div>:null;
 }

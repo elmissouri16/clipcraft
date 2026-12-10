@@ -79,7 +79,13 @@ export function ensureAudioGraph() {
     const right = ctx.createAnalyser();
     left.fftSize = 2048;
     right.fftSize = 2048;
-    master.connect(splitter);
+    // A splitter treats channels discretely. Downmix surround dialogue and effects
+    // to stereo before measuring, while the monitor keeps its speaker layout.
+    const stereoMeter = ctx.createGain();
+    stereoMeter.channelCount = 2;
+    stereoMeter.channelCountMode = 'explicit';
+    master.connect(stereoMeter);
+    stereoMeter.connect(splitter);
     splitter.connect(left, 0);
     splitter.connect(right, 1);
     graph = { ctx, master, monitor, left, right };

@@ -45,6 +45,19 @@ check('the optional tail extends only the export snapshot to the last visible cl
   assert.equal(extended.videoClips.at(-1).gap, true);
   assert.equal(includeTimelineTail(extended), extended);
 });
+check('an editable bundle extends Main to the selected render end across custom tracks', () => {
+  const p = { ...store.emptyProject(), videoClips: [shared.newGap('main', 1)],
+    customTracks: [{ id: 'custom', kind: 'video' }], customClips: [{ id: 'export-tail', trackId: 'custom', start: 0, duration: 2 }],
+    textClips: [{ id: 'title', start: 1, duration: 2 }, { id: 'off', start: 3, duration: 10, disabled: true }] };
+  const bundle = includeTimelineTail(p, 3);
+  assert.equal(shared.exportDuration(p), 2);
+  assert.equal(shared.exportDuration(bundle), 3);
+  assert.equal(bundle.videoClips.at(-1).out, 2);
+  assert.notEqual(bundle.videoClips.at(-1).id, p.customClips[0].id);
+  assert.equal(bundle.customClips, p.customClips);
+  assert.equal(bundle.textClips, p.textClips);
+  assert.equal(includeTimelineTail(bundle, 3), bundle);
+});
 check('visible particle effects can extend the optional tail on their own', () => {
   const rain = { id: 'rain', fx: 'fx_rain', start: 2, duration: 5 };
   const p = { ...store.emptyProject(), videoClips: [{ id: 'main', in: 0, out: 4 }], effectClips: [rain] };

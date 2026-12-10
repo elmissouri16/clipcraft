@@ -29,8 +29,8 @@ class SourceIndex {
   load(media, indexId) {
     this.folder(indexId);
     const index = evidence.manifest(this.root, indexId), fingerprint = this.source(media);
-    if (!index || index.fingerprint !== fingerprint) throw Error('Video index is missing or stale. Run index_video for the current source.');
-    return this.assemble(index, evidence.collect(this.root, fingerprint, index.duration_sec).records);
+    if (!evidence.sameProgram(index, media.audioStream, media.videoStream) || index.fingerprint !== fingerprint) throw Error('Video index is missing or stale. Run index_video for the current source.');
+    return this.assemble(index, evidence.collect(this.root, fingerprint, index.duration_sec, index.audio_stream ?? 0, index.video_stream ?? 0).records);
   }
   status(index) {
     const coverage = ranges(index.chunks), indexed = coverage.reduce((n, r) => n + r.end_sec - r.start_sec, 0);
@@ -46,9 +46,9 @@ class SourceIndex {
   describe(media, { offset = 0, limit = 12 } = {}) {
     if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 30) throw Error('Use offset >= 0 and limit 1–30.');
     const fingerprint = this.source(media);let first;
-    try { first = fs.readdirSync(this.root).filter(id).map(key => evidence.manifest(this.root, key)).find(m => m?.fingerprint === fingerprint); } catch { /* no analysis yet */ }
+    try { first = fs.readdirSync(this.root).filter(id).map(key => evidence.manifest(this.root, key)).find(m => m?.fingerprint === fingerprint && evidence.sameProgram(m, media.audioStream, media.videoStream)); } catch { /* no analysis yet */ }
     if (!first) return { ok: true, media_id: media.id, analyses: [], total_analyses: 0, offset, next_offset: null, recommended_index_id: null, note: 'No cached analysis for the current source. Use index_video; speech processing is enabled by default.' };
-    const catalog = evidence.collect(this.root, fingerprint, first.duration_sec);
+    const catalog = evidence.collect(this.root, fingerprint, first.duration_sec, first.audio_stream ?? 0, first.video_stream ?? 0);
     const analyses = catalog.views.map(view => ({ ...this.status(this.assemble(view, catalog.records)), options: view.options }));
     analyses.sort((a, b) => b.transcript.processed_sec - a.transcript.processed_sec || b.indexed_sec - a.indexed_sec || Number(b.options.speech) - Number(a.options.speech) || a.index_id.localeCompare(b.index_id));
     return { ok: true, media_id: media.id, analyses: analyses.slice(offset, offset + limit), total_analyses: analyses.length, offset, next_offset: offset + limit < analyses.length ? offset + limit : null, recommended_index_id: analyses[0]?.index_id || null,
@@ -72,15 +72,17 @@ class SourceIndex {
       || !Number.isInteger(max_chunks) || max_chunks < 1 || max_chunks > 32) throw Error('Use chunk_sec 10–300, max_chunks 1–32, speech true/false and a language code or auto.');
     stop(signal);const fingerprint = this.source(media), info = await this.probe(media.path);stop(signal);
     if (info.type !== 'video' || !Number.isFinite(info.duration) || info.duration <= 0) throw Error('Source has no measurable video duration.');
-    const options = { chunk_sec, speech: speech && !!info.hasAudio, language }, indexId = hash([VERSION, fingerprint, options]);
+    const audioStream = info.audioStream ?? 0, videoStream = info.videoStream ?? 0;
+    const options = { chunk_sec, speech: speech && !!info.hasAudio, language };
+    const indexId = hash([VERSION, fingerprint, options, ...(audioStream || videoStream ? [audioStream] : []), ...(videoStream ? [videoStream] : [])]);
     if (this.busy.has(fingerprint)) throw Error('This source analysis is already being updated. Reuse completed evidence or retry after the active scan.');
     this.busy.add(fingerprint);
     try {
       const folder = this.folder(indexId);fs.mkdirSync(folder, { recursive: true });
       // Recreate deterministic metadata so a damaged manifest is repairable.
       // Completed chunk files are independently validated and retained.
-      write(path.join(folder, 'index.json'), { version: VERSION, index_id: indexId, fingerprint, duration_sec: info.duration, has_audio: !!info.hasAudio, options, total_chunks: Math.ceil(info.duration / chunk_sec) });
-      let catalog = evidence.collect(this.root, fingerprint, info.duration), index = this.assemble(evidence.manifest(this.root, indexId), catalog.records), processed = 0;
+      write(path.join(folder, 'index.json'), { version: VERSION, index_id: indexId, fingerprint, duration_sec: info.duration, has_audio: !!info.hasAudio, audio_stream: audioStream, video_stream: videoStream, options, total_chunks: Math.ceil(info.duration / chunk_sec) });
+      let catalog = evidence.collect(this.root, fingerprint, info.duration, audioStream, videoStream), index = this.assemble(evidence.manifest(this.root, indexId), catalog.records), processed = 0;
       const effectiveLanguage = evidence.selectTranscript(catalog.records, language, 0, info.duration).language;
       onProgress({ ...this.status(index), stage: 'Indexing video' });
       for (let n = 0; n < index.total_chunks && processed < max_chunks; n++) {
@@ -94,7 +96,7 @@ class SourceIndex {
         if (!measured) {
           const pieces = [...catalog.records], gaps = evidence.missingRanges(catalog.records.filter(r => r.scan_valid).map(r => r.chunk), start, end);
           for (const gap of gaps) {
-            const scan = await this.scan(media.path, Math.max(0, gap.start_sec - .5), gap.end_sec, !!info.hasAudio, signal);stop(signal);
+            const scan = await this.scan(media.path, Math.max(0, gap.start_sec - .5), gap.end_sec, !!info.hasAudio, signal, info);stop(signal);
             pieces.push({ chunk: { start_sec: gap.start_sec, end_sec: gap.end_sec,
               bins: scan.bins.filter(b => b.time_sec >= gap.start_sec && b.time_sec < gap.end_sec), cuts: scan.cuts.filter(t => t >= gap.start_sec && t < gap.end_sec) } });
           }
@@ -128,7 +130,7 @@ class SourceIndex {
           const active = inGap.filter(b => b.rms_db > -65), first = active[0], last = active.at(-1);
           if (first && first.time_sec > gap.start_sec + .5 && inGap.filter(b => b.time_sec < first.time_sec).every(b => b.rms_db < -80)) speechStart = Math.max(0, first.time_sec - .25);
           if (last && gap.end_sec - last.time_sec > 1 && inGap.filter(b => b.time_sec > last.time_sec).every(b => b.rms_db < -80)) speechEnd = Math.min(info.duration, last.time_sec + 1);
-          const result = await this.transcribe(media, speechStart, speechEnd, effectiveLanguage, signal);
+          const result = await this.transcribe({ ...media, ...info, audioStream }, speechStart, speechEnd, effectiveLanguage, signal);
           if (!Array.isArray(result) || result.some(s => !s || !Number.isFinite(s.start) || !Number.isFinite(s.end) || s.start < 0 || s.end <= s.start || typeof s.text !== 'string'
             || s.words !== undefined && (!Array.isArray(s.words) || s.words.some(w => !w || !Number.isFinite(w.start) || !Number.isFinite(w.end) || w.start < 0 || w.end <= w.start || typeof w.text !== 'string')))) throw Error('Source transcription returned no valid transcript.');
           segments.push(...result.flatMap(s => {
@@ -146,7 +148,7 @@ class SourceIndex {
         stop(signal);if (this.source(media) !== fingerprint) throw Error('Source changed during indexing. Run index_video again.');
         const chunk = { index: n, start_sec: start, end_sec: end, ...measured, segments,
           transcript_state: options.speech || cachedSpeechComplete ? { version: 2, status: 'processed', language: effectiveLanguage } : { status: 'missing' } };
-        write(chunkFile, chunk);catalog = evidence.collect(this.root, fingerprint, info.duration);index = this.assemble(evidence.manifest(this.root, indexId), catalog.records);processed++;
+        write(chunkFile, chunk);catalog = evidence.collect(this.root, fingerprint, info.duration, audioStream, videoStream);index = this.assemble(evidence.manifest(this.root, indexId), catalog.records);processed++;
         onProgress({ ...this.status(index), stage: 'Indexed source chunk' });
       }
       stop(signal);if (this.source(media) !== fingerprint) throw Error('Source changed during indexing. Run index_video again.');

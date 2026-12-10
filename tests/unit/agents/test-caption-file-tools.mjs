@@ -142,5 +142,23 @@ const duplicate = await run('import_media', { paths: [localModel] });
 assert.equal(duplicate.media[0].model_id, model.model_id, 'repeat local GLB imports preserve the model ID');
 await blocked('add_media', { media_id: model.model_id }, /3D scene/);
 
+reset();
+const sound = path.join(dir, 'voice.wav');
+fs.writeFileSync(sound, 'fixture');
+options.probeAll = async files => files.map(file => ({
+  path: file, name: path.basename(file), type: path.extname(file) === '.wav' ? 'audio' : 'video', duration: 2, width: 640, height: 360,
+}));
+await run('layer_tools', { track: 'video', action: 'update', layer: 0, locked: true });
+const mixed = { paths: [sound, localMedia], as: 'main' };
+await blocked('import_media', mixed, /locked/);
+await blocked('import_media', mixed, /locked/);
+await run('layer_tools', { track: 'video', action: 'update', layer: 0, locked: false });
+const beforeImport = state.present;
+const both = await run('import_media', mixed);
+assert.deepEqual(both.clips.map(c => c.track), ['audio', 'video']);
+assert.equal(state.present.media.length, beforeImport.media.length + 2);
+state = historyReducer(state, { type: 'undo' });
+assert.deepEqual(state.present, beforeImport);
+
 active = false;await blocked('import_media', { paths: [localMedia], as: 'main' }, /outside|no longer/);
 console.log('Word timing, caption split/merge, real subtitle I/O and local import tools passed; evidence: ' + dir);

@@ -8,6 +8,7 @@
 // window a clip stands for is always derived from its CURRENT window — a split half of a stabilized clip
 // turned Off gets its own part of the original back, not the whole range that was rendered.
 // Pure: tests/unit/editor/test-stabilize-window.mjs drives it.
+import { outerProcessing } from '../timeline/reverse.js';
 import { findLinkPartner, retimeSourceData } from '../../state/store.js';
 
 // The original media's window the clip plays now: { mediaId, in, out }.
@@ -34,13 +35,14 @@ function swapUpdates(project, track, clip, mediaId, newIn, newOut, extra) {
 
 // Off: back to the original media, on the part of it this clip plays now.
 export function stabilizeOffUpdates(project, track, clip) {
-  if (!clip.stabilize) return [];
+  if (!clip.stabilize || outerProcessing(project, clip) === 'reverse') return [];
   const w = originalWindow(clip);
   return swapUpdates(project, track, clip, w.mediaId, w.in, w.out, { stabilize: null });
 }
 
 // A level was rendered for originalWindow(clip) into `media` (which starts at that window).
 export function stabilizeUpdates(project, track, clip, media, level) {
+  if (outerProcessing(project, clip) === 'reverse') return [];
   const w = originalWindow(clip);
-  return swapUpdates(project, track, clip, media.id, 0, Math.min(media.duration, w.out - w.in), { stabilize: { level, mediaId: w.mediaId, in: w.in, out: w.out } });
+  return swapUpdates(project, track, clip, media.id, 0, Math.min(media.duration, w.out - w.in), { stabilize: { ...(clip.reversed && { afterReverse: true }), level, mediaId: w.mediaId, in: w.in, out: w.out } });
 }

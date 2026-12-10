@@ -39,22 +39,55 @@ function qualityScaleFilter(quality) {
   return `scale=w='if(gt(iw,ih),${max},-2)':h='if(gt(iw,ih),-2,${max})':flags=fast_bilinear`;
 }
 
-// Derived preview files (the quality copies, which include the compatibility proxy, and the timeline
-// visuals) are named after a key of the source's path, size and modification time, so a file
-// replaced at the same path gets new ones (ffmpeg.cjs makeQualityProxy / makeVisuals use these).
-// derivedCurrent: whether a saved derived path still belongs to the source as it is now. A name this
-// scheme does not produce, or a source that cannot be read, is not judged here (true).
-const sourceKey = (item, st, suffix) => require('crypto').createHash('sha1').update(`${item.path}|${st.size}|${st.mtimeMs}|${suffix}`).digest('hex').slice(0, 16);
-const proxySuffix = (item, quality) => `q${quality}1${item.hdr ? '-sdr' : ''}`;
+// FFmpeg numbers the audio tracks within each input independently of its video streams.
+function audioStreamSpec(input, item) {
+  const track = Number.isInteger(item?.audioStream) && item.audioStream > 0 ? item.audioStream : 0;
+  return `${input}:a:${track}`;
+}
+// FFmpeg's v:N includes attached pictures. The probe chooses an actual video track
+// and records its ordinal among all video streams so every picture decoder selects it.
+const videoStreamIndex = item => Number.isInteger(item?.videoStream) && item.videoStream > 0 ? item.videoStream : 0;
+function videoStreamSpec(input, item) {
+  return `${input}:v:${videoStreamIndex(item)}`;
+}
+const audioStreamStamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+// Proxies and timeline visuals belong to a specific source file and stream selection.
+// Keep existing filenames when the selected streams are both the first in the file.
+const sourceKey = (item, st, suffix) => {
+  const orientation = suffix === MEDIA_CARD_SUFFIX && item.pngExifChecked && item.orientation > 1 ? `-exif${item.orientation}` : '';
+  const program = (item.audioStream > 0 ? `-audio${item.audioStream}` : '') + (item.videoStream > 0 ? `-video${item.videoStream}` : '');
+  return require('crypto').createHash('sha1').update(`${item.path}|${st.dev}|${st.ino}|${st.size}|${st.mtimeMs}|${st.ctimeMs}|${suffix}${orientation}${program}`).digest('hex').slice(0, 16);
+};
+// FFprobe's native VPx decoder reports yuv420p even for WebM with a separate alpha plane.
+// Older project records omit the alpha tag. Decode them with libvpx so that plane survives.
+const vpxCodec = item => item?.vcodec === 'vp8' || item?.vcodec === 'vp9';
+function mayHaveAlpha(item) {
+  return !!item && (item.hasAlpha === true || vpxCodec(item) && item.hasAlpha !== false
+    || /^(?:yuva|gbrap|ya\d|pal8)|rgba|argb|bgra|abgr/.test(item.pixFmt || ''));
+}
+// Resample associated color and alpha together. Interpolating straight RGB lets
+// the invisible color of transparent pixels bleed into a resized logo or matte.
+// Sixteen-bit working channels preserve faint antialiased edges on the round trip.
+function resampleAlpha(filter) {
+  return `format=gbrap16le,premultiply=inplace=1,${filter},format=gbrap16le,unpremultiply=inplace=1,format=rgba`;
+}
+function pictureScale(item, width, height, sourceWidth = item.width, sourceHeight = item.height) {
+  const filter = `scale=${width}:${height}`;
+  return mayHaveAlpha(item) && (sourceWidth !== width || sourceHeight !== height) ? resampleAlpha(filter) : filter;
+}
+function alphaDecoderArgs(item) {
+  return vpxCodec(item) && mayHaveAlpha(item) ? ['-c:v:' + videoStreamIndex(item), item.vcodec === 'vp8' ? 'libvpx' : 'libvpx-vp9'] : [];
+}
+const proxySuffix = (item, quality) => `q${quality}1${item.hdr ? '-sdr' : ''}${mayHaveAlpha(item) ? '-alpha' : ''}`;
 const VISUALS_SUFFIX = 'v3';
 const MEDIA_CARD_SUFFIX = 'media-card1';
-function derivedCurrent(item, file) {
-  const m = /^([0-9a-f]{16})-(?:q(full|high|medium|low)\.mp4|sprite(?:-fast)?\.jpg|poster\.jpg|wave\.png|visuals\.json|(media-card\.png))$/.exec(require('path').basename(String(file || '')));
+function derivedCurrent(item, file, sourceStat) {
+  const m = /^([0-9a-f]{16})-(?:q(full|high|medium|low)\.(?:mp4|webm)|sprite(?:-fast)?\.jpg|poster\.jpg|wave\.png|visuals\.json|(media-card\.png))$/.exec(require('path').basename(String(file || '')));
   if (!m || !item || typeof item.path !== 'string') return true;
-  let st;
-  try { st = require('fs').statSync(item.path); } catch { return true; }
+  let st = sourceStat;
+  if (!st) { try { st = require('fs').statSync(item.path); } catch { return true; } }
   const suffix = m[2] ? proxySuffix(item, m[2]) : m[3] ? MEDIA_CARD_SUFFIX : VISUALS_SUFFIX;
   return m[1] === sourceKey(item, st, suffix);
 }
 
-module.exports = { QUALITIES, QUALITY_MAX_SIDE, isQuality, qualityFromStored, qualityTargetSize, qualityScaleFilter, sourceKey, proxySuffix, VISUALS_SUFFIX, MEDIA_CARD_SUFFIX, derivedCurrent };
+module.exports = { videoStreamSpec, audioStreamSpec, audioStreamStamp, QUALITIES, QUALITY_MAX_SIDE, isQuality, qualityFromStored, mayHaveAlpha, resampleAlpha, pictureScale, alphaDecoderArgs, qualityTargetSize, qualityScaleFilter, sourceKey, proxySuffix, VISUALS_SUFFIX, MEDIA_CARD_SUFFIX, derivedCurrent };

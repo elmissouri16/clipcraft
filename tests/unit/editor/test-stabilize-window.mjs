@@ -8,7 +8,9 @@
 import assert from 'node:assert/strict';
 import { emptyProject, historyReducer, videoLayout } from '../../../src/state/store.js';
 import { baseAt } from '../../../src/features/timeline/anim.js';
+import { reverseUpdates, unreverseUpdates, outerProcessing } from '../../../src/features/timeline/reverse.js';
 import { originalWindow, stabilizeOffUpdates, stabilizeUpdates } from '../../../src/features/inspector/stabilize.js';
+import { updateGraphicPhotos } from '../../../shared/graphicPhotoInputs.mjs';
 import { fillSlot } from '../../../src/features/templates/templates.js';
 
 const base = { speed: 1, volume: 1, muted: false, filter: 'none', adjust: {}, effects: [], transition: null };
@@ -44,6 +46,7 @@ const close = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-9, `${msg}: ${a} vs 
   assert.deepEqual([audio.mediaId, audio.in, audio.out, audio.start], ['aud', 0, 5, 0], 'the detached audio still plays the same sound');
   assert.equal(audio.linkInOff, 0);
   assert.equal(st.past.length, 1, 'one undo step');
+  assert.equal(historyReducer(st, { type: 'removeMedia', id: 'orig' }), st, 'stabilized clip retains its original');
   // Off restores everything.
   st = historyReducer(st, { type: 'updateMany', updates: stabilizeOffUpdates(st.present, 'video', on) });
   const off = st.present.videoClips[0];
@@ -99,4 +102,51 @@ const close = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-9, `${msg}: ${a} vs 
   assert.deepEqual([a.mediaId, a.in, a.out, a.start], ['det', 0, 3, 0], 'the detached sound keeps its source range');
   assert.equal(a.linkId, undefined);assert.equal(v.linkId, undefined);
 }
+{
+  const slot = { in: 0, out: 12, enhance: { on: true, path: 'old.wav' }, reversed: { mediaId: 'original' } };
+  const patch = fillSlot(slot, { id: 'new', type: 'video', duration: .5 });
+  assert.equal((patch.out - patch.in) / patch.speed, 12);
+  assert.equal(patch.enhance, undefined);
+  assert.equal(patch.reversed, undefined);
+  const card = { type: 'object', default: {}, fields: { photo: { type: 'image', default: '' } } };
+  const graphic = { inputs: { rows: [{ caption: 'Keep' }, { card: { photo: 'original' } }] },
+    schema: { rows: { type: 'array', items: { type: 'object', fields: { card } } } } };
+  const changed = updateGraphicPhotos(graphic, [{ inputPath: ['rows', 0, 'card', 'photo'], inputId: 'new' }]);
+  assert.deepEqual(changed.rows, [{ caption: 'Keep', card: { photo: 'new' } }, { card: { photo: 'original' } }]);
+  assert.equal(graphic.inputs.rows[0].card, undefined);
+}
 console.log('stabilize window and template fill OK');
+
+
+// Stacked operations retain their own coordinate systems, including after saving and splitting.
+for (const last of ['stabilize', 'reverse']) {
+  const media = ['input', 'reverse', 'stabilize'].map(id => ({ id, type: 'video', path: '/' + id, duration: id === 'input' ? 30 : 5, origin: id }));
+  const clip = { ...base, id: 'v', mediaId: 'input', in: 10, out: 15, keyframes: { scale: [{ t: 11, v: 1 }, { t: 14, v: 2 }] } };
+  let p = load({ ...emptyProject(), media, videoClips: [clip] }).present;
+  const apply = fn => {
+    const c = p.videoClips[0];
+    p = historyReducer({ past: [], present: p, future: [] }, { type: 'updateMany', updates: fn(p, 'video', c) }).present;
+  };
+  const onStab = (p, track, c) => stabilizeUpdates(p, track, c, media[2], 'recommended');
+  const onReverse = (p, track, c) => reverseUpdates(p, track, c, media[1]);
+  if (last === 'reverse') { apply(onStab); apply(onReverse); } else { apply(onReverse); apply(onStab); }
+  p = JSON.parse(JSON.stringify(p));
+  assert.equal(outerProcessing(p, p.videoClips[0]), last);
+  const legacy = structuredClone(p.videoClips[0]);
+  delete legacy.reversed.afterStabilize; delete legacy.stabilize.afterReverse;
+  assert.equal(outerProcessing(p, legacy), last);
+  if (last === 'reverse') {
+    assert.deepEqual(stabilizeOffUpdates(p, 'video', legacy), []);
+    assert.deepEqual(onStab(p, 'video', legacy), []);
+  } else assert.deepEqual(unreverseUpdates(p, 'video', legacy), []);
+  const stacked = p;
+  const off = () => {
+    if (last === 'reverse') { apply(unreverseUpdates); apply(stabilizeOffUpdates); }
+    else { apply(stabilizeOffUpdates); apply(unreverseUpdates); }
+  };
+  off();
+  assert.deepEqual([p.videoClips[0].mediaId, p.videoClips[0].in, p.videoClips[0].out, p.videoClips[0].keyframes], ['input', 10, 15, clip.keyframes]);
+  p = historyReducer({ present: stacked, past: [], future: [] }, { type: 'split', track: 'video', id: 'v', t: 2, newId: 'right' }).present;
+  off();
+  assert.deepEqual([p.videoClips[0].mediaId, p.videoClips[0].in, p.videoClips[0].out], ['input', 13, 15]);
+}

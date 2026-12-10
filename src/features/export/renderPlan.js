@@ -1,4 +1,4 @@
-import { exportDuration, newGap, projectDuration } from '../../state/store.js';
+import { exportDuration, newGap, projectDuration, videoLayout } from '../../state/store.js';
 import exportFormats from 'clipcraft/internal/export-formats';
 
 export function coverFrameTime(time, duration, fps) {
@@ -16,12 +16,13 @@ export function exportRenderPlan(project, effective) {
     fps: Math.min(project.fps || 30, effective.outFps),
   } };
 }
-export function includeTimelineTail(project) {
-  const end = exportDuration(project);
-  const extra = projectDuration(project) - end;
-  if (extra < 1e-6) return project;
-  const ids = new Set(project.videoClips.map(c => c.id));
+export function includeTimelineTail(project, duration = projectDuration(project)) {
+  if (duration - exportDuration(project) < 1e-6) return project;
+  // An editable document can have custom tracks between Main's last clip and the render end.
+  const mainEnd = videoLayout(project.videoClips).at(-1)?.end || 0;
+  const ids = new Set([project.videoClips, project.overlayClips, project.audioClips, project.textClips,
+    project.effectClips, project.customClips].flatMap(clips => (clips || []).map(clip => clip.id)));
   let id = 'export-tail';
   for (let n = 2; ids.has(id); n++) id = 'export-tail-' + n;
-  return { ...project, videoClips: [...project.videoClips, newGap(id, extra)] };
+  return { ...project, videoClips: [...project.videoClips, newGap(id, duration - mainEnd)] };
 }

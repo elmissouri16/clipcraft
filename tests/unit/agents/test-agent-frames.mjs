@@ -14,6 +14,13 @@ const p={...emptyProject(),width:180,height:320,media:[{id:'m',path:source,type:
   videoClips:[{id:'c',mediaId:'m',in:1,out:4,speed:2}]};
 const store=new frames.AgentFrames(async()=>{throw new Error('Not used');});
 try{
+  const file = id => path.join(dir, id + '.png');
+  const coverage = { ...p, media: ['a','b','active','later','bin'].map(id => ({ id, type:'image', path:file(id) })),
+    videoClips: [{ id:'a',mediaId:'a',in:0,out:2 }, { id:'b',mediaId:'b',in:0,out:2,transition:{type:'fade',duration:1} }],
+    overlayClips: [{ id:'o',mediaId:'active',start:1,in:0,out:1 },{ id:'l',mediaId:'later',start:3,in:0,out:1 }] };
+  const contributors = await frames.frameMediaState(coverage, 1.5);
+  assert.deepEqual(Object.keys(contributors.versions).sort(), [file('a'),file('b'),file('active')].sort(),
+    'only both transition pictures and the current overlay contribute to the selected cover');
   let plan=await frames.planFrames(p,'clip','c',[0.25,1]);
   assert.deepEqual(plan.map(f=>f.source_time_sec),[1.5,3]);
   assert.deepEqual([plan[0].width,plan[0].height],[320,180]);

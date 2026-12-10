@@ -61,3 +61,40 @@ export function resolveStyle(clip) {
   return s;
 }
 
+
+// Each surviving piece of a title uses the original animation clock. Spoken
+// word highlights still use the local times of the words in the piece.
+export function titleMotionTime(clip, local) {
+  const offset = key => Number.isFinite(clip.textMotionOffsets?.[key]) ? Math.max(0, clip.textMotionOffsets[key]) : 0;
+  return {
+    entrance: local + offset('animIn'),
+    exit: clip.duration - local + offset('animOut'),
+    loop: local + offset('animLoop'),
+  };
+}
+
+export function sliceTitleMotion(clip, from, to) {
+  if ((!from && to === clip.duration) || (clip.caption && clip.words?.length)) return {};
+  const style = resolveStyle(clip);
+  const times = titleMotionTime(clip, from);
+  const offsets = {};
+  if (style.animIn.id !== 'none' && times.entrance > 0) offsets.animIn = times.entrance;
+  if (style.animLoop.id !== 'none' && times.loop > 0) offsets.animLoop = times.loop;
+  const tail = titleMotionTime(clip, to).exit;
+  if (style.animOut.id !== 'none' && tail > 0) offsets.animOut = tail;
+  return Object.keys(offsets).length || clip.textMotionOffsets ? { textMotionOffsets: offsets } : {};
+}
+
+// Applying a new animation to a piece starts that slot at its own edge.
+export function editTitleMotion(clip, patch) {
+  if (!clip.textMotionOffsets || Object.hasOwn(patch, 'textMotionOffsets')) return patch;
+  const offsets = { ...clip.textMotionOffsets };
+  let changed = false;
+  for (const slot of Object.keys(offsets)) {
+    if (Object.hasOwn(patch, slot) || (Object.hasOwn(patch, 'anim') && slot !== 'animLoop')) {
+      delete offsets[slot];
+      changed = true;
+    }
+  }
+  return changed ? { ...patch, textMotionOffsets: Object.keys(offsets).length ? offsets : undefined } : patch;
+}

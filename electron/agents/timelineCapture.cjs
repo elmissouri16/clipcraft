@@ -8,11 +8,12 @@ const IDLE_TIMEOUT = 30_000;
 const QUEUE_LIMIT = 32;
 
 class TimelineCapture {
-  constructor({ url, development, preload, prepare }) {
+  constructor({ url, development, preload, prepare, prepareMedia = plan => plan }) {
     this.url = url;
     this.development = development;
     this.preload = preload;
     this.prepare = prepare;
+    this.prepareMedia = prepareMedia;
     this.renderer = null;
     this.active = null;
     this.sequence = 0;
@@ -26,9 +27,14 @@ class TimelineCapture {
     if (this.pending >= QUEUE_LIMIT) throw Error('Too many timeline frames are waiting to render.');
     const generation = this.generation;
     this.pending++;
-    const result = this.queue.then(() => {
+    const result = this.queue.then(async () => {
       if (generation !== this.generation) throw abortError();
-      return this.render(plan, signal);
+      checkAbort(signal);
+      // A replaced source may need a new compatibility proxy. Keep its place
+      // in the bounded queue without starting the renderer's paint deadline.
+      const prepared = await abortable(this.prepareMedia(plan), signal);
+      if (generation !== this.generation) throw abortError();
+      return this.render(prepared, signal);
     }).finally(() => this.pending--);
     this.queue = result.catch(() => {});
     return abortable(result, signal);

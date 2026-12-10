@@ -52,6 +52,10 @@ try {
   assert.equal(pf.relocatedPath('E:\\Proj\\a.mp4', '/new/P/a.mp4', 'e:\\proj\\b.mp4'), path.join('/new/P', 'b.mp4'), 'Windows paths compare without case');
   assert.equal(pf.relocatedPath('/old/Proj/a.mp4', '/new/P/a.mp4', '/elsewhere/b.mp4'), null, 'an item outside the old folder is not moved');
 
+  assert.equal(pf.relocatedPath('E:/Footage/A/a.mp4', '/new/P/a.mp4', 'F:/Footage/A/b.mp4'), null);
+  assert.equal(pf.relocatedPath('\\\\serverA\\share\\dir\\a.mp4', '/new/P/a.mp4', '\\\\serverB\\share\\dir\\b.mp4'), null);
+  assert.equal(pf.relocatedPath('/old/Proj/a.mp4', '/new/P/a.mp4', '/old/Proj/../else/b.mp4'), null);
+
   // --- Reducer: relinkMedia re-points paths, keeps ids and clips, is one Undo step.
   let st = { past: [], present: { ...emptyProject(), media: opened.media, videoClips: [{ id: 'c4', mediaId: 'm4', in: 0, out: 3, start: 0 }] }, future: [] };
   const before = st.present;
@@ -66,6 +70,34 @@ try {
   const undone = historyReducer(st, { type: 'undo' });
   assert.equal(undone.present.media.find((m) => m.id === 'm4').path, project.media[3].path, 'Undo restores the old path');
   assert.equal(historyReducer(st, { type: 'relinkMedia', changes: [] }).present, st.present, 'an empty relink changes nothing');
+
+  const info = { type: 'video', width: 240, height: 320, duration: 1, size: 120, hasAudio: true, vcodec: 'h264' };
+  const old = { id: 'm', missing: true, type: 'video', width: 320, height: 180, duration: 5, path: '/old.mp4',
+    proxyRequired: true, hasAudio: true, size: 120, hasAlpha: true, poster: '/old.jpg', proxy: '/old.m4v' };
+  const replacement = { type: 'relinkMedia', changes: [{ id: 'm', path: '/new.mp4', info }] };
+  const baseline = { ...emptyProject(), media: [old] };
+  for (const [key, clip] of [
+    ['videoClips', { mediaId: 'm', in: 0, out: 4 }],
+    ['overlayClips', { reversed: { mediaId: 'm', in: 3, out: 4 } }],
+    ['audioClips', { mediaId: 'm', in: 3, out: 4 }],
+    ['videoClips', { stabilize: { mediaId: 'm', in: 3, out: 4 } }],
+    ['customClips', { mediaId: 'm', sourceIn: 0.5, duration: 1, speed: 2 }],
+  ]) {
+    const state = { past: [], present: { ...baseline, [key]: [{ id: 'clip', ...clip }] }, future: [] };
+    assert.equal(historyReducer(state, replacement), state, key + ' source bounds survive Locate');
+  }
+  const state = { past: [], present: baseline, future: [] };
+  const located = historyReducer(state, replacement);
+  assert.deepEqual(located.present.media[0], { id: 'm', path: '/new.mp4', ...info, optimizing: true });
+  assert.equal(historyReducer(located, { type: 'undo' }).present.media[0], old);
+  for (const overrides of [{ info: { ...info, type: 'audio' } }, { info: { ...info, hasAudio: false } },
+    { info: { ...info, size: 121 }, automatic: true }]) {
+    assert.equal(historyReducer(state, { ...replacement, changes: [{ ...replacement.changes[0], ...overrides }] }), state);
+  }
+
+  const detached = { ...baseline, audioClips: [{ id: 'mic', mediaId: 'm', linkId: 'pair', in: 0, out: 1.003, start: 0 }] };
+  assert.ok(!historyReducer({ ...state, present: detached }, replacement).present.media[0].missing,
+    'same-source linked microphone retains the editor’s existing five-millisecond container tolerance');
 
   // --- Export preflight names the missing files the timeline uses.
   assert.deepEqual(missingExportMedia(project), ['clip.mp4', 'interview.mp4', 'gone.png', 'song.mp3'], 'every used missing file is named once');

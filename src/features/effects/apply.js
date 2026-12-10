@@ -10,7 +10,7 @@ import {isPluginEffect,pluginEffectSource} from '../plugins/effectRegistry.js';
 // This keeps preview and export identical and preserves effect order in a stack.
 // (Before this map existed, a classic effect on the Effects track rendered NOTHING anywhere:
 // freeOn collected the clip, then both pass builders discarded it as neither pixel nor overlay.)
-import { OVERLAY_EFFECTS, PIXEL_EFFECTS } from './catalog.js';
+import { mosaicExpr, OVERLAY_EFFECTS, PIXEL_EFFECTS } from './catalog.js';
 import { clipEffectTime, freeLen, isOverlayEffect, videoLayout } from "../../state/store.js";
 import { gradeExpr, hasGrade } from './grade.js';
 import { getLut, lutOn } from './lut.js';
@@ -30,7 +30,11 @@ function gradeSource(grade) {
   return expr;
 }
 
-const PIXEL = Object.fromEntries(PIXEL_EFFECTS.map((e) => [e.id, e.expr]));
+const PIXEL = Object.fromEntries(PIXEL_EFFECTS.map((e) => [e.id, e]));
+const catalogPass = (id, region, k, T) => {
+  const effect = PIXEL[id];
+  return { expr: fxWrap(effect.expr, region, k), T, ...(effect.spatial ? { spatial: true } : {}) };
+};
 const OVERLAY = Object.fromEntries(OVERLAY_EFFECTS.map((e) => [e.id, e.draw]));
 export const isPixel = (id) => !!PIXEL[id];
 export const isOverlay = isOverlayEffect;
@@ -40,12 +44,16 @@ export const isOverlay = isOverlayEffect;
 const TRACK_CLASSIC = {
   blur: `st(0, H*0.012); (S(X, Y)*2 + S(X+ld(0), Y) + S(X-ld(0), Y) + S(X, Y+ld(0)) + S(X, Y-ld(0)) + S(X+ld(0), Y+ld(0)) + S(X-ld(0), Y-ld(0)) + S(X+ld(0), Y-ld(0)) + S(X-ld(0), Y+ld(0)))/10`,
   grain: `S(X, Y) + (hash(X*1.37 + Y*2.11 + floor(T*24)*7.7) - 0.5)*36`,
-  pixel: `st(0, max(2, W/24)); S(floor(X/ld(0))*ld(0)+ld(0)/2, floor(Y/ld(0))*ld(0)+ld(0)/2)`,
+  pixel: mosaicExpr(24),
   vignette: `st(0, hypot(X - W/2, Y - H/2)/(0.72*hypot(W, H))); S(X, Y) * (1 - 0.6*smooth(0.4, 1.0, ld(0)))`,
   mirror: `S(W - 1 - X, Y)`,
   flipv: `S(X, H - 1 - Y)`,
 };
 export const isClassic = (id) => !!TRACK_CLASSIC[id];
+const classicPass = (id, region, strength, T) => ({
+  expr: fxWrap(TRACK_CLASSIC[id], region, strength), T,
+  ...(id === 'mirror' || id === 'flipv' || id === 'pixel' ? { spatial: true } : {}),
+});
 // Effects that end up baked into a clip's frames by the export's effects pass.
 export const isShaderFx = (id) => isPixel(id) || isClassic(id) || isFilterFx(id) || isPluginEffect(id);
 
@@ -130,8 +138,8 @@ export function pixelPasses(project, clip, clipStart, lt) {
     const k = clip.fxStrength?.[id];
     if (k === 0) continue;
     if (isPluginEffect(id)) { const source=pluginEffectSource(id,clip.pluginEffects?.[id]);if(source)list.push({expr:fxWrap(source,clip.fxRegions?.[id],k),T:effectTime}); }
-    else if (isPixel(id)) list.push({ expr: fxWrap(PIXEL[id], clip.fxRegions?.[id], k), T: clipTime });
-    else if (classicViaShader(clip, id)) list.push({ expr: fxWrap(TRACK_CLASSIC[id], clip.fxRegions?.[id], k), T: clipTime });
+    else if (isPixel(id)) list.push(catalogPass(id, clip.fxRegions?.[id], k, clipTime));
+    else if (classicViaShader(clip, id)) list.push(classicPass(id, clip.fxRegions?.[id], k, clipTime));
   }
   const t = clipStart + lt;
   for (const e of freeOn(project, t)) {
@@ -139,8 +147,8 @@ export function pixelPasses(project, clip, clipStart, lt) {
     if (k === 0) continue;
     const T = clipEffectTime(e, t - e.start);
     if (isPluginEffect(e.fx)) { const source=pluginEffectSource(e.fx,e.pluginEffect);if(source)list.push({expr:fxWrap(source,e.region,k),T}); }
-    else if (isPixel(e.fx)) list.push({ expr: fxWrap(PIXEL[e.fx], e.region, k), T });
-    else if (isClassic(e.fx)) list.push({ expr: fxWrap(TRACK_CLASSIC[e.fx], e.region, k), T });
+    else if (isPixel(e.fx)) list.push(catalogPass(e.fx, e.region, k, T));
+    else if (isClassic(e.fx)) list.push(classicPass(e.fx, e.region, k, T));
     else if (isFilterFx(e.fx)) {
       // A filter look on the Effects track: the same look expression a clip filter uses, at the
       // layer's strength as intensity (filterExpr bakes it in), inside the layer's region if any.

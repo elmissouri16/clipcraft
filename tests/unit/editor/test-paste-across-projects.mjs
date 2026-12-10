@@ -81,3 +81,43 @@ assert.equal(pastedCut.videoClips[1].transition, cutFade);
 assert.equal(videoLayout(pastedCut.videoClips)[1].start, 4);
 assert.equal(pasteWithCut(incoming).videoClips[0].transition, null);
 assert.equal(pasteWithCut(mainCopy('other', 0), incoming).videoClips[1].transition, null);
+
+// Models, frozen graphics, photos in nested inputs, draft edits, and stabilized originals are
+// usable after pasting into a project with colliding ids and a different recipe for the same file.
+{
+  const { clipMediaReferences } = await import('../../../shared/clipMediaReferences.mjs');
+  const image = (id, file) => ({ id, type: 'image', path: '/' + file });
+  const picture = image('pic', 'src.png'), draftPicture = image('draft', 'draft.png');
+  const model = { id: 'model', type: 'model', path: '/model.glb' };
+  const scene = { renderer: 'three', inputs: { scene: { objects: [{ id: 'model', shape: 'model', model_id: 'model' }] } } };
+  const frozen = { ...image('still', 'still.png'), frozenGraphic: { graphic: scene, at: .2 } };
+  const graphic = { ...vid('card', '/card.mov'), graphic: {
+    schema: { title: { type: 'text' }, tiles: { type: 'list', items: { fields: { image: { type: 'image' } } } } },
+    inputs: { title: 'pic', tiles: [{ image: 'pic' }, { image: 'still' }] },
+  } };
+  const current = { ...vid('processed', '/stabilized.mov'), origin: 'stabilize' };
+  const graphicClip = { ...clipboard.clip, mediaId: graphic.id,
+    graphicDraft: { inputs: { title: 'pic', tiles: [{ image: 'draft' }] } } };
+  const processed = { ...clipboard.clip, id: 'stabilized', mediaId: current.id, stabilize: { mediaId: graphic.id, in: 4, out: 8, level: 'recommended' } };
+  const sourceProject = { ...emptyProject(), id: 'src', media: [current, graphic, picture, frozen, draftPicture, model] };
+  const dest = { ...emptyProject(), media: [image('pic','dest.png'), image('still','unrelated.png'),
+    image('draft','other.png'), { ...model, path: '/rock.glb' }, { ...graphic, graphic: { inputs: { title: 'destination clip' } } }] };
+  const pasting = [graphicClip, processed].map((clip, i) => ({
+    track: 'overlay', clip, start: i, newId: 'p' + i, sources: clipMediaReferences(sourceProject, [clip]),
+  }));
+  const go = (p, items) => historyReducer({ present: p, past: [], future: [] }, { type: 'pasteSelection', items, at: 0 }).present;
+  const result = go(dest, pasting), [card, stable] = result.overlayClips;
+  const get = id => result.media.find(m => m.id === id);
+  assert.equal(get(card.mediaId).path, '/card.mov'); assert.notEqual(card.mediaId, 'card');
+  assert.equal(get('card').graphic.inputs.title, 'destination clip');
+  assert.equal(get(card.mediaId).graphic.inputs.title, 'pic');
+  const [copiedPicture, copiedStill] = get(card.mediaId).graphic.inputs.tiles.map(tile => get(tile.image));
+  assert.equal(copiedPicture.path, picture.path); assert.equal(copiedStill.path, frozen.path);
+  const object = copiedStill.frozenGraphic.graphic.inputs.scene.objects[0];
+  assert.equal(object.id, 'model'); assert.equal(get(object.model_id).path, model.path);
+  assert.equal(get(card.graphicDraft.inputs.tiles[0].image).path, draftPicture.path);
+  assert.equal(card.graphicDraft.inputs.title, 'pic'); assert.equal(stable.stabilize.mediaId, card.mediaId);
+  const next = go(result, pasting.map((item,i) => ({ ...item, newId: 'again' + i })));
+  assert.equal(next.media, result.media, 'pasting the same graphic reuses the correctly remapped render and all inputs');
+  assert.equal(go(dest,[{ ...pasting[1], sources: clipMediaReferences({ ...sourceProject, media: [current] }, [processed]) }]), dest);
+}

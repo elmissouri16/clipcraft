@@ -40,6 +40,23 @@ const services = { probe: ff.probe, needsProxy: ff.needsProxy, makeProxy: ff.mak
     // Even when the renderer still holds the old path (a session that did not reopen), the preparation makes a new copy.
     const second = await preparePreview({ ...first }, 'full', cache, () => {}, services);
     assert.notEqual(second.proxy, first.proxy);assert.ok(pixel(second.proxy)[2] > 200, 'the new proxy shows the new content');
+    // Archivers and external renderers may preserve timestamps and produce the same byte count.
+    const replacement = path.join(dir, 'replacement.mov');
+    const makeRaw = (file, color) => {
+      execFileSync(ff.ffmpegPath, ['-y', '-v', 'error', '-f', 'lavfi', '-i', `color=${color}:s=800x450:r=2:d=1`, '-c:v', 'rawvideo', '-pix_fmt', 'rgb24', file]);
+      fs.utimesSync(file, 1700000000, 1700000000);
+    };
+    makeRaw(src, 'yellow');
+    makeRaw(replacement, 'blue');
+    const originalStat = fs.statSync(src);
+    const third = await preparePreview({ path: src, ...(await ff.probe(src)) }, 'low', cache, () => {}, services);
+    fs.renameSync(replacement, src);
+    assert.equal(originalStat.size, fs.statSync(src).size);
+    assert.equal(originalStat.mtimeMs, fs.statSync(src).mtimeMs);
+    assert.equal(derivedCurrent(third, third.proxies.low), false);
+    const fourth = await preparePreview(third, 'low', cache, () => {}, services);
+    assert.notEqual(fourth.proxies.low, third.proxies.low);
+    assert.ok(pixel(fourth.proxies.low)[2] > 200);
     // Names outside the derived scheme (graphics, user files) and unreadable sources are not judged.
     assert.equal(derivedCurrent(first, path.join(dir, 'my-thumb.png')), true);
     assert.equal(derivedCurrent({ path: path.join(dir, 'gone.mov') }, first.proxy), true);

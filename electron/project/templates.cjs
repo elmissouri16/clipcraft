@@ -4,9 +4,8 @@ const path = require('node:path');
 const { nativeImage } = require('electron');
 const { randomUUID } = require('node:crypto');
 const { graphicPhotoInputs, graphicRecipe, photoInputKey, frozenGraphicRecipe } = require('../../shared/graphicPhotoInputs.mjs');
-const { graphicImageRefs } = require('../../shared/graphicImageRefs.mjs');
-const { SCENE3D_MODE, sceneModelIds } = require('../../shared/scene3d.mjs');
-const { isProjectDocument } = require('./projectfile.cjs');
+const { clipMediaSourceMap } = require('../../shared/clipMediaReferences.mjs');
+const { isProjectDocument, refreshMediaSizes } = require('./projectfile.cjs');
 const { t } = require('../system/i18n.cjs');
 
 const ID = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -22,12 +21,13 @@ const unavailable = name => Error(t('templates.media_unavailable', { name }));
 function extraMediaReferences(project) {
   const references = [];
   for (const clip of pictureAndSoundClips(project)) {
-    if (clip.enhance?.path) references.push({
-      item: clip.enhance,
+    for (const item of [clip.enhance, clip.reversed?.original?.enhance]) if (item?.path) references.push({
+      item,
+      restoredOnReverse: item === clip.reversed?.original?.enhance,
       fallback: () => {
-        delete clip.enhance.path;
-        clip.enhance.on = false;
-        clip.enhance.missing = true;
+        delete item.path;
+        item.on = false;
+        item.missing = true;
       },
     });
     const lut = clip.grade?.lut?.ref;
@@ -52,25 +52,17 @@ function mediaUses(project, library) {
   };
   const audioTracks = new Set((project.customTracks || []).filter(track => track.kind === 'audio').map(track => track.id));
   const audioClips = new Set(project.audioClips || []);
-  for (const clip of [...pictureAndSoundClips(project), ...(project.customClips || [])]) {
+  const clips = [...pictureAndSoundClips(project), ...(project.customClips || [])];
+  for (const clip of clips) {
     if (clip.gap) continue;
     const audio = audioClips.has(clip) || audioTracks.has(clip.trackId);
     record(clip, audio, clip.out ?? (clip.sourceIn || 0) + (clip.duration || 0) * (clip.speed || 1));
     record(clip.reversed, audio, clip.reversed?.out);
-
-    // A rendered graphic can depend on library pictures which have no timeline
-    // clip. Keep their original IDs so the component can be edited or redrawn.
-    const graphic = graphicRecipe(library.find(item => item.id === clip.mediaId));
-    if (graphic) {
-      for (const inputs of [graphic.inputs, clip.graphicDraft?.inputs]) {
-        for (const { id } of graphicImageRefs({ media: library }, inputs)) {
-          if (!uses.has(id)) uses.set(id, [{ audio: false }]);
-        }
-        if (graphic.renderer === SCENE3D_MODE) for (const id of sceneModelIds(inputs?.scene)) {
-          if (!uses.has(id)) uses.set(id, [{ audio: false }]);
-        }
-      }
-    }
+    record(clip.stabilize, audio, clip.stabilize?.out);
+  }
+  // Recipes on active or restorable media can refer to pictures or models outside the timeline.
+  for (const id of clipMediaSourceMap({ media: library }, clips).keys()) {
+    if (!uses.has(id)) uses.set(id, [{ audio: false }]);
   }
   return uses;
 }
@@ -333,13 +325,19 @@ async function open(root, id) {
   const entry = await read(root, id);
   if (!entry) return null;
   validate(entry.project);
-  const assets = [...entry.project.media, ...extraMediaReferences(entry.project).map(({ item }) => item)];
-  for (const { path: file, name } of assets) {
+  for (const { path: file, name } of entry.project.media) {
     if (!(await fs.stat(file).catch(() => null))?.isFile()) throw unavailable(name || path.basename(String(file || '')));
+  }
+  for (const { item, fallback, restoredOnReverse } of extraMediaReferences(entry.project)) {
+    if (await fileExists(item.path)) continue;
+    // Older templates left this optional forward-only track in the original cache.
+    if (restoredOnReverse && !isManagedAsset(root, item.path)) fallback();
+    else throw unavailable(path.basename(item.path));
   }
   // Older templates stored the lossless render but omitted its player copy.
   // Rebuild just the preview from that render, without running the component.
   for (const item of entry.project.media) await ensureGraphicPreview(root, item);
+  await refreshMediaSizes(entry.project, require('../media/ffmpeg.cjs').probe);
   return entry.project;
 }
 

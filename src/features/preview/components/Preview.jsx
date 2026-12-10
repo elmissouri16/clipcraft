@@ -26,6 +26,7 @@ import { easeValue } from "../../effects/easing.js";
 import { fxGL } from "../../effects/gl.js";
 import { classicViaShader, drawOverlayPasses, pixelPasses, overlayRanges } from "../../effects/apply.js";
 import { anchorCorrection, interpolateTime } from '../playbackClock.js';
+import { gifSourceTime, isTimelineAnimatedImage, releaseGif, syncGif } from '../gifFrame.js';
 import { drawTransitionFrame } from '../transitionFrame.js';
 import { t } from '../../../i18n/index.js';
 import { catalogName } from '../../../i18n/catalog.js';
@@ -255,7 +256,7 @@ function transitionStyles(type, p) {
 
 export default function Preview({
   project, editProject, selection, onSelect, dispatch, time, seekVer, playing, duration, onTime, onEnd, onTogglePlay, onSeek, onDropItem,
-  peek, onClosePeek, onAddPeek, quality = 'full', onQualityChange, clockRef,
+  peek, onClosePeek, onAddPeek, quality = 'full', onQualityChange, clockRef, mediaUrl = toFileUrl,
   trackPick, onTrackPoint,
   cropEdit, onCropDraft, textOverflow,
   colorPick, onColorPicked,
@@ -265,9 +266,15 @@ export default function Preview({
   const [dropOver, setDropOver] = useState(false);
   const [previewSpeed, setPreviewSpeed] = useState(1);
   const slots = [useRef(null), useRef(null)];
+  const pictures = [useRef(null), useRef(null)];
   const vids = [useRef(null), useRef(null)];
   const decos = [useRef(null), useRef(null)]; // mask outline / glow above each clip
   const imgs = [useRef(null), useRef(null)];
+  const gifs = [useRef(null), useRef(null)];
+  useEffect(() => {
+    const canvases = gifs.map(ref => ref.current);
+    return () => canvases.forEach(releaseGif);
+  }, []);
   const layers = [useRef(null), useRef(null)];
   const keyed = [useRef(null), useRef(null)];
   const lastApply = useRef({ t: 0, playing: false });
@@ -387,6 +394,7 @@ export default function Preview({
       const slot = slots[k].current;
       const v = vids[k].current;
       const img = imgs[k].current;
+      const gif = gifs[k].current;
       const item = active.find((l) => l.index % 2 === k);
       slot.style.opacity = '1';
       slot.style.transform = '';
@@ -394,27 +402,29 @@ export default function Preview({
       const layer = layers[k].current;
       const cv = keyed[k].current;
       if (!item) {
+        releaseGif(gif);
         slot.style.visibility = 'hidden';
         if (!v.paused) v.pause();
         return;
       }
       const c = item.clip;
       const m = mediaById[c.mediaId];
+      const animated = isTimelineAnimatedImage(m);
+      gif.style.display = animated ? 'block' : 'none';
+      if (!animated) releaseGif(gif);
+      slot.dataset.previewClip = c.id;
       const fx = c.effects || [];
       slot.style.visibility = 'visible';
       slot.style.zIndex = item === incoming ? 2 : 1;
-      slot.style.background = c.gap ? project.background : '';
       layer.style.display = c.gap ? 'none' : '';
       if (decos[k].current) decos[k].current.style.display = c.gap ? 'none' : '';
       if (c.gap) {
         if (!v.paused) v.pause();
-        slot.style.filter = '';
-        slot.style.mixBlendMode = '';
         if (tr) Object.assign(slot.style, item === incoming ? tr.in : tr.out);
         return;
       }
-      slot.style.filter = clipCss(c);
-      slot.style.mixBlendMode = blendOf(c).css;
+      pictures[k].current.style.filter = clipCss(c);
+      pictures[k].current.style.mixBlendMode = blendOf(c).css;
       const motionNow = (hasMotion(c) || c.pin) ? stateAtPinned(project, { track: 'video', clip: c }, t - item.start, clipLen(c)) : undefined;
       Object.assign(layer.style, layerStyle(c, project.width, project.height, motionNow));
       if (decos[k].current) Object.assign(decos[k].current.style, decoStyle(c, project.width, project.height, motionNow));
@@ -425,10 +435,15 @@ export default function Preview({
       if (m.type === 'image') {
         v.style.display = 'none';
         if (!v.paused) v.pause();
-        img.style.display = 'block';
-        img.style.transform = flip;
-        const url = toFileUrl(m.path);
-        if (img.dataset.src !== url) { img.dataset.src = url; img.src = url; }
+        img.style.display = animated ? 'none' : 'block';
+        const url = mediaUrl(m.path);
+        if (animated) {
+          gif.style.transform = flip;
+          syncGif(gif, url, gifSourceTime(c, item.start, t, project.fps), redraw);
+        } else {
+          img.style.transform = flip;
+          if (img.dataset.src !== url) { img.dataset.src = url; img.src = url; }
+        }
       } else {
         img.style.display = 'none';
         v.style.display = 'block';
@@ -441,16 +456,16 @@ export default function Preview({
         const localTime = t - item.start;
         const weight = audioMix === null ? 1 : item === here[1] ? audioMix : 1 - audioMix;
         const gain = c.muted ? 0 : audioGain(c, localTime, item.end - item.start) * weight;
-        syncMedia(v, toFileUrl(previewPath(m)), c.in + localTime * speed, isPlaying, ep ? 0 : gain, rate, m.graphic);
+        syncMedia(v, mediaUrl(previewPath(m)), c.in + localTime * speed, isPlaying, ep ? 0 : gain, rate, m.graphic);
         if (ep && enhEls.current[c.id]) {
           enhSounding.add(c.id);
-          syncMedia(enhEls.current[c.id], toFileUrl(ep), localTime * speed, isPlaying, gain, rate);
+          syncMedia(enhEls.current[c.id], mediaUrl(ep), localTime * speed, isPlaying, gain, rate);
         }
         // The playback clock anchors to the lead (non-incoming) clip's element.
         if (item !== incoming || !leadRef.current) leadRef.current = { el: v, item, clip: c, rate };
       }
       // Chroma key: the media element stays (it plays the sound and decodes), the keyed canvas is what shows.
-      const src = m.type === 'image' ? img : v;
+      const src = animated ? gif : m.type === 'image' ? img : v;
       const pfx = pixelPasses(project, c, item.start, t - item.start);
       // While this clip is being visually cropped, the player shows its FULL source so the
       // crop frame can be dragged over the whole picture; the crop applies again on Done.
@@ -461,7 +476,8 @@ export default function Preview({
       src.style.visibility = processed ? 'hidden' : ''; // '' inherits: 'visible' would show through a hidden slot
       if (processed) {
         cv.style.transform = flip;
-        if (m.type === 'image') { if (img.complete) drawKeyed(cv, img, m.customInput?m.width:img.naturalWidth, m.customInput?m.height:img.naturalHeight, chroma, pfx, { crop, custom, staticPhoto: staticPhoto(m) }); }
+        if (animated) { if (gif.dataset.frameReady === 'true') drawKeyed(cv, gif, gif.width, gif.height, chroma, pfx, { crop, custom }); }
+        else if (m.type === 'image') { if (img.complete) drawKeyed(cv, img, m.customInput?m.width:img.naturalWidth, m.customInput?m.height:img.naturalHeight, chroma, pfx, { crop, custom, staticPhoto: staticPhoto(m) }); }
         else if (v.readyState >= 2) drawKeyed(cv, v, v.videoWidth, v.videoHeight, chroma, pfx, { crop, custom });
       }
     });
@@ -486,7 +502,7 @@ export default function Preview({
           return off;
         }
         const kc = keyed[k].current;
-        const srcEl = kc.style.display === 'block' ? kc : m.type === 'image' ? imgs[k].current : vids[k].current;
+        const srcEl = kc.style.display === 'block' ? kc : isTimelineAnimatedImage(m) ? gifs[k].current : m.type === 'image' ? imgs[k].current : vids[k].current;
         const motion = (hasMotion(item.clip) || item.clip.pin) ? stateAtPinned(project, {track:'video',clip:item.clip},t-item.start,clipLen(item.clip)) : undefined;
         off.dataset.renderError='';
         try { drawTransitionFrame(off,srcEl,item.clip,project,motion,redraw); } catch(error) { off.dataset.renderError='Could not render a transition: '+error.message; }
@@ -527,6 +543,7 @@ export default function Preview({
       const on = activeOverlayIds.has(c.id);
       el.slot.style.visibility = on ? 'visible' : 'hidden';
       if (!on) {
+        releaseGif(el.gif);
         if (el.v && !el.v.paused) el.v.pause();
         return;
       }
@@ -540,23 +557,27 @@ export default function Preview({
       const flip = `scale(${fx.includes('mirror') && !classicViaShader(c, 'mirror') ? -1 : 1}, ${fx.includes('flipv') && !classicViaShader(c, 'flipv') ? -1 : 1})`;
       const chroma = chromaOf(c);
       const live = !!(c.graphicDraft && el.live?.dataset.ready);
-      const src = live ? el.live : m.type === 'image' ? el.img : el.v;
+      const animated = !live && isTimelineAnimatedImage(m);
+      el.gif.style.display = animated ? 'block' : 'none';
+      if (!animated) releaseGif(el.gif);
+      const src = live ? el.live : animated ? el.gif : m.type === 'image' ? el.img : el.v;
       el.v.style.display = m.type === 'video' && !live ? 'block' : 'none';
-      el.img.style.display = m.type === 'image' && !live ? 'block' : 'none';
+      el.img.style.display = m.type === 'image' && !live && !animated ? 'block' : 'none';
       if (el.live) el.live.style.display = live ? 'block' : 'none';
       src.style.transform = flip;
       if (live) { if (!el.v.paused) el.v.pause(); }
+      else if (animated) syncGif(el.gif, mediaUrl(m.path), gifSourceTime(c, c.start, t, project.fps), redraw);
       else if (m.type === 'image') {
-        const url = toFileUrl(m.path);
+        const url = mediaUrl(m.path);
         if (el.img.dataset.src !== url) { el.img.dataset.src = url; el.img.src = url; }
       } else {
         const speed = c.speed || 1;
         const rate = speed * previewSpeed;
         const ep = enhPath(c);
-        syncMedia(el.v, toFileUrl(previewPath(m)), c.in + lt * speed, isPlaying, ep || c.muted ? 0 : audioGain(c, lt, clipLen(c)), rate, m.graphic);
+        syncMedia(el.v, mediaUrl(previewPath(m)), c.in + lt * speed, isPlaying, ep || c.muted ? 0 : audioGain(c, lt, clipLen(c)), rate, m.graphic);
         if (ep && enhEls.current[c.id]) {
           enhSounding.add(c.id);
-          syncMedia(enhEls.current[c.id], toFileUrl(ep), lt * speed, isPlaying, c.muted ? 0 : audioGain(c, lt, clipLen(c)), rate);
+          syncMedia(enhEls.current[c.id], mediaUrl(ep), lt * speed, isPlaying, c.muted ? 0 : audioGain(c, lt, clipLen(c)), rate);
         }
       }
       const pfx = pixelPasses(project, c, c.start, lt);
@@ -567,7 +588,8 @@ export default function Preview({
       src.style.visibility = processed ? 'hidden' : ''; // '' inherits: 'visible' would show through a hidden slot
       if (processed) {
         el.cv.style.transform = flip;
-        if (live || m.type === 'image') { if (src.complete) drawKeyed(el.cv, src, m.customInput?m.width:src.naturalWidth, m.customInput?m.height:src.naturalHeight, chroma, pfx, { crop, custom, staticPhoto: !live && staticPhoto(m) }); }
+        if (animated) { if (src.dataset.frameReady === 'true') drawKeyed(el.cv, src, src.width, src.height, chroma, pfx, { crop, custom }); }
+        else if (live || m.type === 'image') { if (src.complete) drawKeyed(el.cv, src, m.customInput?m.width:src.naturalWidth, m.customInput?m.height:src.naturalHeight, chroma, pfx, { crop, custom, staticPhoto: !live && staticPhoto(m) }); }
         else if (el.v.readyState >= 2) drawKeyed(el.cv, el.v, el.v.videoWidth, el.v.videoHeight, chroma, pfx, { crop, custom });
       }
     });
@@ -586,7 +608,7 @@ export default function Preview({
         const g = c.muted ? 0 : audioGain(c, lt, len);
         const ep = enhPath(c);
         const speed = c.speed || 1;
-        syncMedia(el, toFileUrl(ep || m.path), (ep ? 0 : c.in) + lt * speed, isPlaying, g, speed * previewSpeed);
+        syncMedia(el, mediaUrl(ep || m.path), (ep ? 0 : c.in) + lt * speed, isPlaying, g, speed * previewSpeed);
       } else if (!el.paused) el.pause();
     });
 
@@ -751,13 +773,17 @@ export default function Preview({
           transform: zoomTransform(view),
         }}>
           {[0, 1].map((k) => (
-            <div key={k} className="slot" ref={slots[k]}>
-              <div className="layer" ref={layers[k]}>
-                <video ref={vids[k]} preload="auto" playsInline onSeeked={redraw} onLoadedData={redraw} />
-                <img ref={imgs[k]} alt="" onLoad={redraw} />
-                <canvas ref={keyed[k]} className="keyed" />
+            <div key={k} className="slot" ref={slots[k]} style={{ background: project.background }}>
+              {/* Transitions blend complete frames, including exposed canvas around a fitted or masked shot. */}
+              <div className="main-picture" ref={pictures[k]}>
+                <div className="layer" ref={layers[k]}>
+                  <video ref={vids[k]} preload="auto" playsInline onSeeked={redraw} onLoadedData={redraw} />
+                  <img ref={imgs[k]} alt="" onLoad={redraw} />
+                  <canvas ref={gifs[k]} className="gif-frame" width={1} height={1} />
+                  <canvas ref={keyed[k]} className="keyed" />
+                </div>
+                <div className="layer deco" ref={decos[k]} />
               </div>
-              <div className="layer deco" ref={decos[k]} />
             </div>
           ))}
           <canvas className="fx-transition" ref={trCanvas} />
@@ -789,7 +815,7 @@ export default function Preview({
                 const track = (project.overlayClips || []).some((c) => c.id === srcClip.id) ? 'overlay' : 'video';
                 const r = e.currentTarget.getBoundingClientRect();
                 const res = await pickColorAt({
-                  project, clip: srcClip, media: srcMedia, track, time, overlayEls,
+                  project, clip: srcClip, media: srcMedia, track, time, overlayEls, mediaUrl,
                   sx: (e.clientX - r.left) / r.width, sy: (e.clientY - r.top) / r.height,
                 });
                 if (res === 'miss') return; // clicked outside the picture: stay in the mode
@@ -1082,7 +1108,7 @@ function sampleDrawable(drawable, w, h, fx, fy) {
   }
 }
 
-async function pickColorAt({ project, clip, media, track, time, sx, sy, overlayEls }) {
+async function pickColorAt({ project, clip, media, track, time, sx, sy, overlayEls, mediaUrl }) {
   const len = clipLen(clip);
   let start = clip.start || 0;
   if (track === 'video') {
@@ -1108,23 +1134,27 @@ async function pickColorAt({ project, clip, media, track, time, sx, sy, overlayE
   let el = null;
   if (track === 'overlay' && overlayEls && overlayEls.current) {
     const o = overlayEls.current[clip.id];
-    if (o) el = media.type === 'image' ? o.img : o.v;
+    if (o) el = isTimelineAnimatedImage(media) ? o.gif : media.type === 'image' ? o.img : o.v;
   }
   if (!el) {
-    const url = toFileUrl(media.path);
-    el = [...document.querySelectorAll('.stage video, .stage img')].find((n) => (n.currentSrc || n.src) === url) || null;
+    const url = mediaUrl(media.type === 'video' ? previewPath(media) : media.path);
+    el = [...document.querySelectorAll('.stage video, .stage img, .stage .gif-frame')].find(n => n.closest('.slot')?.dataset.previewClip === clip.id && n.dataset.src === url) || null;
   }
   if (el) {
-    const ready = media.type === 'image' ? (el.complete && !!el.naturalWidth) : el.readyState >= 2;
+    const ready = isTimelineAnimatedImage(media) ? el.dataset.frameReady === 'true' : media.type === 'image' ? (el.complete && !!el.naturalWidth) : el.readyState >= 2;
     if (ready) {
-      const hex = sampleDrawable(el, media.type === 'image' ? el.naturalWidth : el.videoWidth, media.type === 'image' ? el.naturalHeight : el.videoHeight, srcX, srcY);
+      const hex = sampleDrawable(el, el.naturalWidth || el.videoWidth || el.width, el.naturalHeight || el.videoHeight || el.height, srcX, srcY);
       if (hex) return hex;
     }
   }
   // Route 2: a full-res frame grab of the same source instant via IPC.
   try {
-    const at = media.type === 'video' ? (clip.in || 0) + lt * (clip.speed || 1) : 0;
-    const res = await window.api.frameGrab(media.path, at);
+    let at = media.type === 'video' ? (clip.in || 0) + lt * (clip.speed || 1) : 0;
+    if (isTimelineAnimatedImage(media)) {
+      at = gifSourceTime(clip, start, time, project.fps);
+      if (media.animationDuration > 0) at %= media.animationDuration;
+    }
+    const res = await window.api.frameGrab(media.path, at, media.videoStream);
     if (res && res.ok) {
       const img = new Image();
       await new Promise((done, fail) => { img.onload = done; img.onerror = fail; img.src = toFileUrl(res.path); });

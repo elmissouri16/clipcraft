@@ -1,10 +1,11 @@
+import { gifSourceTime, isTimelineAnimatedImage } from '../preview/gifFrame.js';
 import { frozenGraphicRecipe } from '../../../shared/graphicPhotoInputs.mjs';
 // Everyday editor controls shared by the API and native agent transports.
 // All writes use the runner's guarded dispatch; no direct store mutation here.
-import { LAYERED, clipEffectTime, clipLayer, clipLen, freeLen, findLinkPartner, isLayerLocked, layerCount, layerFree, layerStateOf, uid, videoLayout, MIN_CLIP } from '../../state/store.js';
+import { LAYERED, clipEffectTime, clipLayer, clipLen, freeLen, findLinkPartner, isLayerLocked, layerCount, layerFree, layerSounds, layerStateOf, uid, videoLayout, MIN_CLIP } from '../../state/store.js';
 import { stateAt } from '../timeline/anim.js';
 import { sliceFades } from '../audio/fades.js';
-import { reverseUpdates, unreverseUpdates } from '../timeline/reverse.js';
+import { outerProcessing, reverseUpdates, unreverseUpdates } from '../timeline/reverse.js';
 
 const S = { type: 'STRING' }, N = { type: 'NUMBER' }, B = { type: 'BOOLEAN' };
 export const EDITING_DECLARATIONS = [{
@@ -131,7 +132,7 @@ export function createEditingTools(env) {
       if (a.action === 'freeze') {
         if (!['video', 'overlay'].includes(found.track)) throw Error('Freeze requires a picture clip.');
         const media = p.media.find(m => m.id === c.mediaId), start = startOf(found), length = clipLen(c);
-        if (media?.type !== 'video') throw Error('Freeze requires a video source.');
+        if (media?.type !== 'video' && !isTimelineAnimatedImage(media)) throw Error('Freeze requires a video or animated picture.');
         if (c.linkId) throw Error('Unlink this picture/audio pair before freezing a picture interval.');
         if (c.pin) throw Error('Unpin the picture before creating a static frame hold.');
         const time = a.time_sec, duration = a.duration_sec ?? 2, end = time + duration;
@@ -142,14 +143,20 @@ export function createEditingTools(env) {
         const incoming = found.track === 'video' && index > 0 ? Math.max(0, layout[index - 1].end - start) : 0;
         const outgoing = found.track === 'video' && index < layout.length - 1 ? Math.max(0, start + length - layout[index + 1].start) : 0;
         if (left < incoming - 1e-6 || right < outgoing - 1e-6) throw Error('Choose a frame-hold interval outside transition overlaps.');
-        const audioLayer = () => {
-          for (let layer = 0; layer < 128; layer++) if (!isLayerLocked(p, 'audio', layer) && layerFree(p, 'audio', layer, time, duration)) return layer;
-          throw Error('No unlocked audio layer is available to preserve this interval’s sound.');
-        };
         const preserveAudio = media.hasAudio && !c.muted && (c.volume ?? 1) > 0;
-        const layer = preserveAudio ? audioLayer() : null;
+        const sourceLayer = clipLayer(found.track, c);
+        const sourceAudible = !c.disabled && !layerStateOf(p, found.track, sourceLayer).hidden && layerSounds(p, found.track, sourceLayer);
+        let layer = 0;
+        if (preserveAudio) {
+          for (; layer < 128; layer++) {
+            const state = layerStateOf(p, 'audio', layer);
+            if (state.locked || !layerFree(p, 'audio', layer, time, duration)) continue;
+            if (!sourceAudible || (!state.hidden && layerSounds(p, 'audio', layer))) break;
+          }
+          if (layer === 128) throw Error('The current mix has no available audio layer for the frame hold. Make an unlocked audio layer audible over this interval.');
+        }
         if (!api.agentMediaJob) throw Error('Restart ClipCraft to load agent media jobs.');
-        const sourceAt = c.in + left * (c.speed || 1);
+        const sourceAt = isTimelineAnimatedImage(media) ? gifSourceTime(c, start, time, p.fps) : c.in + left * (c.speed || 1);
         const frame = await api.agentMediaJob({ requestId: env.requestId, action: 'frame', item: media, at: sourceAt });
         if (frame?.error || !frame?.path) throw Error(frame?.error || 'Could not extract the frame.');
         const still = env.addProbed({ ...frame, origin: 'freeze', frozenGraphic: frozenGraphicRecipe(media, sourceAt) });
@@ -166,7 +173,7 @@ export function createEditingTools(env) {
         const motion = stateAt(c, left, length);
         actions.push({ type: 'update', track: found.track, id: target, patch: {
           mediaId: still.id, in: 0, out: duration, speed: 1, transform: motion.transform, opacity: motion.opacity,
-          frozenEffectTime: clipEffectTime(c, left), anim: undefined, keyframes: undefined, track: undefined, pin: undefined, enhance: undefined, reversed: undefined,
+          frozenEffectTime: clipEffectTime(c, left), anim: undefined, keyframes: undefined, track: undefined, pin: undefined, enhance: undefined, reversed: undefined, stabilize: undefined, handleTiming: undefined,
           muted: true, fadeIn: 0, fadeOut: 0, fadeInOffset: 0, fadeOutOffset: 0,
         } });
         let audioId;
@@ -174,7 +181,7 @@ export function createEditingTools(env) {
           audioId = uid();
           actions.push({ type: 'insertAudioClip', clip: {
             id: audioId, mediaId: c.mediaId, start: time, in: sourceAt, out: sourceAt + duration * (c.speed || 1),
-            speed: c.speed || 1, layer, volume: c.volume ?? 1, volumeKeys: c.volumeKeys, audioFx: c.audioFx, enhance: c.enhance,
+            speed: c.speed || 1, layer, muted: !sourceAudible, volume: c.volume ?? 1, volumeKeys: c.volumeKeys, audioFx: c.audioFx, enhance: c.enhance,
             ...sliceFades(c, left, left + duration, length),
           } });
         }
@@ -192,6 +199,7 @@ export function createEditingTools(env) {
         if (!media || media.type === 'image') throw Error('Reverse requires a video or audio source.');
         if (c.reversed) {
           // Back to the original, on the part of it this clip (or this piece of it) plays now.
+          if (outerProcessing(p, c) === 'stabilize') throw Error('Turn off Stabilize before restoring forward playback.');
           const updates = unreverseUpdates(p, found.track, c);
           if (!updates.length) { throw Error('The original media for this reversed clip is missing from the project.'); }
           dispatch({ type: 'updateMany', updates });

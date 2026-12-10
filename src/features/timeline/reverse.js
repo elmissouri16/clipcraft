@@ -17,7 +17,16 @@ const near = (a, b) => Math.abs(a - b) < 1e-9;
 const tidy = (v) => Number(v.toFixed(9));
 
 // The same easing played backwards: the curve turned half a turn (an ease-in becomes an ease-out).
+const nativeReverse = new Map([
+  ['in', 'out'], ['out', 'in'], ['inout', 'inout'], ['continuous', 'continuous'],
+  ['spring', 'reverseSpring'], ['reverseSpring', 'spring'], ['back', 'reverseBack'], ['reverseBack', 'back'],
+]);
+
 export function reverseEase(e) {
+  return nativeReverse.get(e) ?? reverseBezier(e);
+}
+
+function reverseBezier(e) {
   if (!e || e === 'linear') return e;
   const [x1, y1, x2, y2] = ptsOf(e), r = [1 - x2, 1 - y2, 1 - x1, 1 - y1].map(tidy);
   const preset = EASE_PRESETS.find((p) => p.pts.every((v, i) => near(v, r[i])));
@@ -26,12 +35,12 @@ export function reverseEase(e) {
 
 // Keyframes at mirrored times, in time order. A key's ease shapes the segment arriving at it, so
 // each segment's ease moves to its new arriving key and plays backwards.
-function mirrorKeys(keys, at) {
+function mirrorKeys(keys, at, easeFor = reverseEase) {
   if (!Array.isArray(keys)) return keys;
   const list = [...keys].filter((k) => k && Number.isFinite(k.t)).sort((a, b) => a.t - b.t), n = list.length;
   // New key j is old key n-1-j; the segment arriving at it was the one arriving at old key n-j.
   return list.map((_, j) => {
-    const { e, ...key } = list[n - 1 - j], ease = j ? reverseEase(list[n - j].e) : undefined;
+    const { e, ...key } = list[n - 1 - j], ease = j ? easeFor(list[n - j].e) : undefined;
     return { ...key, t: tidy(at - key.t), ...(ease && ease !== 'linear' ? { e: ease } : {}) };
   });
 }
@@ -52,6 +61,21 @@ function mirrorSourceData(clip, at, lo, hi) {
   if (Array.isArray(clip.volumeKeys)) patch.volumeKeys = mirrorVolume(clip.volumeKeys, at, lo, hi);
   if (clip.track && Array.isArray(clip.track.points)) patch.track = { ...clip.track, points: clip.track.points.map((q) => (q && Number.isFinite(q.t) ? { ...q, t: tidy(at - q.t) } : q)).sort((a, b) => a.t - b.t) };
   return patch;
+}
+
+// Remove stacked source renders from the outside in. Older projects identify their outer render
+// by the generated library item's origin or the cache filename, also retained in portable bundles.
+export function outerProcessing(project, clip) {
+  if (!clip.reversed || !clip.stabilize) return null;
+  if (clip.reversed.afterStabilize) return 'reverse';
+  if (clip.stabilize.afterReverse) return 'stabilize';
+  const processOf = id => {
+    const media = project.media.find(item => item.id === id);
+    if (['reverse', 'stabilize'].includes(media?.origin)) return media.origin;
+    if (/-rev\.(mp4|mov)$/i.test(media?.path)) return 'reverse';
+    if (/-stab\.(mp4|mov)$/i.test(media?.path)) return 'stabilize';
+  };
+  return processOf(clip.mediaId) || (processOf(clip.stabilize.mediaId) === 'reverse' ? 'stabilize' : 'reverse');
 }
 
 // The original media's window a clip plays now, forwards: { mediaId, in, out }.
@@ -76,20 +100,31 @@ export function reverseUpdates(project, track, clip, media) {
   const patch = { mediaId: media.id, in: 0, out: Math.min(media.duration ?? Infinity, to - from), ...mirrorSourceData(clip, to, from, to),
     // The Voice Enhancer's render is of the forward sound: it waits until Reverse is undone.
     enhance: undefined,
-    reversed: { mediaId: clip.mediaId, in: from, out: to, original: { keyframes: clip.keyframes, track: clip.track, enhance: clip.enhance, volumeKeys: clip.volumeKeys } } };
+    reversed: { ...(clip.stabilize && { afterStabilize: true }), mediaId: clip.mediaId, in: from, out: to, easingVersion: 2, original: { keyframes: clip.keyframes, track: clip.track, enhance: clip.enhance, volumeKeys: clip.volumeKeys } } };
   return swapUpdates(project, track, clip, patch);
 }
 
-// Reverse off: the clip plays the part of the original its current window stands for. A clip still
-// on its whole rendered window gets its saved source-time data back exactly; a cut or trimmed piece
-// gets its own data mirrored back.
+// On the full window, keep the exact original data for untouched fields, including
+// keys outside the rendered volume window. Edits and removals follow the live clip.
+const sameStoredValue = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 export function unreverseUpdates(project, track, clip) {
   const r = clip.reversed;
-  if (!r || !project.media.some(m => m.id === r.mediaId && !m.missing)) return [];
+  if (!r || outerProcessing(project, clip) === 'stabilize' || !project.media.some(m => m.id === r.mediaId && !m.missing)) return [];
   const w = forwardWindow(clip);
-  const whole = near(w.in, r.in || 0) && near(w.out, r.out) && r.original;
-  const data = whole ? { keyframes: r.original.keyframes, track: r.original.track, volumeKeys: r.original.volumeKeys }
-    : mirrorSourceData(clip, r.out, clip.in || 0, clip.out);
+  const data = mirrorSourceData(clip, r.out, clip.in || 0, clip.out);
+  if (r.original && near(w.in, r.in || 0) && near(w.out, r.out)) {
+    const { original } = r;
+    // Older saves mirrored native easing through the Bézier-only implementation.
+    const easeFor = r.easingVersion === 2 ? reverseEase : reverseBezier;
+    for (const [key, list] of Object.entries(clip.keyframes || {})) {
+      const saved = original.keyframes?.[key];
+      if (sameStoredValue(list, mirrorKeys(saved, r.out, easeFor))) data.keyframes[key] = saved;
+    }
+    const expected = mirrorSourceData({ track: original.track, volumeKeys: original.volumeKeys }, r.out, r.in || 0, r.out);
+    for (const key of ['track', 'volumeKeys']) {
+      if (sameStoredValue(clip[key], expected[key])) data[key] = original[key];
+    }
+  }
   const patch = { mediaId: r.mediaId, in: w.in, out: w.out, ...data, enhance: r.original ? r.original.enhance : clip.enhance, reversed: null };
   return swapUpdates(project, track, clip, patch);
 }

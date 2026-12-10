@@ -3,6 +3,7 @@ import {
   Crop, Pipette, RotateCcw,
 } from 'lucide-react';
 import { clipLen, findClipIn, formatTime, uid } from "../../../state/store.js";
+import { outerProcessing } from '../../timeline/reverse.js';
 import { originalWindow, stabilizeOffUpdates, stabilizeUpdates } from '../stabilize.js';
 import { FILTERS, TRANSITIONS } from "../../effects/effects.js";
 import { directionGroupFor } from "../../effects/collections.js";
@@ -67,6 +68,7 @@ function Stabilize({ clip, media, project, track, dispatch, readLive }) {
   const [job, setJob] = useState(null); // { fraction } while working
   const [error, setError] = useState('');
   const st = clip.stabilize || null;
+  const reverseFirst = outerProcessing(project, clip) === 'reverse';
   const orig = st ? project.media.find((m) => m.id === st.mediaId) : media;
   useEffect(() => window.api.onStabilizeProgress((p) => { if (p.path === orig?.path) setJob({ fraction: p.fraction }); }), [orig?.path]);
   if (!orig || orig.type !== 'video') return null;
@@ -79,7 +81,7 @@ function Stabilize({ clip, media, project, track, dispatch, readLive }) {
     const w = originalWindow(clip);
     const started = readLive?.();
     setJob({ fraction: 0 });
-    const res = await window.api.stabilizeRun({ path: orig.path, duration: orig.duration, hdr: orig.hdr }, w.in, w.out, level);
+    const res = await window.api.stabilizeRun({ path: orig.path, videoStream: orig.videoStream, audioStream: orig.audioStream, duration: orig.duration, hdr: orig.hdr, pixFmt: orig.pixFmt, hasAlpha: orig.hasAlpha, vcodec: orig.vcodec }, w.in, w.out, level);
     setJob(null);
     if (res.canceled) return;
     if (res.error) return setError(res.error);
@@ -95,11 +97,11 @@ function Stabilize({ clip, media, project, track, dispatch, readLive }) {
   };
   return (
     <Section title={t('clip.stabilize')}>
-      <p className="dim small">{t('clip.steadies_shaky_camera_footage_like_a_gimba')}</p>
+      <p className="dim small">{t(reverseFirst ? 'clip.restore_forward_before_stabilize' : 'clip.steadies_shaky_camera_footage_like_a_gimba')}</p>
       <div className="seg-tabs small stab-levels" role="radiogroup" aria-label={t('clip.stabilize')}>
         {STAB_LEVELS.map(([id, name]) => (
           <button key={id} role="radio" aria-checked={(st?.level || 'off') === id} className={(st?.level || 'off') === id ? 'on' : ''}
-            disabled={!!job} onClick={() => choose(id)}>{name}</button>
+            disabled={!!job || reverseFirst} onClick={() => choose(id)}>{name}</button>
         ))}
       </div>
       {job && (

@@ -53,6 +53,17 @@ const plain = fresh().present;
 assert.equal(renderable(plain), plain, 'nothing deactivated: same object');
 
 assert.deepEqual(pickAttributes({ id: 'k', filter: 'bw', transform: { scale: 2 }, in: 3 }), { filter: 'bw', transform: { scale: 2 } });
+// Pasting a look onto a different recording must retain that recording's own sound.
+const enhanced = { on: true, strength: 'strong', path: 'first-speaker.wav', from: 0, to: 2 };
+const attributes = pickAttributes({ filter: 'bw', volume: 0.8, speed: 1.5, enhance: enhanced });
+assert.deepEqual(attributes, { filter: 'bw', speed: 1.5, volume: 0.8 });
+const otherVoice = { ...enhanced, path: 'second-speaker.wav' };
+const pasted = run(fresh(),
+  { type: 'update', track: 'video', id: 'b', patch: { enhance: otherVoice } },
+  { type: 'update', track: 'video', id: 'b', patch: attributes },
+  { type: 'update', track: 'video', id: 'a', patch: attributes });
+assert.deepEqual(pasted.present.videoClips[1].enhance, otherVoice);
+assert.equal(pasted.present.videoClips[0].enhance, undefined);
 console.log('CLIP MENU OK');
 
 const { clipAudioMix, audioGain } = await import('../../../src/features/audio/fades.js');

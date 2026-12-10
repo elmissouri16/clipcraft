@@ -6,6 +6,7 @@
 // A frame whose best match is weak does not teleport the path: the search widens once, and if it is still weak
 // the point holds the last position and is marked with its low score, so occlusions bend the path, not break it.
 const crypto = require('crypto');
+const { sourceKey, videoStreamSpec } = require('./quality.cjs');
 // Temporary names carry this process's tag: two running instances never write the same partial file.
 const PART_TAG = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 const fs = require('fs');
@@ -154,9 +155,7 @@ const r4 = (v) => Math.round(v * 10000) / 10000;
 
 function outFile(item, from, to, pick, box, cacheDir) {
   const st = fs.statSync(item.path);
-  const key = crypto.createHash('sha1')
-    .update(`${item.path}|${st.size}|${st.mtimeMs}|track2|${from}|${to}|${r4(pick.x)},${r4(pick.y)}|${r4(box.w)},${r4(box.h)}`)
-    .digest('hex').slice(0, 16);
+  const key = sourceKey(item, st, `track2|${from}|${to}|${r4(pick.x)},${r4(pick.y)}|${r4(box.w)},${r4(box.h)}`);
   return path.join(cacheDir, `${key}-track.json`);
 }
 
@@ -181,7 +180,7 @@ async function trackMotion(item, { from = 0, to, pick, box = { w: 0.055, h: 0.09
   const totalFrames = Math.max(1, Math.round(len * TRACK_FPS));
 
   const points = await new Promise((resolve, reject) => {
-    const args = ['-hide_banner', '-nostats', '-ss', a.toFixed(6), '-i', item.path,
+    const args = ['-hide_banner', '-nostats', '-ss', a.toFixed(6), '-i', item.path, '-map', videoStreamSpec(0, item),
       '-vf', `fps=${TRACK_FPS},scale=${WORK_W}:${workH}:flags=bilinear,format=gray`,
       '-t', len.toFixed(6), '-f', 'rawvideo', '-pix_fmt', 'gray', '-'];
     const p = spawn(ffmpegPath, args, { windowsHide: true });

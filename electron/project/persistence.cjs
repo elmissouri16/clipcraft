@@ -42,6 +42,44 @@ if (!isMainThread) {
   }
 
   // Stage complete files on the destination volume before publishing either.
+  // Stage the document first. Publish the sidecar before stripping any embedded
+  // chat, and restore its previous contents if the final document rename fails.
+  function writeProject(file, json, chat) {
+    const document = `${file}.part`, sidecar = sidecars.chatPath(file);
+    fs.writeFileSync(document, projectFiles.relativizeBundleAssets(json, file), 'utf8');
+    let backupDir, backup, published = false;
+    try {
+      if (chat !== undefined) {
+        const old = fs.lstatSync(sidecar, { throwIfNoEntry: false });
+        if (old) {
+          if (!old.isFile()) throw new Error('The project chat destination must be a regular file.');
+          backupDir = fs.mkdtempSync(path.join(path.dirname(file), '.clipcraft-chat-'));
+          backup = path.join(backupDir, 'previous.json');
+          fs.copyFileSync(sidecar, backup);
+          fs.utimesSync(backup, old.atime, old.mtime);
+        }
+        sidecars.writeChat(file, chat);
+        published = true;
+      }
+      fs.renameSync(document, file);
+      return true;
+    } catch (error) {
+      if (published) {
+        if (backup) {
+          const restore = backup;
+          // Leave the recovery copy in place if even restoring the sidecar fails.
+          backupDir = null;
+          fs.renameSync(restore, sidecar);
+          fs.rmdirSync(path.dirname(restore));
+        } else if (chat != null) fs.unlinkSync(sidecar);
+      }
+      throw error;
+    } finally {
+      fs.rmSync(document, { force: true });
+      if (backupDir) fs.rmSync(backupDir, { recursive: true, force: true });
+    }
+  }
+
   // A new project must never replace a file that appeared after preflight.
   function writeNewProject(file, json, chat) {
     const sidecar = sidecars.chatPath(file);
@@ -91,11 +129,8 @@ if (!isMainThread) {
   parentPort.on('message', ({ id, kind, args }) => {
     try {
       let value;
-      if (kind === 'project') {
-        const [file, json] = args;
-        const document = projectFiles.relativizeBundleAssets(json, file);
-        fs.writeFileSync(`${file}.part`, document, 'utf8');fs.renameSync(`${file}.part`, file);value = true;
-      } else if (kind === 'newProject') value = writeNewProject(...args);
+      if (kind === 'project') value = writeProject(...args);
+      else if (kind === 'newProject') value = writeNewProject(...args);
       else if (kind === 'slot') value = slots.writeSlot(...args);
       else if (kind === 'rename') value = slots.renameProject(...args);
       else if (kind === 'chat') value = sidecars.writeChat(...args);
@@ -135,10 +170,16 @@ if (!isMainThread) {
         catch (error) { this.pending.delete(id);if (!this.pending.size) this.worker.unref();reject(error); }
       });
     }
-    writeProject(file, json) { return this.request('project', [file, json]); }
+    writeProject(file, json, chat) { return this.request('project', [file, json, chat]); }
     writeNewProject(file, json, chat) { return this.request('newProject', [file, json, chat]); }
     readProject(file, cacheDir, allowUnreadable = false) { return this.request('readProject', [file, cacheDir, allowUnreadable]); }
-    readSlot(root, id, cacheDir) { return this.request('readSlot', [root, id, cacheDir]); }
+    async readSlot(root, id, cacheDir) {
+      const restored = await this.request('readSlot', [root, id, cacheDir]);
+      if (restored.slot?.project) {
+        await require('./projectfile.cjs').refreshMediaSizes(restored.slot.project, file => require('../media/ffmpeg.cjs').probe(file));
+      }
+      return restored;
+    }
     writeSlot(root, record) { return this.request('slot', [root, record]); }
     renameProject(root, id, file, name) { return this.request('rename', [root, id, file, name]); }
     // The chat sidecar of a project file (null removes it), and a slot's chat on its own.

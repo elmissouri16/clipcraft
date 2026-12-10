@@ -20,7 +20,7 @@ const passSignature = async passes => Promise.all(passes.map(async pass => {
     digest = crypto.subtle.digest('SHA-256', pass.lut.data).then(bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,'0')).join(''));
     lutDigests.set(pass.lut, digest);
   }
-  return { lut: await digest, size: pass.lut.size, K: pass.K };
+  return { lut: await digest, size: pass.lut.size, domainMin: pass.lut.domainMin, domainMax: pass.lut.domainMax, K: pass.K };
 }));
 const activeEffects = (project, from, to) => (project.effectClips || []).filter(e => e.start < to && e.start + e.duration > from);
 const unwrap = (r) => {

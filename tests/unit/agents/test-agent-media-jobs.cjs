@@ -23,6 +23,10 @@ const rms = bytes => { let sum = 0;for (let i = 0; i < bytes.length; i += 4) sum
   const frame = await runEditorMediaJob({ action: 'frame', item, at: 1.2 }, options);
   assert.equal(frame.type, 'image');assert.ok(pixel(frame.path)[2] > 180);
   const again = await runEditorMediaJob({ action: 'frame', item, at: 1.2 }, options);assert.equal(again.path, frame.path);
+  for (const [at, channel] of [[.95, 0], [1, 2], [1.99, 2]]) {
+    const held = await runEditorMediaJob({ action: 'frame', item, at }, options);
+    assert.ok(pixel(held.path)[channel] > 180, `hold the frame displayed at ${at} s`);
+  }
   const hdr = path.join(dir, 'hdr.mp4');
   execFileSync(ffmpeg.ffmpegPath, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=96x64:r=10:d=1', '-color_trc', 'smpte2084', '-color_primaries', 'bt2020', '-colorspace', 'bt2020nc', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', hdr]);
   const hdrItem = { ...await ffmpeg.probe(hdr), path: hdr };assert.equal(hdrItem.hdr, true);

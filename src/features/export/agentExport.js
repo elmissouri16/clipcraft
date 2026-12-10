@@ -15,9 +15,8 @@ function projectForRange(project, range, outputFps) {
   const endSample = Math.max(firstSample + 1, Math.round(range.end * 48000));
   const audioUsed = (start, end) => Math.round(start * 48000) < endSample && Math.round(end * 48000) > firstSample;
   const placedAudioUsed = clip => {
-    // The mixer delays placed clips in whole milliseconds. Echo can carry
-    // sound past the end of the clip's picture.
-    const start = Math.round(Math.max(0, clip.start) * 1000) / 1000;
+    // An echo can carry sound past the end of the clip's picture.
+    const start = Math.max(0, clip.start);
     const echo = clip.audioFx?.echo;
     const tail = echo ? Math.round(Math.min(900, Math.max(20, Number(echo.delay ?? 180) || 0))) / 1000 : 0;
     return !clip.muted && audioUsed(start, start + clipLen(clip) + tail);
