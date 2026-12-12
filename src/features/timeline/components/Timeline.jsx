@@ -487,13 +487,14 @@ export default function Timeline({
   const userScrollAt = useRef(-1e9); // far in the past: a fresh page has no recent user scroll
   const liveSpan = useMemo(() => {
     if (!agentMarks.any || (!agentMarks.live.size && !agentMarks.liveRanges.length)) return null;
-    let start = Infinity, end = -Infinity;
+    const targets = [...agentMarks.liveRanges];
     for (const key of agentMarks.live.keys()) {
       const i = key.indexOf(':'), s = clipSpan(project, key.slice(0, i), key.slice(i + 1));
-      if (s) { start = Math.min(start, s.start); end = Math.max(end, s.start + s.len); }
+      if (s) targets.push({ start: s.start, end: s.start + s.len });
     }
-    for (const r of agentMarks.liveRanges) { start = Math.min(start, r.start); end = Math.max(end, r.end); }
-    return Number.isFinite(start) ? { start, end } : null;
+    let start = Infinity, end = -Infinity;
+    for (const r of targets) { start = Math.min(start, r.start); end = Math.max(end, r.end); }
+    return Number.isFinite(start) ? { start, end, targets } : null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentMarks, layout, project]);
   useEffect(() => {
@@ -502,6 +503,9 @@ export default function Timeline({
     if (performance.now() - userScrollAt.current < 2000) return; // the newest live target always wins otherwise
     const width = sc.clientWidth - HEADER, x0 = span.start * pps, x1 = span.end * pps, left = sc.scrollLeft, right = left + width;
     if (x0 >= left + 24 && x1 <= right - 24) return;
+    // A long title or range can already fill the view. Check real targets
+    // individually so a gap between two off-screen clips still scrolls.
+    if (span.targets.some(r => r.start * pps <= left && r.end * pps >= right)) return;
     const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     sc.scrollTo({ left: Math.max(0, x0 - width * 0.15), behavior: reduced ? 'auto' : 'smooth' });
     // eslint-disable-next-line react-hooks/exhaustive-deps

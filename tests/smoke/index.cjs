@@ -1233,6 +1233,9 @@ module.exports = async function smoke(win, app, dir) {
       await until(`!!document.querySelector('.set2-rail button[data-section=language]')`, 30000);
       result.railLanguage = await q(`document.querySelector('.set2-rail button[data-section=language]')?.textContent.trim() || ''`);
       result.railGeneral = await q(`document.querySelector('.set2-rail-label')?.textContent.trim() || ''`);
+      await q(`document.querySelector('.set2-rail button[data-section=mcp]').click()`);
+      await until(`!!document.querySelector('.set2-rail button[data-section=mcp].on')`, 15000);
+      result.railOverflow = await q(`[...document.querySelectorAll('.set2-rail button')].filter(b => b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1).map(b => b.textContent.trim())`);
       await q(`document.querySelector('.set2-rail button[data-section=language]').click()`);
       await until(`!!document.querySelector('.set2-page select') && !!document.querySelector('.set2-page-head h4')`, 15000); // a DOM node result cannot be returned since Electron 45
       result.languagePageTitle = await q(`document.querySelector('.set2-page-head h4')?.textContent || ''`);
@@ -1244,7 +1247,7 @@ module.exports = async function smoke(win, app, dir) {
       result.englishLeft = await q(`[...document.querySelectorAll('.modal.about button, .home-top button')].map((b) => b.textContent.trim()).filter((s) => /^(Open project|Import media|Record screen|Releases on GitHub|Source code)$/.test(s))`);
       await q('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))'); await wait(150);
       await shot(`language-${uiLang}.png`);
-      result.ok = result.lang === uiLang && JSON.stringify(result.homeActions) === JSON.stringify(result.expectedActions) && result.newProject === fr['home.new_project'] && result.railLanguage === fr['settings.language'] && result.railGeneral === fr['settings.general'] && result.selected === uiLang && result.englishLeft.length === 0 && result.errors.length===0;
+      result.ok = result.lang === uiLang && JSON.stringify(result.homeActions) === JSON.stringify(result.expectedActions) && result.newProject === fr['home.new_project'] && result.railLanguage === fr['settings.language'] && result.railGeneral === fr['settings.general'] && result.railOverflow.length === 0 && result.selected === uiLang && result.englishLeft.length === 0 && result.errors.length===0;
     } catch (e) {
       result.error = e.message;
     }

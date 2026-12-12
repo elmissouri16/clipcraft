@@ -28,6 +28,7 @@ export default function ShortcutSettings({ saved, onSaved }) {
     e.preventDefault(); e.stopPropagation();
     const combo = comboFromEvent(e);
     if (!combo) return; // a modifier alone: keep waiting for the key
+    if (combo === 'Escape') { setRecording(null); return; }
     const { map: next, movedFrom } = assignCombo(map, id, combo);
     setRecording(null);
     commit(next, movedFrom ? t('shortcuts.combo_moved_from_action_to_action', { combo, from: label(movedFrom), to: label(id) }) : '');

@@ -375,6 +375,7 @@ export function videoClipAt(p, t) {
 }
 
 const TRACKS = { video: 'videoClips', overlay: 'overlayClips', text: 'textClips', audio: 'audioClips', effect: 'effectClips' };
+const FREE_TRACKS = ['overlay', 'audio', 'text', 'effect'];
 
 export const IMAGE_DEFAULT = 4;
 
@@ -541,6 +542,38 @@ function textEditPatch(clip, patch, fps) {
 function trailingCoverage(project) {
   const tail = project.videoClips.at(-1);
   return tail?.gap && tail.agentCoverage === true ? tail : null;
+}
+
+// An automatic gap follows manual edits to the content it was covering.
+// Respect edits to the main track itself. During a drag, wait until release
+// so reversing direction can still restore the original end.
+function resizeAutomaticCoverage(before, after) {
+  if (before.videoClips !== after.videoClips || !before.videoClips?.length) return after;
+  const tail = trailingCoverage(before);
+  if (!tail || isLayerLocked(after, 'video', 0)) return after;
+  if (FREE_TRACKS.every(track => before[TRACKS[track]] === after[TRACKS[track]])) return after;
+  const { start, end } = videoLayout(before.videoClips).at(-1);
+  let required = start, matched = false;
+  for (const track of FREE_TRACKS) {
+    const key = TRACKS[track], atEnd = new Set();
+    for (const clip of before[key] || []) {
+      if (Math.abs(clip.start + freeLen(track, clip) - end) <= 1e-7) atEnd.add(clip.id);
+    }
+    if (atEnd.size) matched = true;
+    for (const clip of after[key] || []) {
+      const stop = clip.start + freeLen(track, clip);
+      // Only clips that defined the old end may extend it. A long music bed
+      // keeps its existing coverage without pulling its unused part into export.
+      required = Math.max(required, atEnd.has(clip.id) ? stop : Math.min(end, stop));
+    }
+  }
+  if (!matched || !Number.isFinite(required) || Math.abs(required - end) <= 1e-7) return after;
+  const videoClips = after.videoClips.slice(0, -1);
+  if (required > start + 1e-7) videoClips.push({ ...tail, out: tail.in + (required - start) * (tail.speed || 1) });
+  const resized = { ...after, videoClips };
+  const origins = cutOrigins(after);
+  if (origins) cutPieceOrigins.set(resized, origins);
+  return resized;
 }
 
 // Locate preserves timeline IDs and authored source windows. A sibling found by
@@ -1320,7 +1353,7 @@ function rippleWithMain(before, after, action) {
   };
   let next = after;
   const moved = [];
-  for (const track of ['overlay', 'audio', 'text', 'effect']) {
+  for (const track of FREE_TRACKS) {
     const key = TRACKS[track], old = new Map((before[key] || []).map(c => [c.id, c]));
     const linked = pictureLinked(after, track);
     const count = moved.length;
@@ -3512,7 +3545,7 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     // ended the request), so any difference is the agent's and belongs to the agent's Undo step.
     if (state.agentEdit) return { ...rest, gestureStart: null };
     if (!start || start === state.present) return { ...rest, gestureStart: null };
-    return { past: [...state.past, start].slice(-100), present: state.present, future: [], gestureStart: null };
+    return { past: [...state.past, start].slice(-100), present: resizeAutomaticCoverage(start, state.present), future: [], gestureStart: null };
   }
   // Locked layers refuse edits before anything is computed (undo / redo returned above,
   // so history navigation is never blocked by a lock).
@@ -3538,7 +3571,7 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     // a black tail to reach it (that content was never part of the export).
     const oldEnd = exportDuration(state.present), origins = cutPieces;
     let required = endOfMain;
-    for (const track of ['overlay', 'audio', 'text', 'effect']) {
+    for (const track of FREE_TRACKS) {
       const key = TRACKS[track];
       const oldById = new Map((state.present[key] || []).map(c => [c.id, c]));
       for (const clip of reduced[key] || []) {
@@ -3573,6 +3606,7 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     if (ripple?.moved.some(({ track, clip }) => clip.start < -1e-6 ||
       LAYERED[track] && !layerFree(synced, track, layerOf(clip), clip.start, freeLen(track, clip), clip.id))) return state;
     next = placeLayers(synced, a.type === 'load' ? undefined : state.present);
+    if (!a.coverExport && !state.gestureStart && a.type !== 'load') next = resizeAutomaticCoverage(state.present, next);
   }
   if (next !== state.present && placementBlocked(state.present, next, a)) return state;
   if (!reuse && next !== state.present) {

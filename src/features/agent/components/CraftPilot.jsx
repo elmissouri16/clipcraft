@@ -9,7 +9,7 @@ import { projectRevision, proposedPlanNote } from "../context.js";
 import CraftModelPicker from './CraftModelPicker.jsx';
 import SubagentControl from './SubagentControl.jsx';
 import Dropdown from "../../../components/ui/Dropdown.jsx";
-import { newChatSession, normalizeChatSessions, snapshotChatSessions } from "../chatSessions.js";
+import { DEFAULT_CHAT_TITLE, newChatSession, normalizeChatSessions, snapshotChatSessions } from "../chatSessions.js";
 import { compactSavedContents } from "../context.js";
 import ToolActivityRow from './ToolActivityRow.jsx';
 import EditPlanCard from './EditPlanCard.jsx';
@@ -26,15 +26,15 @@ import { webSourceUrl } from "../../../../shared/webSource.mjs";
 import { t, tn, rich, formatNumber } from '../../../i18n/index.js';
 import { planBeatRevision, planChapterCutPlacement } from '../../../state/store.js';
 
-// Quick actions on the empty state, grouped by what they do; each sends its text as-is. The text is
-// the user's message to the model, so it stays English; only the group label is panel text.
+// Localize the card copy. The exact prompt stays visible on hover and goes
+// unchanged to the draft or model.
 const BRAND = 'CraftAI';
 const SDK_AGENTS = { 'codex-sdk': 'Codex', 'claude-agent-sdk': 'Claude', 'opencode-sdk': 'OpenCode' };
 const ACTIONS = [
-  { icon: Scissors, group: t('pilot.cut'), text: 'Remove the silences' },
-  { icon: Captions, group: t('edit-plan-card.captions'), text: 'Add automatic captions' },
-  { icon: MessageCircle, group: t('pilot.ask'), text: 'What is said in this video?' },
-  { icon: RectangleVertical, group: t('home.format'), text: 'Make it vertical 9:16' },
+  { icon: Scissors, group: t('pilot.cut'), hint: t('pilot.action_cut'), text: 'Remove the silences' },
+  { icon: Captions, group: t('edit-plan-card.captions'), hint: t('pilot.action_captions'), text: 'Add automatic captions' },
+  { icon: MessageCircle, group: t('pilot.ask'), hint: t('pilot.action_ask'), text: 'What is said in this video?' },
+  { icon: RectangleVertical, group: t('home.format'), hint: t('pilot.action_vertical'), text: 'Make it vertical 9:16' },
 ];
 
 // Tiny formatter: paragraphs, bold, lists and safe source links.
@@ -83,6 +83,7 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
   const holder = external?.holder || null;
   const session = chat.sessions.find((s) => s.id === chat.activeSessionId);
   const { messages, draft: input } = session;
+  const hasMessages = messages.length > 0;
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [modelSaving, setModelSaving] = useState(false);
@@ -244,8 +245,8 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
 
   const emptyTimeline = !getProject().videoClips.length && !getProject().textClips.length && !getProject().audioClips.length && !getProject().overlayClips?.length;
   const suggestions = docked && emptyTimeline ? [
-    { icon: Scissors, group: t('pilot.first_cut'), text: 'Assemble a first cut using my imported media.' },
-    { icon: MessageCircle, group: t('pilot.explore'), text: 'Review my imported media and suggest a video structure.' },
+    { icon: Scissors, group: t('pilot.first_cut'), hint: t('pilot.action_first_cut'), text: 'Assemble a first cut using my imported media.' },
+    { icon: MessageCircle, group: t('pilot.explore'), hint: t('pilot.action_explore'), text: 'Review my imported media and suggest a video structure.' },
   ] : ACTIONS;
 
   const refreshConfig = useCallback(async () => {
@@ -284,11 +285,15 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
     };
   }, []);
 
-  // Opening mounts a fresh list even when no messages changed while closed.
-  // Position it before paint so long saved chats do not animate from the top.
+  // Show setup and editing preferences first in an empty session. Only an
+  // actual conversation should follow the latest message as the list resizes.
   useLayoutEffect(() => {
-    if (open && listRef.current) {followLatest.current=true;setAwayFromLatest(false);listRef.current.scrollTop = listRef.current.scrollHeight;}
-  }, [open, chat.activeSessionId]);
+    const list = listRef.current;
+    if (!open || !list) return;
+    followLatest.current = true;
+    setAwayFromLatest(false);
+    list.scrollTop = hasMessages ? list.scrollHeight : 0;
+  }, [open, chat.activeSessionId, hasMessages]);
 
   useLayoutEffect(() => {
     const field = inputRef.current;
@@ -298,18 +303,18 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
   }, [input, open]);
 
   useLayoutEffect(() => {
-    if (followLatest.current && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
-  }, [messages, busy, input, session.queue, session.timelineAttachments, session.images, imagesLoading, open]);
+    if (hasMessages && followLatest.current && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+  }, [hasMessages, messages, busy, input, session.queue, session.timelineAttachments, session.images, imagesLoading, open]);
 
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (!list) return;
+    if (!list || !hasMessages) return;
     const observer = new ResizeObserver(() => {
       if (followLatest.current) list.scrollTop = list.scrollHeight;
     });
     observer.observe(list);
     return () => observer.disconnect();
-  }, [open]);
+  }, [open, hasMessages]);
 
   useEffect(() => {
     if (!open) return;
@@ -656,7 +661,10 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
             <span className="pilot-mark" aria-hidden="true"><Zap size={13} /></span>
             <div className="pilot-session-picker">
               <Dropdown ariaLabel={t('pilot.chat_sessions')} value={chat.activeSessionId} disabled={busy || preparing || imagesLoading}
-                options={[...chat.sessions].reverse().map((s) => ({ value: s.id, label: s.queue.length ? tn('pilot.session_title_queued', s.queue.length, { title: s.title }) : s.title }))}
+                options={[...chat.sessions].reverse().map((s) => {
+                  const title = !s.messages.length && s.title === DEFAULT_CHAT_TITLE ? t('pilot.new_chat') : s.title;
+                  return { value: s.id, label: s.queue.length ? tn('pilot.session_title_queued', s.queue.length, { title }) : title };
+                })}
                 onChange={selectSession} />
             </div>
             <button className="icon-btn" onClick={newChat} disabled={busy || preparing || imagesLoading || (!messages.length && !input.trim() && !session.timelineAttachments?.length && !session.videos?.length && !session.images.length && !session.queue.length)} aria-label={t('pilot.new_chat')} title={t('pilot.new_chat')}><MessageSquarePlus size={16} /></button>
@@ -671,7 +679,12 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
               onChange={app.setEditorialMode} />
           </div>}
 
-          <div className="pilot-list" ref={listRef} onScroll={event=>{const e=event.currentTarget;followLatest.current=e.scrollHeight-e.scrollTop-e.clientHeight<80;setAwayFromLatest(!followLatest.current);}}>
+          <div className="pilot-list" ref={listRef} onScroll={event => {
+            if (!hasMessages) return;
+            const list = event.currentTarget;
+            followLatest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+            setAwayFromLatest(!followLatest.current);
+          }}>
             {app.setEditorialMode && <EditorialStyles key={savedPlanProject.id} project={savedPlanProject} approved={approvedEditPlan?.plan}
               disabled={busy || preparing || !!app.getAgentEdit?.()}
               onSelect={editorialStyle => dispatch({ type: 'setProject', patch: { editorialStyle } })} />}
@@ -692,9 +705,9 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
                   {suggestions.map((a) => {
                     const Icon = a.icon;
                     return (
-                      <button key={a.text} className="pilot-action" disabled={busy || modelSaving || !config?.ready} onClick={() => docked ? setInput(a.text) : send(a.text)}>
+                      <button key={a.text} className="pilot-action" title={a.text} disabled={busy || modelSaving || !config?.ready} onClick={() => docked ? setInput(a.text) : send(a.text)}>
                         <span className="pa-icon"><Icon size={15} /></span>
-                        <span className="pa-text"><b>{a.group}</b><small>{a.text}</small></span>
+                        <span className="pa-text"><b>{a.group}</b><small>{a.hint}</small></span>
                       </button>
                     );
                   })}

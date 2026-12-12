@@ -883,7 +883,7 @@ export default function Preview({
             <ChevronUp size={11} aria-hidden="true" />
           </span>
           {onQualityChange && (
-            <span className="transport-menu-wrap">
+            <span className="transport-menu-wrap quality-menu-wrap">
               <button className={`proxy-btn quality-btn ${quality !== 'full' ? 'on' : ''}`} onClick={() => setMenu(menu === 'quality' ? null : 'quality')}
                 aria-haspopup="menu" aria-expanded={menu === 'quality'}
                 title={t('preview.playback_quality_lower_levels_play_a_scale')}>
@@ -897,7 +897,7 @@ export default function Preview({
                     ['medium', t('preview.medium_quality'), t('preview.smoother_playback_no_export_impact')],
                     ['low', t('preview.low_quality'), t('preview.smoothest_playback_no_export_impact')],
                   ].map(([id, name, desc]) => (
-                    <button key={id} className={`transport-menu-item ${quality === id ? 'active' : ''}`} role="menuitemradio" aria-checked={quality === id}
+                    <button key={id} className={`transport-menu-item ${quality === id ? 'active' : ''}`} role="menuitemradio" aria-checked={quality === id} title={desc}
                       onClick={() => { setMenu(null); onQualityChange(id); }}>
                       <span className="tm-check">{quality === id ? <Check size={14} /> : null}</span>
                       <span className="tm-text"><b>{name}</b><small>{desc}</small></span>

@@ -1705,21 +1705,21 @@ export default function App() {
   const clipEditingMenuItems = (sel) => {
     if (sel.track === 'effect' && !sel.id.includes('|')) {
       return [
-        { label: t('keymap.split_at_playhead'), icon: Split, shortcut: 'S', onClick: split },
-        { label: t('keymap.duplicate'), icon: CopyPlus, shortcut: 'Ctrl D', onClick: duplicate },
-        { label: t('keymap.delete'), icon: Trash2, shortcut: 'Del', onClick: remove },
+        { label: t('keymap.split_at_playhead'), icon: Split, shortcut: shortcutHint('split'), onClick: split },
+        { label: t('keymap.duplicate'), icon: CopyPlus, shortcut: shortcutHint('duplicate'), onClick: duplicate },
+        { label: t('keymap.delete'), icon: Trash2, shortcut: shortcutHint('delete'), onClick: remove },
       ];
     }
     if (sel.track === 'effect') {
       const { track, clipId } = parseEffectKey(sel.id);
       return [
-        { label: t('app.delete_effect'), icon: Trash2, shortcut: 'Del', onClick: () => { dispatch({ type: 'removeEffect', id: sel.id }); setSelection(null); } },
+        { label: t('app.delete_effect'), icon: Trash2, shortcut: shortcutHint('delete'), onClick: () => { dispatch({ type: 'removeEffect', id: sel.id }); setSelection(null); } },
         { label: t('app.select_its_clip'), icon: Layers, onClick: () => setSelection({ track, id: clipId }) },
       ];
     }
     const c = findClip(project, sel);
     if (!c) return [];
-    if (c.gap) return [{ label: t('app.close_gap'), icon: Trash2, shortcut: 'Del', onClick: () => dispatch({ type: 'delete', ...sel }) }];
+    if (c.gap) return [{ label: t('app.close_gap'), icon: Trash2, shortcut: shortcutHint('delete'), onClick: () => dispatch({ type: 'delete', ...sel }) }];
     const m = c.mediaId && project.media.find((x) => x.id === c.mediaId);
     const pic = sel.track === 'video' || sel.track === 'overlay';
     const withSound = (pic && m?.type === 'video' && m.hasAudio) || sel.track === 'audio';
@@ -1733,16 +1733,16 @@ export default function App() {
       : !m.hasAudio ? t('app.this_video_has_no_sound') : t('app.the_clip_is_muted_its_sound_is_off');
     const items = [
       ...(m?.missing && m.path ? [{ label: t('library.locate'), icon: FolderOpen, onClick: () => locateMedia(m.id) }, 'sep'] : []),
-      { label: t('keymap.copy'), icon: Copy, shortcut: 'Ctrl C', onClick: copy },
-      { label: t('keymap.cut'), icon: Scissors, shortcut: 'Ctrl X', onClick: cut },
-      { label: t('keymap.paste'), icon: ClipboardPaste, shortcut: 'Ctrl V', onClick: paste, disabled: !clipboard, hint: t('app.copy_a_clip_first') },
-      { label: t('keymap.delete'), icon: Trash2, shortcut: 'Del', onClick: remove },
+      { label: t('keymap.copy'), icon: Copy, shortcut: shortcutHint('copy'), onClick: copy },
+      { label: t('keymap.cut'), icon: Scissors, shortcut: shortcutHint('cut'), onClick: cut },
+      { label: t('keymap.paste'), icon: ClipboardPaste, shortcut: shortcutHint('paste'), onClick: paste, disabled: !clipboard, hint: t('app.copy_a_clip_first') },
+      { label: t('keymap.delete'), icon: Trash2, shortcut: shortcutHint('delete'), onClick: remove },
       { label: t('app.select_all_on_this_layer'), icon: ListChecks, onClick: () => selectAllOnLayer(sel) },
       'sep',
-      { label: t('keymap.split_at_playhead'), icon: Split, shortcut: 'S', onClick: split },
-      { label: t('keymap.delete_left_of_playhead'), icon: ScissorsLineDashed, shortcut: 'Q', onClick: () => trimSide('left') },
-      { label: t('keymap.delete_right_of_playhead'), icon: ScissorsLineDashed, shortcut: 'W', onClick: () => trimSide('right') },
-      { label: t('keymap.duplicate'), icon: CopyPlus, shortcut: 'Ctrl D', onClick: duplicate },
+      { label: t('keymap.split_at_playhead'), icon: Split, shortcut: shortcutHint('split'), onClick: split },
+      { label: t('keymap.delete_left_of_playhead'), icon: ScissorsLineDashed, shortcut: shortcutHint('trimLeft'), onClick: () => trimSide('left') },
+      { label: t('keymap.delete_right_of_playhead'), icon: ScissorsLineDashed, shortcut: shortcutHint('trimRight'), onClick: () => trimSide('right') },
+      { label: t('keymap.duplicate'), icon: CopyPlus, shortcut: shortcutHint('duplicate'), onClick: duplicate },
     ];
     // Move to Track: the other layers of this clip's lane (multi-selection moves together).
     if (LAYERED[sel.track]) {

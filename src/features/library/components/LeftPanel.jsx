@@ -32,7 +32,7 @@ import { FxThumb } from "../../effects/previews.jsx";
 import MediaFavorites from './MediaFavorites.jsx';
 import { FavStar, favFile } from "../../../app/favorites.jsx";
 import { TemplateGrid } from "../../text/components/TextInspector.jsx";
-import { TEMPLATE_CATEGORIES, TEXT_TEMPLATES } from "../../text/catalog.js";
+import { TEXT_TEMPLATES } from "../../text/catalog.js";
 import { t, tn, formatNumber } from '../../../i18n/index.js';
 import { catalogLabel, catalogName, filterLabel } from '../../../i18n/catalog.js';
 
@@ -245,12 +245,15 @@ function MediaTab({ media, onImport, onAdd, onRemoveMedia, onLocateMedia, onAddA
           </button>
         ) : (
           <>
-            <label className="media-filter">
+            <div className="media-filter">
               <span>{t('library.show')}</span>
-              <select aria-label={t('library.filter_project_media')} value={treeSel} onChange={e => setTreeSel(e.target.value)}>
-                {[['all', t('library.all_media'), counts.all], ['video', t('pack.video'), counts.video], ['audio', t('edit-plan-card.audio'), counts.audio], ['image', t('library.images'), counts.image], ['graphic', t('library.graphics'), counts.graphic], ['speech', t('library.generated_speech'), counts.speech], ['processed', t('library.processed'), counts.processed]].map(([id, label, n]) => <option key={id} value={id}>{label} · {n}</option>)}
-              </select>
-            </label>
+              <Dropdown ariaLabel={t('library.filter_project_media')} value={treeSel} onChange={setTreeSel}
+                options={[
+                  ['all', t('library.all_media')], ['video', t('pack.video')], ['audio', t('edit-plan-card.audio')],
+                  ['image', t('library.images')], ['graphic', t('library.graphics')], ['speech', t('library.generated_speech')],
+                  ['processed', t('library.processed')],
+                ].map(([value, label]) => ({ value, label: `${label} · ${counts[value]}` }))} />
+            </div>
             <div className="media-tree">
               <button className="mt-head" aria-expanded={treeOpen.media} onClick={() => setTreeOpen((o) => ({ ...o, media: !o.media }))}>
                 {treeOpen.media ? <ChevronDown size={13} /> : <ChevronRight size={13} />}<span>{t('app.media')}</span>
@@ -356,19 +359,13 @@ function AudioTab(props) {
 }
 
 function TextTab({ onAddText, sub, setSub }) {
-  useCreativePacks();
   return (
     <TabFrame>
       <Head title={sub === 'All' ? t('library.text_templates') : catalogLabel('text_cat', sub)} hint={t('library.click_or_drag_a_style_to_the_timeline')}>
         <button className="btn btn-primary btn-sm" onClick={() => onAddText({})}><Plus size={14} /> {t('inspector.add_text')}</button>
       </Head>
-      <div className="chips scroll-x src-chips" role="group" aria-label={t('library.text_template_category')}>
-        {[...TEMPLATE_CATEGORIES,...(packTextTemplates().length?['Plugins']:[])].map((c) => (
-          <button key={c} className={`chip ${sub === c ? 'on' : ''}`} aria-pressed={sub === c} onClick={() => setSub(c)}>{c==='Plugins'?t('plugins.title'):catalogLabel('text_cat', c)}</button>
-        ))}
-      </div>
       <div className="pad-block">
-        <TemplateGrid draggable category={sub} onPick={(t) => onAddText({ ...t.patch, ...(t.previewText?{text:t.previewText}:{}),...(t.duration?{duration:t.duration}:{}), template: t.id })} />
+        <TemplateGrid draggable category={sub} onCategoryChange={setSub} onPick={(t) => onAddText({ ...t.patch, ...(t.previewText?{text:t.previewText}:{}),...(t.duration?{duration:t.duration}:{}), template: t.id })} />
       </div>
     </TabFrame>
   );

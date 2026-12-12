@@ -41,7 +41,7 @@ export default function PreviewVolume({ onOpen }) {
               <Icon size={16} />
             </button>
             <input ref={slider} type="range" min="0" max="100" step="1" value={percent}
-              aria-label={t('preview-volume.preview_volume_level')} aria-valuetext={`${percent}%${audio.muted ? ', muted' : ''}`}
+              aria-label={t('preview-volume.preview_volume_level')} aria-valuetext={audio.muted ? `${percent}%, ${t('preview-volume.muted')}` : `${percent}%`}
               onChange={(event) => setPreviewAudio({ volume: Number(event.target.value) / 100, muted: false })} />
           </div>
         </div>

@@ -31,7 +31,11 @@ export default function AudioMeter({ active }) {
     const dpr = window.devicePixelRatio || 1;
     const W = canvas.clientWidth;
     const H = canvas.clientHeight;
-    if (canvas.width !== Math.round(W * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+    const width = Math.round(W * dpr), height = Math.round(H * dpr);
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
     const g = canvas.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
@@ -112,12 +116,21 @@ export default function AudioMeter({ active }) {
     const s = st.current;
     if (active && !s.wasActive) clearClip(s); // playback (re)start clears the lamps
     s.wasActive = !!active;
-    if (active) kick();
-    else kick(); // one settling pass so the bars fall to floor and park
+    kick(); // on pause, run a settling pass so the bars fall to floor and park
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
-  useEffect(() => { draw(); kick(); window.__meter = st.current; return () => { cancelAnimationFrame(st.current.raf); st.current.running = false; }; }, []);
+  useEffect(() => {
+    // Playback can be parked while the user resizes the timeline.
+    const observer = new ResizeObserver(draw);
+    observer.observe(canvasRef.current);
+    window.__meter = st.current;
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(st.current.raf);
+      st.current.running = false;
+    };
+  }, []);
 
   return (
     <div className="meter-strip" title={t('audio-meter.preview_audio_level_click_to_clear_the_cli')}

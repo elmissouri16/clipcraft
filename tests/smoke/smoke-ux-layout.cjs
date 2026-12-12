@@ -8,7 +8,7 @@ module.exports=async(win,app,dir)=>{
  win.webContents.setBackgroundThrottling(false);win.show();win.focus();win.webContents.focus();win.webContents.on('console-message',(_e,n,s)=>{if(n>=3)result.errors.push(s);});
  require('../../electron/system/settings.cjs').save({provider:'ollama'});
  const image=path.join(dir,'source.png');fs.writeFileSync(image,require('electron').nativeImage.createFromBitmap(Buffer.from([74,84,120,255]),{width:1,height:1}).resize({width:180,height:320}).toPNG());
- const project={id:'ux-layout',name:'مشروع طويل — Editor usability and scrolling check',ratio:'9:16',width:1080,height:1920,fps:30,
+ const project={id:'ux-layout',name:'مشروع طويل — Editor usability and scrolling check',ratio:'9:16',resolution:1080,width:1080,height:1920,fps:30,
  media:Array.from({length:50},(_,i)=>({id:'m'+i,type:'image',path:image,poster:image,name:'Source '+i+' — a long filename to check truncation',width:180,height:320})),
  videoClips:[{id:'v',mediaId:'m0',in:0,out:120}],overlayClips:[],audioClips:[],effectClips:[],
  textClips:Array.from({length:30},(_,i)=>({id:'t'+i,text:'Caption '+i,start:i*3,duration:3,layer:i%5})),layers:{text:5,overlay:2,audio:2},
@@ -28,6 +28,50 @@ module.exports=async(win,app,dir)=>{
   check(label+': workspace fits window',!data.rootOverflow&&data.panels.filter(p=>['.topbar','.left','.player','.timeline','.inspector','.pilot-shell','.settings2','.export-modal'].includes(p.selector)).every(p=>p.x>=0&&p.right<=data.width+1&&p.y>=0&&p.bottom<=data.height+1));
   if(screenshot)fs.writeFileSync(path.join(dir,label+'.png'),(await win.capturePage()).toPNG());
  };
+ // Wrapping and clipping can leave the outer panel geometry perfectly valid.
+ const checkEditor=async label=>{
+  const metrics=await q(`(()=>{
+   const get=s=>document.querySelector(s), box=s=>get(s).getBoundingClientRect();
+   const player=box('.player'),bar=box('.player > .transport'),time=get('.transport .tc');
+   const options=box('.transport .tc-spacer'),speed=get('.preview-speed select');
+   const speedStyle=getComputedStyle(speed),sample=document.createElement('canvas').getContext('2d');
+   sample.font=speedStyle.font;
+   const longest=Math.max(...[...speed.options].map(o=>sample.measureText(o.textContent).width));
+   const meter=get('.meter-canvas'),button=get('.pilot-fab'),launcher=button.getBoundingClientRect(),corner=box('.ruler .tl-head');
+   return {player:[player.width,player.height],bar:bar.height,options:options.height,
+    timeFits:time.scrollWidth<=time.clientWidth+1,
+    speedFits:longest<=speed.clientWidth-parseFloat(speedStyle.paddingLeft)-parseFloat(speedStyle.paddingRight)+1,
+    meter:[meter.height,Math.round(meter.clientHeight*devicePixelRatio)],
+    launcherFits:launcher.width>0&&launcher.left>=corner.left&&launcher.right<=corner.right&&launcher.top>=corner.top&&launcher.bottom<=corner.bottom+1
+      &&button.contains(document.elementFromPoint(launcher.x+launcher.width/2,launcher.y+launcher.height/2))};
+  })()`);
+  (result.editor ||= []).push({label,...metrics});
+  check(label+': playback options form one row and both timecodes fit',metrics.options<=30&&metrics.timeFits);
+  check(label+': playback rate fits beside its arrow',metrics.speedFits);
+  check(label+': paused meter matches the resized timeline',metrics.meter[0]===metrics.meter[1]);
+  check(label+': assistant launcher clears the meter and clip lanes',metrics.launcherFits);
+ };
+ const checkShortPlayer=async()=>{
+  const splitter='.splitter.row';
+  await q(`(()=>{const e=document.querySelector('${splitter}');for(let i=0;i<6;i++)e.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',shiftKey:true,bubbles:true,cancelable:true}))})()`);
+  await wait(180);
+  await checkEditor('expanded timeline');
+  for(const selector of ['.preview-volume > button','.quality-btn','.zoom-btn']){
+   const trigger='.player > .transport '+selector;
+   await click(trigger);await until('!!document.querySelector(".player > .transport .transport-menu")');
+   const reachable=await q(`(()=>{
+    const menu=document.querySelector('.player > .transport .transport-menu');
+    const r=menu.getBoundingClientRect(),p=menu.closest('.player').getBoundingClientRect();
+    return r.left>=p.left&&r.right<=p.right&&r.top>=p.top&&r.bottom<=p.bottom&&[...menu.querySelectorAll('button,input')].every(e=>{
+     const b=e.getBoundingClientRect();return e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+    });
+   })()`);
+   check(selector+': menu and every choice are reachable in the shortest player',reachable);
+   await click(trigger);await until('!document.querySelector(".player > .transport .transport-menu")');
+  }
+  await q(`document.querySelector('${splitter}').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`);
+  await wait(150);
+ };
  const scroll=async selector=>{
   const point=await q(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;const r=e.getBoundingClientRect();e.scrollTop=0;return {x:Math.round(r.x+r.width*.7),y:Math.round(r.y+r.height*.6),max:e.scrollHeight-e.clientHeight}})()`);if(!point||point.max<=0)return;
   win.webContents.sendInputEvent({type:'mouseMove',x:point.x,y:point.y});await wait(600);
@@ -44,10 +88,35 @@ module.exports=async(win,app,dir)=>{
   for(const [w,h] of [[1000,640],[1400,860],[1920,1080]]){
    win.setContentSize(w,h);await wait(150);
    await click('.workspace-switch button:first-child');await capture('edit-'+w);await scroll('.tl-scroll');
+   await checkEditor('edit-'+w);
+   if(w===1000){
+    check('the first imported thumbnail is visible above the fold',await q(`(()=>{
+     const r=document.querySelector('.asset-thumb').getBoundingClientRect(),p=document.querySelector('.tab-content').getBoundingClientRect();
+     return r.width>0&&r.top>=p.top&&r.bottom<=p.bottom;
+    })()`));
+    await checkShortPlayer();
+   }
    for(const tab of ['Media','Audio','Assets','Text','Effects','Transitions','Captions','Filters','Adjust']){await q(`window.__fve.tab(${JSON.stringify(tab.toLowerCase())})`);await capture('edit-'+w+'-'+tab);await scroll('.tab-content');}
    if(w===1000) {
     await q(`(()=>{const e=document.querySelector('.workspace .splitter.col');for(let n=0;n<6;n++)e.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',shiftKey:true,bubbles:true,cancelable:true}))})()`);
-    for(const tab of ['Media','Audio','Assets','Text','Effects','Transitions','Captions','Filters','Adjust']){await q(`window.__fve.tab(${JSON.stringify(tab.toLowerCase())})`);await capture('narrow-'+tab,false);}
+    for(const tab of ['Media','Audio','Assets','Text','Effects','Transitions','Captions','Filters','Adjust']){
+     await q(`window.__fve.tab(${JSON.stringify(tab.toLowerCase())})`);await capture('narrow-'+tab,false);
+     if(tab==='Media')check('narrow media filter retains the item count',await q('document.querySelector(".media-filter .dropdown-btn")?.innerText.includes("50")'));
+     if(tab==='Text'||tab==='Captions'){
+      const picker='.tpl .template-categories .dropdown-btn';
+      await q(`document.querySelector('${picker}').scrollIntoView({block:'center',behavior:'instant'})`);
+      await click(picker);await until('!!document.querySelector(".template-categories .dropdown-list")');
+      check(tab+': narrow template categories open inside the panel',await q(`(()=>{
+       const menu=document.querySelector('.template-categories .dropdown-list'),r=menu.getBoundingClientRect(),p=menu.closest('.tab-content').getBoundingClientRect();
+       return r.height>0&&r.left>=p.left&&r.right<=p.right&&r.top>=p.top&&r.bottom<=p.bottom;
+      })()`));
+      await click(picker);
+     }
+     if(tab==='Transitions')check('transition badges clear the favorite stars',await q(`(()=>{
+      const badges=[...document.querySelectorAll('.tile .tile-badge')];
+      return badges.length>0&&badges.every(b=>b.getBoundingClientRect().right<=b.parentElement.querySelector('.tile-star').getBoundingClientRect().left);
+     })()`));
+    }
     await q(`document.querySelector('.workspace .splitter.col').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`);
    }
    await click('.workspace-switch button:last-child');await capture('agent-'+w);await scroll('.pilot-list');

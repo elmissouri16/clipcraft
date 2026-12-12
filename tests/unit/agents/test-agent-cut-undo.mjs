@@ -52,9 +52,43 @@ const tail = (p) => p.videoClips.filter((c) => c.agentCoverage);
   // Coverage still follows content the assistant adds past the end, and content inside the export.
   const p = { ...emptyProject(), media: [talk], videoClips: [{ id: 'v', mediaId: 'm', in: 0, out: 10, speed: 1 }] };
   let s = { past: [], future: [], present: p };
-  s = historyReducer(s, { type: 'addText', clipId: 'late', at: 9, duration: 3, coverExport: true });
+  s = historyReducer(s, { type: 'addText', clipId: 'late', at: 9, patch: { duration: 3 }, coverExport: true });
   assert.equal(exportDuration(s.present), 12, 'an added title past the end is covered');
   assert.equal(tail(s.present).length, 1);
+  const shorter = { type: 'update', track: 'text', id: 'late', patch: { duration: 2 } };
+  const trimmed = historyReducer(s, shorter);
+  assert.equal(exportDuration(trimmed.present), 11, 'a manual trim shortens only the unused coverage');
+  assert.equal(tail(trimmed.present)[0].id, tail(s.present)[0].id);
+  const removed = historyReducer(trimmed, { type: 'delete', track: 'text', id: 'late' });
+  assert.deepEqual(removed.present.videoClips, p.videoClips, 'the last title can leave no coverage at all');
+  assert.equal(exportDuration(historyReducer(removed, { type: 'undo' }).present), 11);
+  const intentional = { ...s.present, videoClips: s.present.videoClips.map(c => ({ ...c, agentCoverage: false })) };
+  assert.equal(historyReducer({ ...s, present: intentional }, shorter).present.videoClips, intentional.videoClips);
+  const locked = { ...s.present, layerState: { 'video:0': { locked: true } } };
+  const lockedEdit = historyReducer({ ...s, present: locked }, shorter);
+  assert.equal(lockedEdit.present.textClips[0].duration, 2);
+  assert.equal(lockedEdit.present.videoClips, locked.videoClips, 'a locked main track is left alone');
+}
+{
+  let s = { past: [], present: emptyProject(), future: [] };
+  for (const id of ['a', 'b']) s = historyReducer(s, { type: 'addText', clipId: id, at: 0, patch: { duration: 60 }, coverExport: true });
+  const shorten = { type: 'updateMany', updates: ['a', 'b'].map(id => ({ track: 'text', id, patch: { duration: 5 } })) };
+  const edited = historyReducer(s, shorten);
+  assert.equal(exportDuration(edited.present), 5, 'shortening all titles leaves no blank minute in a text-only project');
+  const undone = historyReducer(edited, { type: 'undo' });
+  assert.equal(exportDuration(undone.present), 60);
+  assert.equal(exportDuration(historyReducer(undone, { type: 'redo' }).present), 5);
+  const music = { id: 'music', start: 1, in: 4, out: 20, speed: 2 };
+  const withMusic = { ...s, present: { ...s.present, audioClips: [music] } };
+  assert.equal(exportDuration(historyReducer(withMusic, shorten).present), 9, 'a longer audio clip keeps its full timeline span');
+  const restoreLength = { type: 'update', track: 'text', id: 'a', patch: { duration: 8 } };
+  assert.equal(exportDuration(historyReducer(edited, restoreLength).present), 8, 'lengthening a shortened title keeps its final frames in the export');
+  const addMusic = historyReducer(edited, { type: 'insertAudioClip', clip: music });
+  assert.equal(exportDuration(addMusic.present), 5, 'a new music bed does not extend an existing title export');
+  assert.equal(exportDuration(historyReducer(addMusic, restoreLength).present), 8, 'extending the title leaves the music overhang out of export');
+  const gesture = historyReducer(s, { type: 'beginGesture' });
+  const moved = historyReducer(historyReducer(gesture, shorten), restoreLength);
+  assert.equal(exportDuration(historyReducer(moved, { type: 'endGesture' }).present), 8, 'reversing a drag uses its final position');
 }
 
 {

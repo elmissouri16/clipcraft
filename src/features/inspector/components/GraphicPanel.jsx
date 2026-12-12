@@ -153,7 +153,7 @@ export default function GraphicPanel({ clip, media, project, track, dispatch }) 
       {[...groups].map(([group, groupKeys]) => <fieldset className="graphic-group" key={group}>
         {group && <legend>{group}</legend>}
         {groupKeys.map((key) => <div className={`graphic-field ${structured(key) ? 'wide' : ''}`} key={key}>
-          <span>{fields[key].label}</span><div className="graphic-control">{field(key)}</div>
+          <span>{three && key === 'scene' ? t('scene3d.title') : fields[key].label}</span><div className="graphic-control">{field(key)}</div>
           {fields[key].description && <small className="graphic-field-help">{fields[key].description}</small>}
           {errors[key] && <small className="graphic-field-help graphic-error" role="alert">{errors[key]}</small>}
         </div>)}

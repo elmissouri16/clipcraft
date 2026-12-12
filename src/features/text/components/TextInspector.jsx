@@ -4,6 +4,7 @@ import {packTextTemplates,useCreativePacks} from '../../plugins/creativeRegistry
 import React, { useMemo, useState } from 'react';
 import { AlignCenter, AlignLeft, AlignRight, Bold, CaseUpper, Italic, Search, Star, Underline } from 'lucide-react';
 import Slider from "../../../components/ui/Slider.jsx";
+import Dropdown from "../../../components/ui/Dropdown.jsx";
 import NumBox from "../../../components/ui/NumBox.jsx";
 import { dragProps } from "../../timeline/dnd.js";
 import TextPreview from './TextPreview.jsx';
@@ -36,10 +37,15 @@ function loadFavs() {
   }
 }
 
-export function TemplateGrid({ onPick, activeId, captionOnly, sampleText, draggable, category }) {
+export function TemplateGrid({ onPick, activeId, captionOnly, sampleText, draggable, category, onCategoryChange }) {
   useCreativePacks();
   const [ownCat, setCat] = useState(captionOnly ? 'Captions' : 'All');
+  const extras = packTextTemplates();
+  const categories = [...TEMPLATE_CATEGORIES, ...(extras.length ? ['Plugins'] : [])].map(value => ({
+    value, label: value === 'Plugins' ? t('plugins.title') : catalogLabel('text_cat', value),
+  }));
   const cat = category || ownCat;
+  const selectCategory = onCategoryChange || setCat;
   const [q, setQ] = useState('');
   const [favs, setFavs] = useState(loadFavs);
   const [hover, setHover] = useState(null);
@@ -54,7 +60,7 @@ export function TemplateGrid({ onPick, activeId, captionOnly, sampleText, dragga
       // Favorites are a convenience; ignore storage failures.
     }
   };
-  const list = [...TEXT_TEMPLATES,...packTextTemplates()].filter((tp) => {
+  const list = [...TEXT_TEMPLATES, ...extras].filter((tp) => {
     if (captionOnly && !tp.caption) return false;
     if (cat === 'Favorites') return favs.has(tp.id);
     if (cat !== 'All' && !tp.tags.includes(cat)) return false;
@@ -65,13 +71,14 @@ export function TemplateGrid({ onPick, activeId, captionOnly, sampleText, dragga
     <div className="tpl">
       <label className="search">
         <Search size={14} aria-hidden="true" />
-        <input type="text" placeholder={t('text.search_text_templates')} value={q} onChange={(e) => setQ(e.target.value)} />
+        <input type="text" aria-label={t('text.search_text_templates')} placeholder={t('browser.search')} value={q} onChange={(e) => setQ(e.target.value)} />
       </label>
-      {!category && <div className="chips scroll-x" onWheel={(e) => { e.currentTarget.scrollLeft += e.deltaY; }}>
-        {[...TEMPLATE_CATEGORIES,...(packTextTemplates().length?['Plugins']:[])].map((c) => (
-          <button key={c} className={`chip ${cat === c ? 'on' : ''}`} onClick={() => setCat(c)}>{c==='Plugins'?t('plugins.title'):catalogLabel('text_cat', c)}</button>
+      <Dropdown className="template-categories" ariaLabel={t('library.text_template_category')} value={cat} options={categories} onChange={selectCategory} />
+      <div className="chips" role="group" aria-label={t('library.text_template_category')}>
+        {categories.map(({ value, label }) => (
+          <button key={value} className={`chip ${cat === value ? 'on' : ''}`} aria-pressed={cat === value} onClick={() => selectCategory(value)}>{label}</button>
         ))}
-      </div>}
+      </div>
       <div className="tpl-grid">
         {list.map((tp) => (
           <div key={tp.id} className={`tpl-item ${activeId === tp.id ? 'on' : ''}`}

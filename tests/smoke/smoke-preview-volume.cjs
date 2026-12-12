@@ -93,9 +93,18 @@ module.exports = async (win, app, dir) => {
     assert.equal(bounds.inside, true);
     fs.writeFileSync(path.join(dir, 'preview-volume.png'), (await win.capturePage()).toPNG());
     // Media library preview shares the same listening control and audio graph.
+    win.setContentSize(1000, 640);
     await q(`[...document.querySelectorAll('.asset')].find(el => el.title.startsWith('tone.mp4')).click()`);
     await until('!!document.querySelector(".peek video") && !document.querySelector(".peek video").paused');
     await click('.peek button[aria-label="Preview volume"]');
+    await until('!!document.querySelector(".peek .preview-volume-menu")');
+    result.compactPeek = await q(`(() => {
+      const p = document.querySelector('.player').getBoundingClientRect();
+      const menu = document.querySelector('.peek .preview-volume-menu').getBoundingClientRect();
+      const time = document.querySelector('.peek .tc');
+      return { timeFits: time.scrollWidth <= time.clientWidth, menuFits: menu.left >= p.left && menu.right <= p.right && menu.top >= p.top && menu.bottom <= p.bottom };
+    })()`);
+    assert.deepEqual(result.compactPeek, { timeFits: true, menuFits: true });
     assert.equal(await q(`document.querySelector('.peek input[aria-label="Preview volume level"]').value`), '50');
     await volume(25, '.peek');
     assert.equal((await sample()).gain, 0.25);

@@ -6,8 +6,9 @@ import { compactSavedContents } from './context.js';
 // Project-owned conversations. Only completed turns enter saved model context;
 // an interrupted request can be displayed without replaying unfinished tools.
 const record = (v) => v && typeof v === 'object' && !Array.isArray(v);
+export const DEFAULT_CHAT_TITLE = 'New chat';
 export const newChatSession = () => ({
-  id: crypto.randomUUID(), title: 'New chat', messages: [], contents: [], draft: '', timelineAttachments: [], images: [], videos: [], queue: [], queuePaused: false,
+  id: crypto.randomUUID(), title: DEFAULT_CHAT_TITLE, messages: [], contents: [], draft: '', timelineAttachments: [], images: [], videos: [], queue: [], queuePaused: false,
 });
 
 export function normalizeMessageQueue(value) {
@@ -24,7 +25,7 @@ export function normalizeChatSessions(value) {
     if (!record(s) || typeof s.id !== 'string' || !s.id || seen.has(s.id)) return false;
     seen.add(s.id); return true;
   }).map((s) => ({
-    id: s.id, title: typeof s.title === 'string' ? s.title : 'New chat',
+    id: s.id, title: typeof s.title === 'string' ? s.title : DEFAULT_CHAT_TITLE,
     // Activity of an outside agent (external MCP): shown read-only, named after the agent.
     ...(typeof s.external === 'string' && s.external.trim() ? { external: s.external.trim().slice(0, 60) } : {}),
     timelineAttachments: normalizeTimelineAttachments(s.timelineAttachments),

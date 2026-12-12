@@ -11,6 +11,10 @@ module.exports=async(win,app,dir)=>{
  try{
   await until('!!window.__fve&&!!document.querySelector(".home-frame-card")');await click('.home-frame-card');await until('!!document.querySelector(".topbar")');await q('document.querySelector(".welcome-go")?.click()');
   await click('.workspace-switch button:last-child');
+  await until('!!document.querySelector(".pilot-list")');await wait(150);
+  check('empty chat opens at the start of setup',await q('document.querySelector(".pilot-list").scrollTop===0'));
+  await q('document.querySelector(".pilot-list").scrollTop=60');await wait(80);
+  check('browsing setup offers no jump to nonexistent messages',await q('!document.querySelector(".pilot-latest")'));
   await q(`window.__fve.load({id:'ux-controls',name:'Control ergonomics',ratio:'9:16',width:1080,height:1920,fps:30,media:[],videoClips:[{id:'gap',gap:true,in:0,out:30}],textClips:[],audioClips:[],craftAI:{version:1,activeSessionId:'s25',sessions:Array.from({length:30},(_,i)=>({id:'s'+i,title:'Conversation '+i,messages:[],contents:[],draft:''}))}})`);
   await until('!!document.querySelector(".pilot-session-picker .dropdown-btn")');await click('.pilot-session-picker .dropdown-btn');await wait(100);
   check('opening a long session list reveals the selected conversation',await visibleOption());

@@ -51,11 +51,20 @@ module.exports = async (win, app, dir) => {
     fs.writeFileSync(path.join(dir, 'shortcuts-remapped.png'), (await win.capturePage()).toPNG());
     const stored = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).shortcuts;
     result.stored = stored;
+    check('canceling keeps Escape assigned to Select', !stored.marker.includes('Escape') && !('selectTool' in stored));
     check('only the changes are saved to settings.json', JSON.stringify(stored.split) === JSON.stringify(['Ctrl+B', 'K']) && JSON.stringify(stored.duplicate) === '[]' && stored.marker.includes('Ctrl+D') && !('togglePlay' in stored));
     await q('document.querySelector("button[aria-label=\'Close settings\']").click()'); await wait(200);
 
     // The editor obeys the new keys.
     await q('window.__fve.seek(2)'); await q('document.activeElement?.blur()'); await wait(150);
+    await q(`document.querySelector('[data-lane="video"] .clip.video:not(.gap)').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:420,clientY:260}))`);
+    await until('!!document.querySelector(".ctx-menu .ctx-label")');
+    result.menuKeys = await q(`Object.fromEntries([...document.querySelectorAll('.ctx-menu button')].map(b =>
+      [b.querySelector('.ctx-label')?.textContent, b.querySelector('kbd')?.textContent || '']))`);
+    check('clip menu shows the remapped split shortcut', result.menuKeys['Split at playhead']?.includes('K'));
+    check('clip menu omits unassigned shortcuts', result.menuKeys.Duplicate === '');
+    await press('Escape'); await until('!document.querySelector(".ctx-menu")');
+    await q('window.__fve.select(null)'); // right-click selected the clip, resume testing playhead-only splits
     await press('S');
     check('the old key no longer splits', await q('window.__fve.rawProject().videoClips.length===1'));
     await press('K');
@@ -90,15 +99,17 @@ module.exports = async (win, app, dir) => {
     await press('Z', ['control']); await wait(200);
     check('behind an alert dialog Ctrl+Z does not undo', await q(`window.__fve.rawProject().videoClips.length===3&&window.__fve.history().past.length===${steps}`));
     await q('document.getElementById("smoke-alert").remove()');
-    // On the Home screen the project kept behind it is never edited by the editor's keys.
-    const kept = await q('JSON.stringify(window.__fve.rawProject().videoClips)');
+    // Home unloads the document. Check both the unloaded state and that the
+    // editor ignores the key events, even though there is no clip to split.
     await q('document.querySelector(".project-menu-btn").click()'); await until('[...document.querySelectorAll(".ctx-menu [role=menuitem]")].some(b=>b.textContent.includes("Projects"))');
     await q('[...document.querySelectorAll(".ctx-menu [role=menuitem]")].find(b=>b.textContent.includes("Projects")).click()');
     await until('!document.querySelector(".topbar")&&!!document.querySelector(".home")');
     await q('document.activeElement?.blur()'); await wait(150);
+    check('Home releases the open timeline', await q('window.__fve.rawProject().videoClips.length===0 && window.__fve.history().past.length===0'));
     for (const [name, key, mods] of [['S', 'S', []], ['Ctrl+Z', 'Z', ['control']]]) {
+      await q('window.__homeKey = null; window.addEventListener("keydown", e => { window.__homeKey = e; }, {once:true,capture:true})');
       await press(key, mods); await wait(200);
-      check(`on the Home screen ${name} leaves the project alone`, await q(`JSON.stringify(window.__fve.rawProject().videoClips)===${JSON.stringify(kept)}`));
+      check(`Home ignores ${name}`, await q('!!window.__homeKey && !window.__homeKey.defaultPrevented && window.__fve.rawProject().videoClips.length===0 && window.__fve.history().past.length===0'));
     }
     check('no renderer exceptions', !result.errors.length);
   } catch (error) { result.error = error.stack; try { fs.writeFileSync(path.join(dir, 'failure.png'), (await win.capturePage()).toPNG()); } catch {} }
