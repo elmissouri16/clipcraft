@@ -4,6 +4,7 @@
 // negative delay. Usage: node tests/unit/editor/test-link-bounds.mjs
 import { createRequire } from 'node:module';
 import { historyReducer, normalizeProject, videoLayout, findLinkPartner, openLayer, renderable, linkPairBatch } from '../../../src/state/store.js';
+import { validateAgentProject } from '../../../src/features/agent/validation.js';
 
 const require = createRequire(import.meta.url);
 const { buildExportArgs } = require('../../../electron/media/ffmpeg.cjs');
@@ -49,6 +50,40 @@ const video = (id, inPt, out, extra = {}) => ({ id, mediaId: 'v', in: inPt, out,
   s = run(s, { type: 'update', track: 'overlay', id: 'O', patch: { in: 5, start: 4 } });
   const snd = s.present.audioClips[0];
   ok(snd.in === 1 && snd.start === 4, 'a trim inside the window still moves the sound with its picture');
+}
+
+// A longer mic cannot expose missing frames at either edge of the picture.
+for (const track of ['video', 'overlay']) {
+  const key = track + 'Clips', start = track === 'overlay' ? 1 : 0;
+  const p = { media: [{ id: 'v', type: 'video', duration: 2 }, { id: 'mic', type: 'audio', duration: 8 }],
+    magnet: { video: true, audio: true },
+    [key]: [video('pic', 0, 2, { linkId: 'L', ...(start ? { start } : {}) })],
+    audioClips: [{ id: 'sound', mediaId: 'mic', start, in: 1, out: 3, linkId: 'L', linkOff: 0, linkInOff: 1 }] };
+  const h = state(p);
+  const trim = (edge, delta) => ({ type: 'trimClip', track: 'audio', id: 'sound', edge, delta });
+  for (const edge of ['left', 'right']) {
+    ok(run(h, trim(edge, -.5)) === h, track + ' refuses out-of-picture mic extension at ' + edge + ' without Undo');
+    const shorter = run(h, trim(edge, .5));
+    ok(shorter !== h && run(shorter, trim(edge, -.5)).present[key][0].out === 2, track + ' mic trim within picture bounds');
+  }
+  const still = state({ ...p, media: [{ id: 'v', type: 'image', duration: 2 }, p.media[1]] });
+  ok(run(still, trim('right', -.5)).present[key][0].out === 2.5, track + ' image can still be held longer');
+}
+
+{ // Dividing the in point by speed and multiplying back can cross zero.
+  const media = [{ id: 'v', type: 'video', duration: 10, hasAudio: true }];
+  const trim = delta => ({ type: 'trimClip', track: 'video', id: 'pic', edge: 'left', delta });
+  for (const [from, speed] of [[.7, 1.2], [1.4, .6], [3.1, 1.5]]) {
+    const h = state({ media, magnet: { video: false },
+      videoClips: [{ id: 'gap', gap: true, in: 0, out: 4, speed: 1 }, video('pic', from, 6, { speed })] });
+    const q = run(h, trim(-8)).present;
+    ok(q.videoClips[1].in === 0 && validateAgentProject(q).ok, speed + 'x trim to source zero remains valid');
+  }
+  const linked = state({ media, magnet: { video: true }, videoClips: [video('pic', 1, 3, { muted: true, linkId: 'L' })],
+    audioClips: [video('sound', .7, 2.7, { start: 0, linkId: 'L', linkInOff: -.3, linkOff: 0 })] });
+  const result = run(linked, trim(-.7000000000000002)).present;
+  ok(result.audioClips[0].in === 0 && validateAgentProject(result).ok, 'the offset mic starts at exactly zero');
+  ok(run(linked, trim(-.8)) === linked, 'a real source underflow is still refused');
 }
 
 // 3. Duplicate layer: copies never share the original's link (main track and overlay layer).

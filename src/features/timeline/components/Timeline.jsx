@@ -8,7 +8,7 @@ import {
   ArrowLeftRight, ArrowLeftToLine, ArrowRightToLine, AudioLines, Copy, CopyPlus, Eye, EyeOff, Film, Flag, GripVertical, Layers, Link2, Lock, LockOpen, Magnet, Mic, MoreHorizontal, MousePointer2, Music, Pencil, Plus, Scissors, Slice,
   Sparkles, Square, StretchHorizontal, Target, Trash2, TriangleAlert, Type, Undo2, Unlink, Volume2, VolumeX, Redo2, X, ZoomIn, ZoomOut, Captions, ScanLine, MessageSquarePlus, ChevronRight, Loader2,
 } from 'lucide-react';
-import { LAYERED, MIN_CLIP, clipLayer, effectObjects, exportDuration, findClipIn, findLinkPartner, formatTime, freeLen, isLayerLocked, layerCount, layerFree, layerName, layerOf, layerStateOf, playheadTrimTarget, prepareProjectAction, projectTransitionHandles, toFileUrl, trimActions, uid, videoLayout } from "../../../state/store.js";
+import { LAYERED, clipLayer, effectObjects, exportDuration, findClipIn, findLinkPartner, formatTime, freeLen, isLayerLocked, layerCount, layerFree, layerName, layerOf, layerStateOf, playheadTrimTarget, prepareProjectAction, projectTransitionHandles, toFileUrl, trimActions, uid, videoLayout } from "../../../state/store.js";
 import { animById, animOf, keyTimes, moveKeys } from '../anim.js';
 import { filterName } from "../../effects/filters.js";
 import { allTransitions, effectInfo } from "../../effects/effects.js";
@@ -772,23 +772,13 @@ export default function Timeline({
         dispatch({ type: 'update', track, id: clip.id, patch });
         return;
       }
-      if (magnet[track] || track === 'audio' || track === 'overlay') {
-        dispatch({ type: 'trimClip', track, id: clip.id, edge: mode, delta: mode === 'left' ? d : -d });
-        return;
-      }
-      if (project.snapping && (track === 'text' || track === 'effect')) {
+      if (!magnet[track] && project.snapping && (track === 'text' || track === 'effect')) {
         // Duration-based clips: pull the dragged edge onto a snap target, like moves do.
         const edge0 = mode === 'left' ? o.start + d : o.start + o.duration + d;
         const snapped = snapPoint(edge0, clip.id, { playhead: false });
         if (snapped !== edge0) { d += snapped - edge0; setSnapAt(snapped); }
       }
-      if (track === 'text' && (o.words?.length || o.textMotionOffsets)) {
-        dispatch({ type: 'trimClip', track, id: clip.id, edge: mode, delta: mode === 'left' ? d : -d });
-        return;
-      }
-      const start = clamp(o.start + d, 0, o.start + o.duration - MIN_CLIP);
-      const patch = mode === 'left' ? { start, duration: o.start + o.duration - start } : { duration: Math.max(MIN_CLIP, o.duration + d) };
-      dispatch({ type: 'update', track, id: clip.id, patch });
+      dispatch({ type: 'trimClip', track, id: clip.id, edge: mode, delta: mode === 'left' ? d : -d });
     };
     const freeEnd = () => {
       setSnapAt(null);

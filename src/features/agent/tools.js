@@ -2,7 +2,7 @@
 // Every editing tool goes through the same reducer actions as the buttons, so Undo, the timeline and the
 // export all behave exactly as for a manual edit. Tools return small JSON results (or { error }) so the
 // model can read them and correct itself.
-import { clipLen, projectDuration, videoLayout, uid, isLayerLocked, renderable, exportDuration, actionLocked, cutRanges, retimeVideoClip, retimeTransition, prepareProjectAction, planMediaImport } from "../../state/store.js";
+import { clipLen, projectDuration, videoLayout, uid, isLayerLocked, renderable, exportDuration, actionLocked, cutRanges, retimeVideoClip, retimeTransition, prepareProjectAction, planMediaImport, findLinkPartner, trimTimingPatch, validEditLength } from "../../state/store.js";
 import { FILTERS, allEffects, allTransitions, RATIOS, DEFAULT_ADJUST, sizeFor } from "../effects/effects.js";
 import { ANIM_IN, ANIM_LOOP, ANIM_OUT, BUBBLES, HIGHLIGHTS, TEXT_EFFECTS, TEXT_TEMPLATES } from '../text/catalog.js';
 import { ANIMATIONS, KEY_EASINGS, KEY_PROPS, baseAt, hasKeys } from "../timeline/anim.js";
@@ -18,7 +18,7 @@ import { projectRevision, audioRevision } from './context.js';
 import { prepareCaptionSegments } from "../text/subtitles.js";
 import { newValidationIssues, validateAgentProject, verifyActionResults } from './validation.js';
 import { projectScenes, filterScenes, findObservedActions, storyboardSamples } from './sceneMap.js';
-import { captionPlayback, cropWordTiming } from '../text/timing.js';
+import { captionPlayback } from '../text/timing.js';
 import { EDITING_DECLARATIONS, createEditingTools } from './editingTools.js';
 import { FILE_DECLARATIONS, createFileTools } from './fileTools.js';
 import { CAPTION_DECLARATIONS, createCaptionTools } from './captionTools.js';
@@ -1797,18 +1797,22 @@ export function createToolRunner(ctx) {
 
     async trim_clip({ clip_id, start_sec, end_sec }) {
       if (start_sec === undefined && end_sec === undefined) return { error: 'Supply timeline start_sec or end_sec to trim a clip.' };
-      const f = findClip(clip_id);
-      if (!f || f.clip.gap) return { error: `No clip with id "${clip_id}". Call get_project to see the real ids.` };
+      const selected = findClip(clip_id);
+      if (!selected || selected.clip.gap) return { error: `No clip with id "${clip_id}". Call get_project to see the real ids.` };
       const p = project();
+      // As with the audio handle, a mic linked to Main trims the picture.
+      // The supplied times belong to the mic, which may have a sync offset.
+      const partner = selected.track === 'audio' && findLinkPartner(p, selected.clip);
+      const f = partner?.track === 'video' ? partner : selected;
+      const offset = f === selected ? 0 : selected.clip.linkOff || 0;
       const c = f.clip;
-      const start = f.track === 'video' ? videoLayout(p.videoClips).find((l) => l.clip.id === clip_id).start : c.start;
+      const start = f.track === 'video' ? videoLayout(p.videoClips).find((l) => l.clip.id === c.id).start : c.start;
       const end = start + (f.track === 'video' || f.track === 'overlay' || f.track === 'audio' ? clipLen(c) : c.duration);
-      const ns = start_sec === undefined ? start : Number(start_sec);
-      const ne = end_sec === undefined ? end : Number(end_sec);
-      if (!Number.isFinite(ns) || !Number.isFinite(ne) || ns < 0 || ne - ns < 0.1) return { error: 'The new end must be at least 0.1 s after the new start.' };
+      const ns = start_sec === undefined ? start : Number(start_sec) - offset;
+      const ne = end_sec === undefined ? end : Number(end_sec) - offset;
+      if (!Number.isFinite(ns) || !Number.isFinite(ne) || ns < -1e-9 || ns + offset < -1e-9 || !validEditLength(ne - ns)) return { error: 'The new end must be at least 0.1 s after the new start.' };
       let patch;
-      if (f.track === 'text' || f.track === 'effect') patch = { start: Math.max(0, ns), duration: ne - Math.max(0, ns),
-        ...(f.track === 'text' ? cropWordTiming(c, ns - start, ne - start) : {}) };
+      if (f.track === 'text' || f.track === 'effect') patch = { start: Math.max(0, ns), duration: ne - Math.max(0, ns) };
       else {
         // Media: move the source in / out points (speed-scaled for picture clips).
         const sp = c.speed || 1;
@@ -1817,10 +1821,12 @@ export function createToolRunner(ctx) {
         const inP = c.in + (ns - start) * sp;
         const outP = c.out + (ne - end) * sp;
         if (inP < -1e-3) return { error: `The clip cannot start earlier: its source begins ${r2((start - ns) - c.in / sp)} s later than asked.` };
-        if (outP > max + 1e-3) return { error: `The clip cannot end later: its source runs out at ${r2(end + (max - c.out) / sp)} s.` };
+        if (outP > max + 1e-3) return { error: `The clip cannot end later: its source runs out at ${r2(end + offset + (max - c.out) / sp)} s.` };
         patch = { in: Math.max(0, inP), out: Math.min(max, outP), ...(f.track === 'video' ? {} : { start: Math.max(0, ns) }) };
       }
-      dispatch({ type: 'update', track: f.track, id: clip_id, patch });
+      const timing = trimTimingPatch(f.track, c, patch);
+      if (!timing) return { error: 'This trim would remove every timed word. Keep part of the caption or delete the cue.' };
+      dispatch({ type: 'update', track: f.track, id: c.id, patch: { ...patch, ...timing }, trimWindow: true });
       return after();
     },
 

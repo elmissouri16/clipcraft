@@ -2,7 +2,7 @@ import { gifSourceTime, isTimelineAnimatedImage } from '../preview/gifFrame.js';
 import { frozenGraphicRecipe } from '../../../shared/graphicPhotoInputs.mjs';
 // Everyday editor controls shared by the API and native agent transports.
 // All writes use the runner's guarded dispatch; no direct store mutation here.
-import { LAYERED, clipEffectTime, clipLayer, clipLen, freeLen, findLinkPartner, isLayerLocked, layerCount, layerFree, layerSounds, layerStateOf, uid, videoLayout, MIN_CLIP } from '../../state/store.js';
+import { LAYERED, clipEffectTime, clipLayer, clipLen, freeLen, findLinkPartner, isLayerLocked, layerCount, layerFree, layerSounds, layerStateOf, uid, videoLayout, validEditLength } from '../../state/store.js';
 import { stateAt } from '../timeline/anim.js';
 import { sliceFades } from '../audio/fades.js';
 import { outerProcessing, reverseUpdates, unreverseUpdates } from '../timeline/reverse.js';
@@ -70,7 +70,7 @@ export function createEditingTools(env) {
       if (!found || found.clip.gap) throw Error('Select an existing media, text or free effect clip.');
       checkUnlocked(found);
       const start = startOf(found), length = ['video', 'overlay', 'audio'].includes(found.track) ? clipLen(found.clip) : found.clip.duration;
-      if (!finite(time_sec) || time_sec - start < MIN_CLIP || start + length - time_sec < MIN_CLIP) throw Error('The split must leave at least 0.1 seconds on each side.');
+      if (!finite(time_sec) || !validEditLength(time_sec - start) || !validEditLength(start + length - time_sec)) throw Error('The split must leave at least 0.1 seconds on each side.');
       const id = uid();
       dispatch({ type: 'split', track: found.track, id: clip_id, t: time_sec, newId: id });
       await settle();
@@ -136,9 +136,9 @@ export function createEditingTools(env) {
         if (c.linkId) throw Error('Unlink this picture/audio pair before freezing a picture interval.');
         if (c.pin) throw Error('Unpin the picture before creating a static frame hold.');
         const time = a.time_sec, duration = a.duration_sec ?? 2, end = time + duration;
-        if (!finite(time) || !finite(duration) || duration < MIN_CLIP || time < start || end > start + length + 1e-6) throw Error('Give time_sec and duration_sec inside this clip; freeze holds the existing picture interval and keeps audio/timeline timing.');
+        if (!finite(time) || !validEditLength(duration) || time < start || end > start + length + 1e-6) throw Error('Give time_sec and duration_sec inside this clip; freeze holds the existing picture interval and keeps audio/timeline timing.');
         const left = time - start, right = start + length - end;
-        if (left > 1e-6 && left < MIN_CLIP || right > 1e-6 && right < MIN_CLIP) throw Error('The frame hold must leave at least 0.1 seconds on each remaining side.');
+        if (left > 1e-6 && !validEditLength(left) || right > 1e-6 && !validEditLength(right)) throw Error('The frame hold must leave at least 0.1 seconds on each remaining side.');
         const layout = videoLayout(p.videoClips), index = layout.findIndex(row => row.clip.id === c.id);
         const incoming = found.track === 'video' && index > 0 ? Math.max(0, layout[index - 1].end - start) : 0;
         const outgoing = found.track === 'video' && index < layout.length - 1 ? Math.max(0, start + length - layout[index + 1].start) : 0;

@@ -9,6 +9,14 @@ import {ExtensionDraft} from '../../../src/features/plugins/extensionDraft.js';
 const manifest=validateManifest(JSON.parse(fs.readFileSync('examples/extensions/sdk-workbench/plugin.json'))),digest='a'.repeat(64),stamp=definition=>({...definition,pluginId:manifest.id,digest,version:'0.1.0',contributionId:manifest.id+'/'+definition.id,preferred:true});
 const catalog={tracks:manifest.contributes.trackTypes.map(stamp),clips:manifest.contributes.clipTypes.map(stamp),effects:manifest.contributes.effects.map(stamp),blankPath:'/tmp/custom-blank.png'};setCustomTimelineTypes(catalog);setPluginEffects(catalog.effects);const trackType=customTypeId(catalog.tracks[0],'track'),clipType=customTypeId(catalog.clips[0],'clip'),base=emptyProject(),ops=[{type:'create-track',id:'track',typeId:trackType},{type:'create-clip',id:'clip',typeId:clipType,trackId:'track',start_sec:0,duration_sec:2}];
 let p=customTimelineEdit(base,ops);assert.equal(base.customClips,undefined);assert.equal(p.customClips[0].data.radius,.35);assert.equal(projectDuration(p),2);assert.equal(exportDuration(p),2);const projected=renderable(p);assert.equal(projected.videoClips[0].out,2);assert.equal(projected.overlayClips.length,1);assert.equal(projected.media[0].customInput,true);assert.deepEqual(projected.customClips,[]);assert.equal(projected.customRenderIssues.length,0);assertPluginEffects(projected);
+// The custom layer sets the default export length, but background footage
+// is appended to the actual end of Main, which can be earlier or empty.
+const withTitle = historyReducer({ past: [], future: [], present: p }, {
+  type: 'addText', clipId: 'title', at: 0, patch: { duration: 3 }, coverExport: true,
+});
+assert.equal(exportDuration(withTitle.present), 3);
+assert.equal(withTitle.present.videoClips.at(-1).out, 3);
+assert.equal(exportDuration(historyReducer(withTitle, { type: 'undo' }).present), 2);
 const replaced=customTimelineEdit(p,[{type:'update-track',id:'track',patch:{data:{},replaceData:true}}]);assert.deepEqual(replaced.customTracks[0].data,{});assert.throws(()=>customTimelineEdit(p,[{type:'update-clip',id:'clip',patch:{data:{},replaceData:true}}]),/contract/);
 const changed=customTimelineEdit(p,[{type:'update-clip',id:'clip',patch:{data:{radius:.5}}}]);assert.equal(changed.customClips[0].data.radius,.5);assert.equal(changed.customClips[0].data.title,'Signal field');assert.equal(p.customClips[0].data.radius,.35);
 for(const invalid of [[{type:'update-clip',id:'clip',patch:{data:{radius:4}}}],[{type:'create-clip',id:'clip',typeId:clipType,trackId:'track',start_sec:1,duration_sec:2}],[{type:'update-clip',id:'clip',patch:{data:[]}}],[{type:'update-clip',id:'clip',patch:{start_sec:-1}}],[{type:'delete-track',id:'track'}],[{type:'split-clip',id:'clip',newId:'split',at_sec:2}]])assert.throws(()=>customTimelineEdit(p,invalid));
@@ -34,3 +42,25 @@ const saved=normalizeProject(JSON.parse(JSON.stringify(history.present)));
 assert.deepEqual(saved.customClips.map(c=>[c.start,c.duration,c.sourceIn]),[[1,1,2],[2,5,6.5]]);
 const rendered=renderable(saved);assert.equal(rendered.overlayClips[1].in,6.5);
 assert.equal(pixelPasses(rendered,rendered.overlayClips[1],2,0)[0].T,6.5);
+
+// A plugin clip spanning a retime boundary must keep playing the same
+// source moments before, inside, and after the retimed interval.
+const speedProject = { ...beforeRange.present, media:[{id:'m',type:'video',duration:10}],
+  videoClips:['lead','middle','tail'].map((id,i)=>({id,mediaId:'m',in:[0,2,6][i],out:[2,6,10][i],speed:1})) };
+history = { past:[], future:[], present:speedProject };
+const faster = await runner.run('set_speed',{clip_id:'middle',speed:2});
+assert.equal(faster.ok,true,faster.error);
+const retimed = normalizeProject(JSON.parse(JSON.stringify(history.present)));
+assert.deepEqual(retimed.customClips.map(c=>[c.start,c.duration,c.sourceIn,c.speed]),
+  [[1,1,2,1.5],[2,2,3.5,3],[4,3,9.5,1.5]]);
+const projectedSpeed = renderable(retimed);
+assert.equal(pixelPasses(projectedSpeed,projectedSpeed.overlayClips[1],2,1)[0].T,6.5);
+assert.equal(pixelPasses(projectedSpeed,projectedSpeed.overlayClips[2],4,1)[0].T,11);
+assert.deepEqual(historyReducer(history,{type:'undo'}).present,speedProject);
+for (const patch of [{speed:3},{start:1.99}]) {
+  const old = {past:[],future:[],present:{...speedProject,customClips:[{...speedProject.customClips[0],...patch}]}};
+  history=old;
+  const blocked = await runner.run('set_speed',{clip_id:'middle',speed:2});
+  assert.ok(blocked.error);
+  assert.equal(history,old,'an unrepresentable custom range leaves the complete edit untouched');
+}

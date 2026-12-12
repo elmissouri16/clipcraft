@@ -5,6 +5,21 @@ const base=()=>({...emptyProject(),id:'range-test',media:[{id:'m',type:'video',h
 const state=p=>({past:[],future:[],present:p});
 const cut=(p,ranges,ripple=true)=>historyReducer(state(p),{type:'cutRanges',ranges,ripple}).present;
 {
+ const p=base();
+ p.textClips=[{id:'cue',start:1.1,duration:2,caption:true,text:'First\nmiddle last',words:[
+   {text:'First',start:0,end:.1},{text:'middle',start:.2,end:1.25},{text:'last',start:1.4,end:1.7}]}];
+ const cropped=(start,end)=>cut(p,[{start,end}]).textClips;
+ assert.equal(cropped(1,1.2)[0].text,'middle last','a decimal boundary leaves no zero-length word');
+ assert.equal(cropped(2.99,3.1)[0].text,p.textClips[0].text,'cutting silence preserves line breaks');
+ const parts=cropped(1.65,1.85);
+ assert.deepEqual(parts.map(c=>c.text),['First','middle last'],'a word belongs to its longer retained fragment');
+ assert.ok(Math.abs(parts[1].words[0].end-.5)<1e-9);
+ const multiple=cut(p,[{start:1.55,end:1.7},{start:1.8,end:1.9}]).textClips;
+ assert.deepEqual(multiple.flatMap(c=>c.words.map(w=>w.text)),['First','middle','last']);
+ const split=historyReducer(state(p),{type:'split',track:'text',id:'cue',newId:'rest',t:2.4}).present;
+ assert.deepEqual(split.textClips.map(c=>c.text),['First\nmiddle','last']);
+}
+{
  let p=cut(base(),[{start:3,end:5}]);p=cut(p,[{start:1,end:2}]);
  assert.equal(new Set(p.videoClips.map(c=>c.id)).size,p.videoClips.length,'repeated cuts never duplicate IDs');
  const id=p.videoClips[1].id;

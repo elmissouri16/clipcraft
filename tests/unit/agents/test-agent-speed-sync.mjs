@@ -3,16 +3,40 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { emptyProject, historyReducer, retimeVideoClip, videoLayout, exportDuration, freeLen } from "../../../src/state/store.js";
+import { emptyProject, historyReducer, normalizeProject, retimeVideoClip, videoLayout, exportDuration, freeLen } from "../../../src/state/store.js";
 import { createToolRunner } from "../../../src/features/agent/tools.js";
 import { validateAgentProject } from "../../../src/features/agent/validation.js";
 import ff from "../../../electron/media/ffmpeg.cjs";
 import { audioGain } from '../../../src/features/audio/fades.js';
+import { pinOffsetAt } from '../../../src/features/timeline/track.js';
 const clip = (id, inPoint, outPoint, extra = {}) => ({ id, mediaId:'m',in:inPoint,out:outPoint,speed:1,...extra });
 const base = () => ({...emptyProject(),id:'speed-sync',media:[{id:'m',name:'source.mp4',type:'video',duration:40,width:160,height:90,hasAudio:true}],
   videoClips:[clip('lead',0,5),clip('target',5,15),clip('tail',15,20)]});
 const near = (a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
 const check = (p,speed=2)=>{const result=retimeVideoClip(p,'target',speed);assert.equal(result.error,undefined,result.error);assert.equal(validateAgentProject(result.project).ok,true);return result.project;};
+for (const action of [{type:'retimeVideo',id:'target',speed:2},
+  {type:'retimeTransition',id:'tail',transition:{type:'fade',duration:1}}]) {
+ const p=base();
+ const tracked=clip('tracked',0,20,{start:0,layer:0,
+   track:{points:[{t:0,x:.5,y:.5},{t:20,x:.5,y:.5}]},
+   keyframes:{x:[{t:0,v:0},{t:20,v:.5,e:'linear'}]}});
+ const follower=clip('pinned',0,18,{start:1,layer:1,pin:{to:'tracked'}});
+ p.overlayClips=[tracked,follower];
+ p.textClips=[{id:'label',text:'Follow',start:1,duration:18,pin:{to:'tracked',anchorOffset:8}}];
+ const state={past:[],future:[],present:p}, edited=historyReducer(state,action);
+ assert.notEqual(edited.present,p);
+ const q=normalizeProject(JSON.parse(JSON.stringify(edited.present)));
+ const factor=action.speed ? .5 : .9;
+ const dx=(project,track,clip,t)=>pinOffsetAt(project,{track,clip},t).dx;
+ for(const t of [1,3,5,8,13,15,17,18.5]){
+   const when=t<=5?t:t<15?5+(t-5)*factor:t+10*(factor-1);
+   const piece=q.overlayClips.find(c=>c.pin&&when>=c.start&&when<c.start+freeLen('overlay',c));
+   near(dx(q,'overlay',piece,when),dx(p,'overlay',follower,t));
+   near(dx(q,'text',q.textClips[0],when),dx(p,'text',p.textClips[0],t));
+ }
+ const locked={...state,present:{...p,layerState:{'text:0':{locked:true}}}};
+ assert.equal(historyReducer(locked,action),locked,'retiming cannot rewrite a pin on a locked layer');
+}
 {
  const p=base();p.textClips=[{id:'caption',caption:true,text:'Human corrected!',start:6,duration:4,words:[{text:'raw',start:0,end:.5,timing:'measured'},{text:'two',start:2,end:3,timing:'measured'}]},
    {id:'crossing',text:'Across the whole edit',start:3,duration:14}];p.effectClips=[{id:'fx',fx:'blur',start:7,duration:10}];p.markers=[{id:'a',time:3},{id:'b',time:10},{id:'c',time:18}];

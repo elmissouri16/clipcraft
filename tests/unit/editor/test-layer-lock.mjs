@@ -22,12 +22,28 @@ const run = (state, actions) => actions.reduce((s, a) => historyReducer(s, a), s
 const lock = (track, layer) => ({ type: 'setLayerState', track, layer, patch: { locked: true } });
 const state = (p) => ({ past: [], present: p, future: [] });
 
+{
+  const p = base();
+  Object.assign(p.videoClips[0], { linkId: 'pair', muted: true, out: 5 });
+  Object.assign(p.audioClips[0], { linkId: 'pair', linkOff: 0, linkInOff: 0 });
+  for (const [track, id, locked] of [['video','v1','audio'], ['audio','a1','video']]) {
+    const s = run(state(p), [lock(locked, 0)]);
+    ok(run(s, [{ type:'delete', track, id }]) === s, 'deleting a partner cannot unlink locked ' + locked);
+    ok(run(s, [{ type:'update', track, id, patch:{linkId:undefined} }]) === s, 'unlink cannot rewrite locked ' + locked);
+    ok(run(s, [{ type:'update', track, id, patch:{volume:.25} }]) !== s, 'an independent mix edit is allowed on ' + track);
+  }
+}
+
 // Every edit aimed at the locked audio layer 0 is refused; layer 1 stays editable.
 {
   let s = run(state(base()), [lock('audio', 0)]);
   const attempts = [
     ['update', { type: 'update', track: 'audio', id: 'a1', patch: { volume: 0.2 } }],
     ['updateMany', { type: 'updateMany', updates: [{ track: 'audio', id: 'a1', patch: { start: 2 } }] }],
+    ['updateMany onto a locked destination', { type: 'updateMany', updates: [
+      { track: 'video', id: 'v1', patch: { volume: .25 } },
+      { track: 'audio', id: 'a2', patch: { layer: 0 } },
+    ] }],
     ['delete', { type: 'delete', track: 'audio', id: 'a1' }],
     ['duplicate', { type: 'duplicate', track: 'audio', id: 'a1', newId: uid() }],
     ['split', { type: 'split', track: 'audio', id: 'a1', t: 2, newId: uid() }],

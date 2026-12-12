@@ -20,6 +20,34 @@ const runnerFor = (p, extra = {}) => {
 const tail = (p) => p.videoClips.filter((c) => c.agentCoverage);
 
 {
+  // The background after Main belongs to the title. Editing the shots before
+  // it must neither cut off that title nor leave extra black frames after it.
+  const p = { ...emptyProject(), media: [talk], videoClips: ['a', 'b'].map(id => ({ id, mediaId: 'm', in: 0, out: 2 })) };
+  const s = historyReducer({ present: p, past: [], future: [] }, {
+    type: 'addText', clipId: 'title', at: 0, patch: { duration: 6 }, coverExport: true,
+  });
+  const trim = delta => ({ type: 'trimClip', track: 'video', id: 'a', edge: 'right', delta });
+  const toggle = on => ({ type: 'setMagnet', track: 'video', on });
+  const drop = { type: 'delete', track: 'video', id: 'a' };
+  const copy = { type: 'duplicate', track: 'video', id: 'a', newId: 'copy' };
+  for (const [actions, gap] of [
+    [[trim(1)], 3], [[trim(-0.5)], 1.5], [[copy], 0], [[drop], 4],
+    [[{ type: 'beginGesture' }, trim(1), trim(0.5), { type: 'endGesture' }], 2.5],
+    [[toggle(false), trim(1)], 2], [[toggle(false), drop, toggle(true)], 4],
+    [[{ type: 'trimAtPlayhead', track: 'video', id: 'a', newId: 'right', side: 'left', t: 0.5 }], 2.5],
+  ]) {
+    const edited = actions.reduce((st, action) => historyReducer(st, action), s);
+    assert.equal(exportDuration(edited.present), 6, JSON.stringify(actions));
+    assert.equal(tail(edited.present)[0]?.out ?? 0, gap);
+    if (actions.length === 1) assert.deepEqual(historyReducer(edited, { type: 'undo' }).present, s.present);
+  }
+  const explicit = historyReducer(s, { type: 'delete', track: 'video', id: tail(s.present)[0].id });
+  assert.equal(exportDuration(explicit.present), 4, 'closing the automatic gap explicitly still works');
+  const fixed = { ...s.present, videoClips: s.present.videoClips.map(c => ({ ...c, agentCoverage: false })) };
+  assert.equal(exportDuration(historyReducer({ ...s, present: fixed }, trim(1)).present), 5, 'an authored gap keeps its length');
+}
+
+{
   // A music bed running far past the video, and a cut on the video.
   const p = { ...emptyProject(), media: [talk, { id: 'song', name: 'song', type: 'audio', duration: 180 }],
     videoClips: [{ id: 'v', mediaId: 'm', in: 0, out: 10, speed: 1 }], audioClips: [{ id: 'music', mediaId: 'song', in: 0, out: 60, start: 0, speed: 1, volume: 0.3 }] };
@@ -68,6 +96,11 @@ const tail = (p) => p.videoClips.filter((c) => c.agentCoverage);
   const lockedEdit = historyReducer({ ...s, present: locked }, shorter);
   assert.equal(lockedEdit.present.textClips[0].duration, 2);
   assert.equal(lockedEdit.present.videoClips, locked.videoClips, 'a locked main track is left alone');
+  const wording = { ...shorter, coverExport: true, patch: { text: 'Corrected' } };
+  const corrected = historyReducer({ ...s, present: locked }, wording);
+  assert.equal(corrected.present.textClips[0].text, 'Corrected', 'an unchanged coverage gap never blocks an agent edit');
+  assert.equal(corrected.present.videoClips, locked.videoClips);
+  assert.equal(historyReducer(corrected, { ...wording, patch: { duration: 4 } }), corrected, 'growing locked coverage is refused');
 }
 {
   let s = { past: [], present: emptyProject(), future: [] };

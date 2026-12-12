@@ -76,6 +76,12 @@ check('caption pieces keep measured words and refuse empty-word survivors',()=>{
  assert.deepEqual(p.textClips.map(c=>c.text),['One','Two']);assert.deepEqual(p.textClips.map(c=>[c.start,c.duration]),[[3.5,.5],[4,.5]]);
  const y=fixture({extra:{textClips:[{...text,words:[{start:0,end:.2,text:'One'}],text:'One'}]}});assert.throws(()=>y.prepare([y.op()]),/no measured words/);
 });
+check('ripple preserves title animation phase on the retained sides',()=>{
+ const title={id:'t',start:3.5,duration:2,layer:0,text:'Title',animIn:{id:'fade',dur:.8},animOut:{id:'fade',dur:.8},animLoop:{id:'float',speed:1}};
+ const x=fixture({extra:{textClips:[title]}}),p=x.apply([x.op()]).state.present;
+ near(p.textClips[0].textMotionOffsets?.animOut,1.5);
+ near(p.textClips[1].textMotionOffsets?.animLoop,1.5);
+});
 check('motion-pin dependencies on removed or shifted source records reject',()=>{
  const x=fixture({extra:{videoClips:f.state.present.videoClips.map(c=>c.id==='p'?{...c,track:{points:[{t:1,x:.5,y:.5}]}}:c),textClips:[{id:'t',start:0,duration:1,layer:0,pin:{to:'p'}}]}});assert.throws(()=>x.prepare([x.op()]),/motion-pin/);
 });

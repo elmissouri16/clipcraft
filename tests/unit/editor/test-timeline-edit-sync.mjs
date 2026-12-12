@@ -10,7 +10,7 @@
 //   transition overlap is refused with nothing changed.
 // Usage: node tests/unit/editor/test-timeline-edit-sync.mjs
 import assert from 'node:assert/strict';
-import { clipEffectTime, cutRanges, historyReducer, linkPairBatch, normalizeProject, trimActions, videoLayout } from '../../../src/state/store.js';
+import { clipEffectTime, cutRanges, historyReducer, linkPairBatch, newGap, normalizeProject, trimActions, videoLayout } from '../../../src/state/store.js';
 import { audioGain } from '../../../src/features/audio/fades.js';
 import { KEY_EASINGS, stateAt } from '../../../src/features/timeline/anim.js';
 import { forwardWindow, reverseEase, reverseUpdates, unreverseUpdates } from '../../../src/features/timeline/reverse.js';
@@ -20,6 +20,90 @@ const R = (st, ...as) => as.reduce((s, a) => historyReducer(s, a), st);
 const start = (p) => ({ past: [], present: p, future: [] });
 const close = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-9, `${msg}: ${a} vs ${b}`);
 const media = [{ id: 'm', type: 'video', duration: 60, hasAudio: true }, { id: 's', type: 'audio', duration: 10 }];
+
+for (const magnet of [false, true]) {
+  const source = { id: 'shot', mediaId: 'm', in: 0, out: .04 };
+  const p = { ...normalizeProject({}), media: [{ ...media[0], duration: .04 }],
+    videoClips: [source], audioClips: [{ ...source, id: 'mic', start: 1 }],
+    overlayClips: [{ ...source, id: 'overlay', start: 1 }],
+    textClips: [{ id: 'title', text: 'Flash', start: 1, duration: .04 }],
+    effectClips: [{ id: 'fx', fx: 'fx_rain', start: 1, duration: .04 }],
+    magnet: { video: magnet, audio: magnet, overlay: magnet, text: magnet, effect: magnet } };
+  for (const track of ['video', 'audio', 'overlay', 'text', 'effect']) {
+    const key = track + 'Clips', id = p[key][0].id;
+    const trim = (edge, delta) => ({ type: 'trimClip', id, track, edge, delta });
+    const h = start(p);
+    for (const edge of ['left', 'right']) {
+      assert.equal(R(h, trim(edge, .01)), h, track + ' short clip stays unchanged');
+      assert.equal(R(h, trim(edge, -Infinity)), h);
+    }
+    if (p[key][0].mediaId) assert.equal(R(h, trim('right', -.01)), h, track + ' at EOF');
+    const extended = R(start({ ...p, media }), trim('right', -.01)).present[key][0];
+    close(extended.out ?? extended.duration, .05, track + ' extends by just the requested amount');
+  }
+  const gap = start({ ...p, videoClips: [newGap('gap', 1 / 60), source] });
+  assert.equal(R(gap, { type: 'trimClip', id: 'gap', track: 'video', edge: 'right', delta: .01 }), gap);
+}
+
+{ // At 60 fps, the last six frames are exactly the minimum editable length.
+  const p = { ...normalizeProject({}), fps: 60, media, videoClips: [{ id: 'v', mediaId: 'm', in: 0, out: 1.2 }],
+    textClips: [{ id: 'title', text: 'Flash', start: 0, duration: 1.2 }],
+    effectClips: [{ id: 'fx', fx: 'fx_rain', start: 0, duration: 1.2 }] };
+  for (const track of ['video', 'text', 'effect']) {
+    const split = { type: 'split', track, id: p[track + 'Clips'][0].id, t: 1.1, newId: 'right' };
+    assert.equal(R(start(p), split).present[track + 'Clips'].length, 2);
+    for (const side of ['left', 'right']) {
+      assert.equal(trimActions(p, { ...split, side }).length, 1, track + ' exact boundary');
+      for (const t of [1.101, NaN]) {
+        assert.equal(R(start(p), { ...split, t }).present, p);
+        assert.deepEqual(trimActions(p, { ...split, t, side }), []);
+      }
+    }
+  }
+}
+
+{ // A gap shorter than 20 ms is still a whole frame at 60 fps.
+  const frame = 1 / 60;
+  const a = { id: 'a', mediaId: 'm', in: 0, out: 2 };
+  const b = { ...a, id: 'b', in: 4, out: 8, speed: 2 };
+  const c = { ...a, id: 'c', linkId: 'lc' };
+  const p = { ...normalizeProject({}), fps: 60, media, magnet: { video: false }, videoClips: [a, b, c],
+    audioClips: [{ ...c, id: 'mic', start: 4, linkOff: 0, linkInOff: 0 }],
+    textClips: [{ id: 'title', text: 'Cut', start: 4, duration: 1 }] };
+  for (const edge of ['left', 'right']) {
+    const action = { type: 'trimClip', track: 'video', id: 'b', edge, delta: frame };
+    const result = R(start(p), { type: 'beginGesture' }, action, { type: 'endGesture' });
+    const layout = videoLayout(result.present.videoClips);
+    close(layout.find(row => row.clip.id === 'b').start, edge === 'left' ? 2 + frame : 2, 'trimmed start');
+    close(layout.at(-1).start, 4, 'next shot keeps its start');
+    close(result.present.audioClips[0].start, 4, 'linked mic stays aligned with title');
+    assert.deepEqual(R(result, { type: 'undo' }).present, p);
+    const restored = R(result, { ...action, delta: -frame }).present;
+    assert.equal(restored.videoClips.length, 3);
+    close(videoLayout(restored.videoClips).at(-1).start, 4, 'extending consumes exactly one frame');
+  }
+  const gap = { ...p, videoClips: [a, newGap('space', 2), c] };
+  const cut = cutRanges(gap, [{ start: 2 + frame, end: 4 }], { ripple: true });
+  close(videoLayout(cut.videoClips).at(-1).start, 2 + frame, 'cut keeps the frame of remaining space');
+  close(cut.textClips[0].start, cut.audioClips[0].start, 'sound and caption use the same clock');
+  const short = { ...p, videoClips: [a, newGap('tail', 1)], audioClips: [], textClips: [] };
+  const trimmed = R(start(short), { type: 'trimClip', track: 'video', id: 'a', edge: 'right', delta: frame });
+  close(videoLayout(trimmed.present.videoClips).at(-1).end, 3, 'an authored final gap survives an earlier trim');
+}
+
+{ // A retained transition can fill the entire short piece. Extending that
+  // piece must not wake up the next fade and shift its shot earlier.
+  const p = { ...normalizeProject({}), magnet: { video: false }, media, videoClips: [
+    { id: 'a', mediaId: 'm', in: 0, out: 2 }, newGap('space', 2),
+    { id: 'b', mediaId: 'm', in: 1, out: 2, transition: { type: 'fade', duration: 2, timelineOverlap: 2 } },
+    { id: 'c', mediaId: 'm', in: 3, out: 6, transition: { type: 'fade', duration: 0.5 } },
+  ] };
+  const result = R(start(p), { type: 'trimClip', track: 'video', id: 'b', edge: 'left', delta: -0.25 });
+  const [, , b, c] = videoLayout(result.present.videoClips);
+  close(b.start, 2.75, 'the short clip grows toward the gap');
+  close(b.trans, 1, 'its original overlap is retained');
+  close(c.start, 4, 'the next fade stays at its effective overlap');
+}
 
 { // C1: audio magnet ripple and linked sound.
   const p = { ...normalizeProject({}), media,
@@ -80,7 +164,20 @@ const media = [{ id: 'm', type: 'video', duration: 60, hasAudio: true }, { id: '
   }
   const short = R(start(p), { type: 'trimClip', track: 'video', id: 'C', edge: 'right', delta: 4.5 }).present;
   assert.ok(spans(short).C[1] - spans(short).C[0] >= 2.4 - 1e-9, 'a trim stops at the overlap of the transition at the far edge');
-  same(R(start(p), { type: 'delete', track: 'video', id: 'B' }).present, ['A', 'C', 'D'], 'delete leaving a gap');
+  const deleted = R(start(p), { type: 'delete', track: 'video', id: 'B' });
+  same(deleted.present, ['A', 'C', 'D'], 'delete leaving a gap');
+  // The fade into C already occupies the end of B's gap. Dragging either
+  // neighbor into it can use the open space, not the fade.
+  for (const [id, edge] of [['A', 'right'], ['C', 'left']]) {
+    const extend = { type: 'trimClip', track: 'video', id, edge, delta: -10 };
+    const filled = R(deleted, extend);
+    const at = spans(filled.present);
+    close(at.A[1], at.C[0], 'extension stops at the opposite picture');
+    close(at.C[1], before.C[1], 'the far edge survives extension into a partially occupied gap');
+    same(filled.present, ['D'], 'extension past the transition');
+    close(videoLayout(filled.present.videoClips).find(row => row.clip.id === 'C').trans, 2.4, 'the fade survives');
+    assert.equal(R(filled, extend), filled, 'an extension with no headroom adds no undo step');
+  }
 }
 
 { // C4/B2: Reverse with a linked sound, then a piece of a reversed clip back to the original.

@@ -56,5 +56,70 @@ module.exports=async(win,app,dir)=>{
   const pixel=execFileSync(ff.ffmpegPath,['-v','error','-ss','2.9','-i',file,'-vf','format=rgb24,crop=1:1:32:90','-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','-']);
   result.margin={preview,exported:pixel[0]};
   check('letterbox margins fade with the incoming picture',Math.abs(preview-pixel[0])<8 && preview>10 && preview<45);
+  await q('[...document.querySelectorAll(".modal-backdrop button")].find(b=>b.textContent.trim()==="OK")?.click()');
+
+  // One frame at 60 fps is shorter than the old gap cleanup threshold.
+  // A white shot ends one frame early. The blue shot and its mic must still
+  // begin together at 0.5 s in the preview and in the encoded movie.
+  const bluePath=path.join(dir,'blue.mp4'),micPath=path.join(dir,'mic.wav');
+  execFileSync(ff.ffmpegPath,['-v','error','-f','lavfi','-i','color=blue:s=320x180:r=60:d=1','-c:v','libx264',bluePath]);
+  execFileSync(ff.ffmpegPath,['-v','error','-f','lavfi','-i','sine=f=880:r=48000:d=1',micPath]);
+  const blue={...await ff.probe(bluePath),id:'blue',path:bluePath,name:'Blue'};
+  const mic={...await ff.probe(micPath),id:'mic',path:micPath,name:'Mic'};
+  // A white marker follows an invisible tracked picture across all three
+  // pieces. The middle second plays twice as fast after the edit.
+  const pinned={...project,id:'speed-pin',fps:20,media:[media,blue],layers:{overlay:2},
+    videoClips:[.5,1,.5].map((out,i)=>({id:'v'+i,mediaId:'blue',in:0,out,speed:1})),
+    overlayClips:[
+      {id:'target',mediaId:'m',start:0,in:0,out:2,speed:1,layer:0,opacity:0,
+        track:{points:[{t:0,x:.5,y:.5},{t:2,x:.5,y:.5}]},keyframes:{x:[{t:0,v:0},{t:2,v:.4,e:'linear'}]}},
+      {id:'marker',mediaId:'m',start:0,in:0,out:2,speed:1,layer:1,transform:{x:-.2,y:0,scale:.1},pin:{to:'target'}},
+    ]};
+  await q('window.__fve.load('+JSON.stringify(pinned)+')');
+  await until('window.__fve.rawProject().id==="speed-pin"');
+  await q('window.__fve.dispatch({type:"retimeVideo",id:"v1",speed:2})');
+  await until('window.__fve.rawProject().overlayClips.length===6');
+  const pinFile=path.join(dir,'speed-pin.mp4');
+  check('retimed pin export succeeds',(await q('window.__fve.exportEvaluationMovie()'))?.ok);
+  fs.copyFileSync(file,pinFile);
+  result.pinSamples=[];
+  for(const [time,x] of [[.25,.35],[.75,.5],[1.25,.65]]){
+    await q('window.__fve.seek('+time+')');await wait(250);
+    const rect=await q(`(()=>{const r=document.querySelector(".stage").getBoundingClientRect();return {x:Math.round(r.left+r.width*${x}),y:Math.round(r.top+r.height/2),width:3,height:3};})()`);
+    const previewRed=(await win.capturePage(rect)).toBitmap()[2];
+    const pixels=execFileSync(ff.ffmpegPath,['-v','error','-ss',String(time),'-i',pinFile,'-vf','scale=320:180','-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','-']);
+    const white=[];
+    for(let i=0;i<W;i++)if(pixels[(90*W+i)*3]>180)white.push(i+.5);
+    const center=white.length?(white[0]+white.at(-1))/(2*W):null;
+    result.pinSamples.push({time,x,previewRed,center});
+    check(`the pinned marker tracks the same point in preview and export at ${time}s`,previewRed>180 && center!==null && Math.abs(center-x)<.015);
+  }
+
+  const short={...project,id:'frame-gap',fps:60,media:[media,blue,mic],videoClips:[
+    {id:'first',mediaId:'m',in:0,out:0.5,speed:1},
+    {id:'second',mediaId:'blue',in:0,out:0.5,speed:1,muted:true,linkId:'pair'},
+  ],audioClips:[{id:'sound',mediaId:'mic',start:0.5,in:0,out:0.5,speed:1,volume:1,linkId:'pair',linkOff:0,linkInOff:0}]};
+  await q('window.__fve.load('+JSON.stringify(short)+')');
+  await until('window.__fve.rawProject().id==="frame-gap"');
+  await q('window.__fve.dispatch({type:"trimClip",track:"video",id:"first",edge:"right",delta:1/60})');
+  await until('window.__fve.rawProject().videoClips[0].out<0.5');
+  check('trim retains one frame and the linked audio start',await q('window.__fve.rawProject().videoClips[1].gap && window.__fve.rawProject().audioClips[0].start===0.5'));
+  await q('window.__fve.seek(29.5/60)');await wait(250);
+  const center=await q('(()=>{const r=document.querySelector(".stage").getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2),width:4,height:4};})()');
+  const gapPixel=(await win.capturePage(center)).toBitmap();
+  check('preview shows the one-frame gap',Math.max(...gapPixel.subarray(0,3))<12);
+  const movie=await q('window.__fve.exportEvaluationMovie()');
+  check('one-frame gap export succeeds',movie?.ok);
+  const strip=execFileSync(ff.ffmpegPath,['-v','error','-i',file,'-vf','scale=1:1,format=rgb24','-f','rawvideo','-']);
+  const pcm=execFileSync(ff.ffmpegPath,['-v','error','-i',file,'-vn','-ac','1','-ar','48000','-f','s16le','-']);
+  const peak=frame=>{
+    let max=0;
+    for(let i=frame*800+100;i<frame*800+700;i++)max=Math.max(max,Math.abs(pcm.readInt16LE(i*2)));
+    return max;
+  };
+  const rgb=frame=>Array.from(strip.subarray(frame*3,frame*3+3));
+  result.oneFrame={frames:strip.length/3,rgb:[28,29,30].map(rgb),peak:[29,30].map(peak)};
+  check('white, gap and blue occupy the expected frames',strip.length===60*3 && Math.min(...rgb(28))>220 && Math.max(...rgb(29))<12 && rgb(30)[2]>200);
+  check('the linked mic starts on the blue frame',peak(29)<150 && peak(30)>1000);
  }catch(error){result.error=error.stack;}save();app.exit(result.error?1:0);
 };

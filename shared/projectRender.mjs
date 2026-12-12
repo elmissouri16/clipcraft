@@ -52,12 +52,13 @@ export function layerSounds(p, track, layer) {
   return !anySolo(p) || st.solo;
 }
 
-function requestedOverlap(t, length, previousLength) {
+export function transitionOverlap(t, length, previousLength, previousOverlap = 0) {
   if (!t || t.type === 'none' || t.placement === 'cut') return 0;
+  const available = previousLength - previousOverlap;
   // Range edits preserve the retained overlap, even when a surviving piece is
   // shorter than twice that overlap. Ordinary UI transitions retain their cap.
-  if (Number.isFinite(t.timelineOverlap)) return Math.max(0, Math.min(t.timelineOverlap, length, previousLength));
-  return Math.max(0, Math.min(t.duration, length / 2, previousLength / 2));
+  if (Number.isFinite(t.timelineOverlap)) return Math.max(0, Math.min(t.timelineOverlap, length, available));
+  return Math.max(0, Math.min(t.duration, length / 2, previousLength / 2, available));
 }
 
 function layoutVideoClips(videoClips, lengthOf, separateTransitions) {
@@ -66,7 +67,7 @@ function layoutVideoClips(videoClips, lengthOf, separateTransitions) {
   let previousLength = 0;
   return videoClips.map((clip, index) => {
     const length = lengthOf(clip);
-    const overlap = index ? requestedOverlap(clip.transition, length, previousLength) : 0;
+    const overlap = index ? transitionOverlap(clip.transition, length, previousLength) : 0;
     const requestedStart = Math.max(0, end - overlap);
     const start = separateTransitions ? Math.max(requestedStart, previousEnd) : requestedStart;
     const trans = start === requestedStart ? overlap : Math.max(0, end - start);

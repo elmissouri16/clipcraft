@@ -188,6 +188,7 @@ module.exports = async (win, app, dir) => {
     await undo();
     await clipMenu('Detach audio'); await until('!!window.__fve.rawProject().audioClips[0]?.linkId');
     p = await read();
+    check('Detach selects the picture and its new sound', await q('document.querySelectorAll(".clip.selected").length===2'));
     check('Detach transfers fades, effects and source-time gain to the new file',p.audioClips[0].fadeOut===1 && p.audioClips[0].audioFx.eq.low===1 && p.audioClips[0].volumeKeys[1].t===2 && Math.abs(p.audioClips[0].volumeKeys[0].v-2/3)<1e-6);
     await q('window.__fve.seek(3)'); await clipMenu('Freeze frame');
     await until('window.__fve.rawProject().videoClips.length===3');
@@ -269,8 +270,8 @@ module.exports = async (win, app, dir) => {
     await q(`window.__fve.load(${JSON.stringify({ ...fixture, id: 'held-trim', snapping: false,
       magnet: { video: false }, videoClips: [{ ...clip, anim: { out: { type: 'fade_out', duration: 5 } } }, { ...clip, id: 'next' }], markers: [] })})`);
     await until('window.__fve.rawProject().id==="held-trim"');
-    const startTrim = (edge = 'right') => q(`(() => {
-      const el = document.querySelector('[data-lane="video"] .clip:not(.gap) .handle.${edge}');
+    const startTrim = (edge = 'right', lane = 'video') => q(`(() => {
+      const el = document.querySelector('[data-lane="${lane}"] .clip:not(.gap) .handle.${edge}');
       const rect = el.getBoundingClientRect();
       const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
       el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, buttons: 1 }));
@@ -336,6 +337,76 @@ module.exports = async (win, app, dir) => {
     const uncovered = await read(), opacity = await q('window.__fve.exportData().project.motion.v.o[0][1]');
     check('Extending the handle after reopening restores the fully trimmed entrance and effect phase',
       opacity < .01 && Math.abs(uncovered.videoClips[0].effectTimeOffset || 0) < .01);
+
+    await q(`window.__fve.load(${JSON.stringify({ ...fixture, id:'trim-timed-clips', snapping:false,
+      videoClips:[{ id:'v', mediaId:'m', in:0, out:8, track:{points:[{t:0,x:.2,y:.5},{t:8,x:.8,y:.5}]} }],
+      textClips:[{id:'pinned',text:'Attached to motion',start:1,duration:4,pin:{to:'v'},animIn:{id:'fade',dur:2}}],
+      effectClips:[{id:'pulse',fx:'fx_glowpulse',start:1,duration:4}],
+    })})`);
+    await until('window.__fve.rawProject().id==="trim-timed-clips" && !!document.querySelector(".clip.effect.free")');
+    for (const lane of ['text','effect']) {
+      handle = await startTrim('left', lane);
+      await moveTrim('pointermove', 45);
+      await until(`window.__fve.rawProject().${lane}Clips[0].start>1.1`);
+      await moveTrim('pointerup', 45);
+      await until('!window.__fve.history().gestureStart');
+      const edited = (await read())[lane+'Clips'][0];
+      const removed = edited.start - 1;
+      check('Dragging the '+lane+' handle preserves the retained motion',
+        Math.abs(edited.start + edited.duration - 5) < 1e-6 && (lane==='text'
+          ? Math.abs(edited.pin.anchorOffset + removed)<1e-6 && Math.abs(edited.textMotionOffsets?.animIn - removed)<1e-6
+          : Math.abs(edited.effectTimeOffset - removed)<1e-6));
+      await undo();
+      await until(`window.__fve.rawProject().${lane}Clips[0].start===1`);
+    }
+
+    // The first pair cannot ripple a later shot away from its locked mic.
+    // Neither side of the first pair should be deleted if the ripple fails.
+    const pairs = { ...fixture, id:'locked-ripple', layerState:{'audio:1':{locked:true}},
+      videoClips:['first','second'].map(id=>({id,mediaId:'m',in:0,out:2,muted:true,linkId:'link-'+id})),
+      audioClips:['first','second'].map((id,layer)=>({id:id+'-mic',mediaId:'m',in:0,out:2,layer,start:layer*2,
+        linkId:'link-'+id,linkOff:0,linkInOff:0})),layers:{audio:2} };
+    await q(`window.__fve.load(${JSON.stringify(pairs)})`);
+    await until('window.__fve.rawProject().id==="locked-ripple"');
+    const deletePair = async () => {
+      await q(`window.__fve.select({ track:'video', id:'first', items:[{track:'video',id:'first'},{track:'audio',id:'first-mic'}] })`);
+      await until('document.querySelectorAll(".clip.selected").length===2');
+      await shortcut('Delete');
+      await wait(120);
+    };
+    const pairState = () => q(`(() => {
+      const {videoClips,audioClips,layerState,magnet} = window.__fve.rawProject();
+      return {videoClips,audioClips,layerState,magnet,undo:window.__fve.history().past.length};
+    })()`);
+    const lockedBefore = await pairState();
+    await deletePair();
+    const lockedAfter = await pairState();
+    result.lockedRipple = { before:lockedBefore, after:lockedAfter };
+    check('A refused linked delete leaves both sources and Undo unchanged', JSON.stringify(lockedAfter)===JSON.stringify(lockedBefore));
+    await q('window.__fve.dispatch({type:"setLayerState",track:"audio",layer:1,patch:{locked:false}})');
+    await deletePair();
+    const deleted = await read();
+    check('Deleting the pair with the later mic unlocked applies both halves and syncs the survivor',
+      deleted.videoClips.length===1 && deleted.videoClips[0].id==='second' && deleted.audioClips.length===1 &&
+      deleted.audioClips[0].id==='second-mic' && deleted.audioClips[0].start===0);
+    await undo();
+    check('One Undo restores both pairs', (await read()).videoClips.length===2 && (await read()).audioClips.length===2);
+
+    for (const side of ['q', 'w']) {
+      await q(`window.__fve.select({track:'video',id:'first',items:[{track:'video',id:'first'},{track:'audio',id:'first-mic'}]}); window.__fve.seek(1)`);
+      await until('document.querySelectorAll(".clip.selected").length===2 && window.__fve.currentTime()===1');
+      await shortcut(side);
+      await until('window.__fve.rawProject().videoClips[0].out-window.__fve.rawProject().videoClips[0].in===1');
+      const selected = await q('document.querySelectorAll(".clip.selected").length');
+      await shortcut('Delete');
+      await until('window.__fve.rawProject().videoClips.length===1');
+      const rest = await read();
+      check(side.toUpperCase() + ' keeps the retained pair selected for Delete',
+        selected===2 && rest.audioClips.length===1 && rest.audioClips[0].id==='second-mic' && rest.audioClips[0].start===0);
+      await undo();
+      await undo();
+      check('Undo restores the pair before ' + side.toUpperCase(), (await read()).videoClips[0].id==='first' && (await read()).audioClips.length===2);
+    }
 
     await home();
     const offlineProject = path.join(dir, 'offline.clipcraft.json');

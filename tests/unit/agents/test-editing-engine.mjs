@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { emptyProject, historyReducer, videoLayout, exportDuration, retimeTransition } from '../../../src/state/store.js';
+import { emptyProject, historyReducer, videoLayout, exportDuration, retimeTransition, clipEffectTime } from '../../../src/state/store.js';
+import { titleMotionTime } from '../../../src/features/text/style.js';
+import { pinOffsetAt } from '../../../src/features/timeline/track.js';
 import { createToolRunner } from '../../../src/features/agent/tools.js';
 import { validateAgentProject } from '../../../src/features/agent/validation.js';
 import { changedVisualRegions, updateVisualRequirements, markVisualCoverage } from '../../../src/features/agent/visualVerification.js';
@@ -65,6 +67,71 @@ for (const empty of [false,true]) {
   assert.equal((await f.runner.run('edit_text',{clip_id:'cap',text:'Changed wording'})).ok,true);
   assert.equal(f.p.textClips[0].words,undefined);assert.equal(validateAgentProject(f.p).ok,true);
   const invalid=structuredClone(p);invalid.textClips[0].words[1].end=8;assert.equal(validateAgentProject(invalid).ok,false);
+}
+for (const id of ['v', 'a']) {
+  const p = pair();
+  p.videoClips[0].effects = ['fx_glowpulse'];
+  p.videoClips.push({ id:'next', mediaId:'m', in:6, out:9 });
+  Object.assign(p.audioClips[0], { start:.25, linkOff:.25, linkInOff:2, in:2, out:7 });
+  const f = fixture(p), offset = id === 'a' ? .25 : 0;
+  const r = await f.runner.run('trim_clip', { clip_id:id, start_sec:.5 + offset, end_sec:4.5 + offset });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const [v] = f.p.videoClips, [a] = f.p.audioClips;
+  assert.deepEqual([v.in, v.out, a.in, a.out, a.start], [.5, 4.5, 2.5, 6.5, .25]);
+  for (const t of [.1, 2, 3.9]) {
+    assert.equal(clipEffectTime(v,t), t+.5);
+    assert.ok(Math.abs(audioGain(a,t,4)-audioGain(p.audioClips[0],t+.5,5))<1e-8);
+  }
+  f.ctx.dispatch({type:'undo'});
+  assert.deepEqual(f.p,p);
+}
+for (const agent of [false, true]) {
+  const p = base(), source = p.videoClips[0];
+  source.track = { points: [{t:0,x:.5,y:.5}, {t:5,x:.5,y:.5}] };
+  source.keyframes = { x: [{t:0,v:0}, {t:5,v:.5,e:'linear'}] };
+  const title = { id:'title', start:.25, duration:4, text:'Pinned', pin:{to:'v'}, animIn:{id:'fade',dur:2}, animOut:{id:'fade',dur:2} };
+  p.textClips = [title];
+  p.effectClips = [{id:'fx', start:.25, duration:4, fx:'fx_glowpulse'}];
+  const f=fixture(p);
+  for (const [track,id] of [['text','title'],['effect','fx']]) {
+    if (agent) {
+      const r = await f.runner.run('trim_clip',{clip_id:id,start_sec:1.25,end_sec:3.75});
+      assert.equal(r.ok,true,JSON.stringify(r));
+    } else {
+      f.ctx.dispatch({type:'trimClip',track,id,edge:'left',delta:1});
+      f.ctx.dispatch({type:'trimClip',track,id,edge:'right',delta:.5});
+    }
+  }
+  const retained = f.p.textClips[0], at = 1.5;
+  const pin = q => pinOffsetAt(q, { track:'text', clip:q.textClips[0] }, at);
+  assert.deepEqual(pin(f.p),pin(p));
+  assert.equal(titleMotionTime(retained, .25).entrance,1.25);
+  assert.equal(titleMotionTime(retained, 2.25).exit,.75);
+  assert.equal(clipEffectTime(f.p.effectClips[0], .25),1.25);
+}
+{
+  const p=base();
+  p.textClips=[{id:'cap',caption:true,text:'One\ntwo',start:0,duration:4,words:[
+    {text:'One',start:.2,end:.4},{text:'two',start:.7,end:.9},
+  ]}];
+  const f=fixture(p);
+  const blank=await f.runner.run('trim_clip',{clip_id:'cap',start_sec:1});
+  assert.ok(blank.error);
+  assert.equal(f.p,p);
+  assert.equal(f.state.past.length,0);
+  assert.equal((await f.runner.run('trim_clip',{clip_id:'cap',start_sec:.1})).ok,true);
+  assert.equal(f.p.textClips[0].text,'One\ntwo','trimming silence preserves authored line breaks');
+}
+for (const id of ['v', 'title']) {
+  const p = base();
+  p.videoClips[0].out = 1.2;
+  p.textClips = [{ id:'title', start:0, duration:1.2, text:'Boundary' }];
+  const f = fixture(p);
+  assert.ok((await f.runner.run('split_at', { clip_id:id, time_sec:1.101 })).error);
+  assert.equal(f.p, p);
+  const r = await f.runner.run('split_at', { clip_id:id, time_sec:1.1 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(f.p[id === 'v' ? 'videoClips' : 'textClips'].length, 2);
 }
 for (const time of [.5,2.5,4.5]) {
   const p=pair(),f=fixture(p);assert.equal((await f.runner.run('split_at',{time_sec:time})).ok,true);

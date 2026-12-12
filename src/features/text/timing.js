@@ -99,9 +99,41 @@ export function captionPlayback(style, fps = 30) {
   return { labels, times: scheduled, grouped: false, adjusted };
 }
 
-export function cropWordTiming(clip, from, to) {
+// Assign a word straddling a split or range cut to the piece that keeps
+// most of it. Equal parts stay on the left, as in a single playhead split.
+export function partitionWords(words, spans, origin = 0) {
+  if (!words?.length || spans.length < 2) return null;
+  const groups = spans.map(() => []);
+  for (const word of words) {
+    let best = -1, length = 0;
+    for (const [i, [start, end]] of spans.entries()) {
+      const kept = Math.min(word.end, end - origin) - Math.max(word.start, start - origin);
+      if (kept > length + 1e-9) { best = i; length = kept; }
+    }
+    if (best >= 0) groups[best].push(word);
+  }
+  return groups;
+}
+
+function croppedText(clip, kept) {
+  if (!kept.length) return '';
+  if (typeof clip.text === 'string') {
+    if (kept.length === clip.words.length) return clip.text;
+    // Preserve the author's line breaks between consecutive retained words.
+    const first = clip.words.indexOf(kept[0]);
+    const tokens = [...clip.text.matchAll(/\S+/gu)];
+    if (tokens.length === clip.words.length && kept.every((word, i) => tokens[first + i]?.[0] === word.text)) {
+      const last = tokens[first + kept.length - 1];
+      return clip.text.slice(tokens[first].index, last.index + last[0].length);
+    }
+    if (clip.text === clip.words.map(w => w.text).join('')) return kept.map(w => w.text).join('');
+  }
+  return kept.map(w => w.text).join(' ');
+}
+
+export function cropWordTiming(clip, from, to, source = clip.words) {
   if (!clip.words?.length) return {};
-  const words = clip.words.filter(word => word.start < to && word.end > from)
-    .map(word => ({ ...word, start: Math.max(0, word.start - from), end: Math.min(to - from, word.end - from) }));
-  return { words, text: words.map(word => word.text).join(' ') };
+  const kept = source.filter(word => Math.min(word.end, to) - Math.max(word.start, from) > 1e-9);
+  const words = kept.map(word => ({ ...word, start: Math.max(0, word.start - from), end: Math.min(to - from, word.end - from) }));
+  return { words, text: croppedText(clip, kept) };
 }

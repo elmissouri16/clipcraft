@@ -20,7 +20,7 @@ import {refreshPluginEffects,subscribePluginEffects,pluginEffectsRevision,assert
 import { useMemo, useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { captureAnnotationContext, createTimelineAttachment } from '../features/agent/timelineContext.js';
 import { recentEntryFor } from './recents.js';
-import { LAYERED, LINK_FILE_SLACK, IMAGE_DEFAULT, openLayer, canRelinkMedia, canvasFor, clipLocked, clipLayer, emptyProject, exportDuration, findClipIn, findLinkPartner, linkPairBatch, freeLen, historyReducer, isLayerLocked, layerCount, layerFree, layerName, layerOf, levelCopyState, lockedMediaUse, reverseSourceUsed, stabilizeSourceUsed, markerNear, normalizeProject, parseEffectKey, pickAttributes, playheadTrimTarget, prepareProjectAction, projectDuration, renderable, setPlaybackQuality, toFileUrl, trimActions, uid, videoClipAt, videoLayout } from "../state/store.js";
+import { LAYERED, LINK_FILE_SLACK, IMAGE_DEFAULT, openLayer, canRelinkMedia, canvasFor, clipLocked, clipLayer, emptyProject, exportDuration, findClipIn, findLinkPartner, linkPairBatch, freeLen, historyReducer, isLayerLocked, layerCount, layerFree, layerName, layerOf, levelCopyState, lockedMediaUse, reverseSourceUsed, stabilizeSourceUsed, markerNear, normalizeProject, parseEffectKey, pickAttributes, playheadTrimTarget, preparePlayheadTrim, prepareProjectAction, projectDuration, renderable, setPlaybackQuality, toFileUrl, uid, videoClipAt, videoLayout } from "../state/store.js";
 import HomeScreen, { PRESETS } from './components/HomeScreen.jsx';
 import { ExternalAgentApproval, ExternalAgentBadge } from './components/ExternalAgent.jsx';
 import { useExternalAgent } from './useExternalAgent.js';
@@ -152,9 +152,8 @@ export default function App() {
   const [selection, setSelection] = useState(null); // { track, id }
   // Selection as the timeline and the preview see it: linked pairs (Detach audio) select
   // together, and clips on locked layers cannot be selected at all.
-  const select = useCallback((sel) => {
+  const select = useCallback((sel, p = projectRef.current) => {
     if (!sel) return setSelection(null);
-    const p = projectRef.current;
     if(sel.track==='overlay'&&p.customClips?.some(c=>c.id===sel.id))sel={track:'custom',id:sel.id};
     const items = sel.items ? [...sel.items] : [{ track: sel.track, id: sel.id }];
     const have = new Set(items.map((i) => `${i.track}:${i.id}`));
@@ -1180,11 +1179,11 @@ export default function App() {
     const tgt = playheadTrimTarget(project, selection, at);
     if (!tgt) return;
     const newId = uid();
-    const [action] = trimActions(project, { track: tgt.track, id: tgt.id, t: at, side, newId });
-    if (!action) return;
-    dispatch(action);
-    setSelection({ track: tgt.track, id: side === 'right' ? tgt.id : newId });
-  }, [selection, project, time]);
+    const prepared = preparePlayheadTrim(project, { track: tgt.track, id: tgt.id, t: at, side, newId });
+    if (!prepared) return;
+    dispatch(prepared.action);
+    select({ track: tgt.track, id: side === 'right' ? tgt.id : newId }, prepared.project);
+  }, [selection, project, time, select]);
 
   // Add a marker at the playhead, or remove the one that is already there.
   const toggleMarker = useCallback(() => {
@@ -1208,9 +1207,21 @@ export default function App() {
     if (selection.items) {
       // Several clips: one undo step for all of them.
       dispatch({ type: 'beginGesture', group: true });
-      // Sounds first: a picture removed first would pull its linked sound onto the next one's spot
-      // (link sync) before that one goes, so the result depended on which clip was clicked.
-      [...selection.items].sort((x, y) => (y.track === 'audio') - (x.track === 'audio')).forEach(removeOne);
+      // Treat each selected picture and sound as one edit. A later locked mic
+      // can prevent Main from closing up after a delete. In that case neither
+      // half should disappear. Unrelated selections remain independently editable.
+      const p = projectRef.current;
+      const pending = new Set(selection.items.map(it => `${it.track}:${it.id}`));
+      for (const it of [...selection.items].sort((x, y) => (y.track === 'audio') - (x.track === 'audio'))) {
+        if (!pending.delete(`${it.track}:${it.id}`)) continue;
+        const partner = it.track === 'audio' && findLinkPartner(p, findClipIn(p, 'audio', it.id));
+        if (partner && pending.delete(`${partner.track}:${partner.clip.id}`)) {
+          dispatch({ type: 'batch', actions: [
+            { type: 'delete', track: 'audio', id: it.id },
+            { type: 'delete', track: partner.track, id: partner.clip.id },
+          ] });
+        } else removeOne(it);
+      }
       dispatch({ type: 'endGesture', group: true });
     } else removeOne(selection);
     setSelection(null);
@@ -1339,11 +1350,12 @@ export default function App() {
     } });
     // All or nothing: one step that mutes the picture only together with the sound's insert.
     const batch = { type: 'batch', actions };
-    if (historyReducer(historyRef.current, batch) === historyRef.current) { setRenderJob({ error: t('app.detach_refused') }); return; }
+    const result = historyReducer(historyRef.current, batch);
+    if (result === historyRef.current) { setRenderJob({ error: t('app.detach_refused') }); return; }
     dispatch({ type: 'beginGesture', group: true });
     dispatch(batch);
     dispatch({ type: 'endGesture', group: true });
-    select({ track: 'audio', id: audioId });
+    select({ track: 'audio', id: audioId }, result.present);
   }, [selection, select]);
 
   // Voice Enhancer: render the clip's range cleaned (electron/media/enhance.cjs, cached) and point
@@ -1377,10 +1389,10 @@ export default function App() {
     const c = sel && findClip(p, sel);
     if (!c || !c.linkId) return;
     const partner = findLinkPartner(p, c);
-    dispatch({ type: 'beginGesture', group: true });
-    dispatch({ type: 'update', track: sel.track, id: sel.id, patch: { linkId: undefined, linkOff: undefined, linkInOff: undefined } });
-    if (partner) dispatch({ type: 'update', track: partner.track, id: partner.clip.id, patch: { linkId: undefined, linkOff: undefined, linkInOff: undefined } });
-    dispatch({ type: 'endGesture', group: true });
+    const patch = { linkId: undefined, linkOff: undefined, linkInOff: undefined };
+    const updates = [{ track: sel.track, id: sel.id, patch }];
+    if (partner) updates.push({ track: partner.track, id: partner.clip.id, patch });
+    dispatch({ type: 'updateMany', updates });
   }, [selection]);
 
   // Link the two selected clips (one picture + one audio) into a synced pair. The audio
