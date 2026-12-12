@@ -2,7 +2,7 @@
 // Every editing tool goes through the same reducer actions as the buttons, so Undo, the timeline and the
 // export all behave exactly as for a manual edit. Tools return small JSON results (or { error }) so the
 // model can read them and correct itself.
-import { clipLen, projectDuration, videoLayout, uid, isLayerLocked, renderable, exportDuration, actionLocked, cutRanges, retimeVideoClip, retimeTransition, prepareProjectAction } from "../../state/store.js";
+import { clipLen, projectDuration, videoLayout, uid, isLayerLocked, renderable, exportDuration, actionLocked, cutRanges, retimeVideoClip, retimeTransition, prepareProjectAction, planMediaImport } from "../../state/store.js";
 import { FILTERS, allEffects, allTransitions, RATIOS, DEFAULT_ADJUST, sizeFor } from "../effects/effects.js";
 import { ANIM_IN, ANIM_LOOP, ANIM_OUT, BUBBLES, HIGHLIGHTS, TEXT_EFFECTS, TEXT_TEMPLATES } from '../text/catalog.js';
 import { ANIMATIONS, KEY_EASINGS, KEY_PROPS, baseAt, hasKeys } from "../timeline/anim.js";
@@ -11,6 +11,9 @@ import { stateAtPinned } from '../timeline/track.js';
 import { BLEND_MODES, cropOf, frameCrop, framingPatch, transformOf, opacityOf } from "../preview/visual.js";
 import { MOTION_GUIDE, MOTION_TOPICS } from './motionGuide.js';
 import { defaultSpeech, engineVoices, extensionEnginesOf, resolveSpeechEngine, engineProblem, usableEngines, voiceEngineName } from '../audio/voiceDefault.js';
+import { SEQUENCE_TOOLS, runTimelineEdits, timelineEditDeclaration, unknownArgument } from './timelineEdits.js';
+import { validateToolCall } from '../../../shared/toolArguments.mjs';
+import { framesAtCuts, inspectTimeline, round6, timelineChanges } from './timelineInspection.js';
 import { projectRevision, audioRevision } from './context.js';
 import { prepareCaptionSegments } from "../text/subtitles.js";
 import { newValidationIssues, validateAgentProject, verifyActionResults } from './validation.js';
@@ -57,7 +60,7 @@ const N = { type: 'NUMBER' };
 const B = { type: 'BOOLEAN' };
 const SPEECH = { language: { ...S, description: 'en, ar, fr, es...; default auto' }, source: { ...S, enum: ['all', 'video', 'overlay', 'audio'], description: 'Audible mix by default. Select a track family or clip_ids to isolate speech from music.' },
   clip_ids: { type: 'ARRAY', items: S }, engine: { ...S, enum: ['local', 'cloud'] }, provider: { ...S, description: 'Cloud transcription: groq, openai, deepgram, elevenlabs' }, model: S };
-const NON_MUTATING = new Set(['list_project_templates', 'list_template_fields', 'create_project_from_template', 'list_plugin_commands', ...DISCOVERY_READS, 'delegate_video_analysis', 'analyze_reference', 'graphics_guide', 'get_3d_graphic', 'search_3d_assets', 'preview_3d_graphic', 'analyze_scenes', 'get_storyboard', 'annotate_scene', 'inspect_frames', 'get_project', 'list_options',
+const NON_MUTATING = new Set(['list_project_templates', 'list_template_fields', 'create_project_from_template', 'list_plugin_commands', ...DISCOVERY_READS, 'delegate_video_analysis', 'analyze_reference', 'graphics_guide', 'get_3d_graphic', 'search_3d_assets', 'preview_3d_graphic', 'analyze_scenes', 'get_storyboard', 'annotate_scene', 'inspect_frames', 'inspect_timeline', 'get_project', 'list_options',
   'motion_guide', 'transcribe', 'search_sounds', 'list_voices', 'search_stock', 'export_video', 'export_project_folder', 'save_project', 'review_section', 'record_narration_review', 'list_local_media', 'export_subtitles', 'load_tools', 'recall_context',
   'edit_guide', 'log_footage', 'find_highlights', 'get_edit_plan', 'propose_edit_plan', 'update_chapter_checkpoint', 'propose_chapter_rough_cuts',
   'choose_chapter_rough_cut', 'record_rough_cut_payoff', 'preview_beat_revision', 'find_footage_actions', 'review_chapter_join', 'critique_edit', 'get_beats']);
@@ -99,8 +102,8 @@ export const TOOL_DECLARATIONS = [
   ...GRAPHICS_DECLARATIONS,
   {
     name:'inspect_frames',
-    description:'Inspect up to six actual frames. For discovery or motion, batch media_samples (one or several library files) in a numbered sheet. Use sheet:false for fine detail or tracking. source timeline shows composition, clip shows raw footage at timeline times_sec, media uses source_times_sec.',
-    parameters:{type:'OBJECT',properties:{source:S,clip_id:S,media_id:S,times_sec:{type:'ARRAY',items:N},source_times_sec:{type:'ARRAY',items:N},sheet:B,
+    description:'Inspect up to six pictures. Use cuts_sec alone for the timeline frames immediately before and at/after 1–3 edits. Otherwise use timeline times_sec for composition, source clip with clip_id and times_sec for raw frames, or source media with media_id and source_times_sec. Batch media_samples for discovery. sheet false shows individual frames.',
+    parameters:{type:'OBJECT',properties:{source:S,clip_id:S,media_id:S,times_sec:{type:'ARRAY',items:N},cuts_sec:{type:'ARRAY',minItems:1,maxItems:3,items:N},source_times_sec:{type:'ARRAY',items:N},sheet:B,
       media_samples:{type:'ARRAY',minItems:1,maxItems:6,items:{type:'OBJECT',properties:{media_id:S,source_times_sec:{type:'ARRAY',minItems:1,maxItems:6,items:N}},required:['media_id','source_times_sec']}}}},
   },
   {
@@ -122,8 +125,16 @@ export const TOOL_DECLARATIONS = [
       action: { type: 'OBJECT', properties: { label: S, start_sec: N, end_sec: N, payoff_sec: N }, required: ['label', 'start_sec', 'end_sec'] } }, required: ['analysis_id', 'shot_id', 'media_id', 'description', 'frame_ids'] },
   },
   {
+    name: 'inspect_timeline',
+    description: 'Clips, transitions, linked IDs, captions and source times at the playhead (default), selection, ruler range, time_sec or [start_sec,end_sec). Page via next_offset.',
+    parameters: { type: 'OBJECT', properties: {
+      focus: { ...S, enum: ['playhead', 'selection', 'range'] }, time_sec: N, start_sec: N, end_sec: N,
+      offset: { type: 'INTEGER' }, limit: { type: 'INTEGER' },
+    } },
+  },
+  {
     name: 'get_project',
-    description: 'Read live ids/times; reuse matching revisions. scope: all(default)/overview/main/overlay/audio/text/captions/effects/media. clip_ids selects clips; offset/limit page(30 default,100 max). details or clip_ids gives exact fields. if_revision requires a previous read of that scope. Re-read affected tracks after edits.',
+    description: 'Live IDs and times. scope: all(default)/overview/main/overlay/audio/text/captions/effects/media. Page via offset/limit (default 30, max 100). details or clip_ids gives exact fields. if_revision only for a previously read scope.',
     parameters: { type: 'OBJECT', properties: { scope: S, details: B, clip_ids: { type: 'ARRAY', items: S }, offset: { type: 'INTEGER' }, limit: { type: 'INTEGER' }, if_revision: S } },
   },
   {
@@ -159,7 +170,7 @@ export const TOOL_DECLARATIONS = [
   {
     name: 'add_text',
     description: 'Add a text (title, hook, label). Returns its clip_id; edit_text changes its look further.',
-    parameters: { type: 'OBJECT', properties: { text: S, start_sec: N, duration_sec: { ...N, description: 'default 3' }, template_id: S, y: { ...N, description: '0 top, 1 bottom' }, size: N, color: S, font: S }, required: ['text'] },
+    parameters: { type: 'OBJECT', properties: { text: S, start_sec: N, duration_sec: { ...N, description: 'min 0.2, default 3' }, ...TEXT_LOOK, y: { ...N, description: '0 top, 1 bottom' } }, required: ['text'] },
   },
   {
     name: 'edit_text',
@@ -175,7 +186,7 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'split_at',
-    description: 'Split a clip at timeline time_sec. clip_id selects any track; omit it for the main-track clip at that time. Linked partners split together.',
+    description: 'Split at timeline time_sec. clip_id targets any track, required for overlapping Main clips. Linked partners split too. Returns left_clip_id and right_clip_id.',
     parameters: { type: 'OBJECT', properties: { time_sec: N, clip_id: S }, required: ['time_sec'] },
   },
   {
@@ -185,7 +196,7 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'set_volume',
-    description: 'Volume (0 mute, 1 normal, 2 double) and fades of main/overlay videos or audio clips.',
+    description: 'Volume (0 mute, 1 normal, 2 double) and fades (0–30s). For detached sound target the audio clip.',
     parameters: { type: 'OBJECT', properties: { clip_id: S, volume: N, fade_in_sec: N, fade_out_sec: N }, required: ['clip_id'] },
   },
   {
@@ -201,7 +212,7 @@ export const TOOL_DECLARATIONS = [
   {
     name: 'add_transition',
     description: 'Transition into a later main clip. Retime speech/cues before its new anchor, shift downstream cues together, and return the time map. Ids: list_options transitions.',
-    parameters: { type: 'OBJECT', properties: { clip_id: S, type: S, duration_sec: { ...N, description: 'default 0.5' } }, required: ['clip_id', 'type'] },
+    parameters: { type: 'OBJECT', properties: { clip_id: S, type: S, duration_sec: { ...N, description: '0.2–2, default 0.5' } }, required: ['clip_id', 'type'] },
   },
   {
     name: 'set_aspect_ratio',
@@ -234,8 +245,9 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'add_media',
-    description: 'Add library media by exact media_id (preferred) or unambiguous media_name: main at main_index (default end), overlay/audio at start_sec. For audio files, set audio_role to narration, music or other if known. New scene pictures always fill the canvas.',
-    parameters: { type: 'OBJECT', properties: { media_id: S, media_name: S, as: S, start_sec: N, main_index: N, audio_role: AUDIO_ROLE_PARAM } },
+    description: 'Place library media. Main appends or inserts at main_index. Overlay/audio start at timeline start_sec. Use source_in_sec with source_out_sec OR duration_sec for an excerpt. For stills set duration_sec. Pictures fill the canvas. For silent B-roll set muted. Audio accepts a video soundtrack too.',
+    parameters: { type: 'OBJECT', properties: { media_id: S, media_name: S, as: { ...S, enum: ['main', 'overlay', 'audio'] }, start_sec: N, main_index: { type: 'INTEGER' },
+      source_in_sec: N, source_out_sec: N, duration_sec: N, muted: B, audio_role: AUDIO_ROLE_PARAM } },
   },
   {
     name: 'generate_image',
@@ -294,7 +306,7 @@ export const TOOL_DECLARATIONS = [
   },
   {
     name: 'trim_clip',
-    description: 'New timeline start and / or end of a clip (media cannot go past its source).',
+    description: 'Trim using timeline start_sec/end_sec, not source times. Main closes up after a head trim. Read changes for the resulting position.',
     parameters: { type: 'OBJECT', properties: { clip_id: S, start_sec: N, end_sec: N }, required: ['clip_id'] },
   },
   {
@@ -348,9 +360,70 @@ export const TOOL_DECLARATIONS = [
   },
 ];
 
+TOOL_DECLARATIONS.push(timelineEditDeclaration(TOOL_DECLARATIONS));
+const guardedTools = new Set(SEQUENCE_TOOLS);
+for (const tool of TOOL_DECLARATIONS) {
+  if (guardedTools.has(tool.name)) tool.parameters.properties.expected_revision = { ...S };
+}
+
 // A retry explicitly identifies the failed operation it replaces. This is
 // orchestration metadata; individual editor functions ignore it.
-for (const tool of TOOL_DECLARATIONS) tool.parameters.properties.retry_of = { ...S, description: 'failed_operation_id being retried, if correcting a failed operation.' };
+for (const tool of TOOL_DECLARATIONS) tool.parameters.properties.retry_of ??= { ...S };
+
+const dryTimelineEdit = (name, args) => name === 'edit_timeline' && args?.dry_run === true;
+const mutates = (name, args) => !NON_MUTATING.has(name) && !dryTimelineEdit(name, args);
+const editorDeclarations = new Map(TOOL_DECLARATIONS.map(tool => [tool.name, tool]));
+export const isEditorWrite = (name, args) => editorDeclarations.has(name) && mutates(name, args);
+function editorArgumentError(name, args = {}) {
+  if (!args || typeof args !== 'object') return 'Tool arguments must be an object.';
+  if (!guardedTools.has(name) && !['edit_timeline', 'inspect_timeline', 'inspect_frames', 'get_project'].includes(name)) return;
+  if (name === 'inspect_frames') {
+    const { source = 'timeline', clip_id, media_id, times_sec, source_times_sec, media_samples, cuts_sec } = args;
+    if (cuts_sec !== undefined && (source !== 'timeline' || [clip_id, media_id, times_sec, source_times_sec, media_samples].some(v => v !== undefined))) {
+      return 'Give cuts_sec alone for pairs of composed timeline frames.';
+    }
+    if (media_samples === undefined && source === 'timeline' && (clip_id !== undefined || media_id !== undefined || source_times_sec !== undefined)) {
+      return 'Use source "clip" with clip_id and times_sec, or source "media" with media_id and source_times_sec. Omit IDs for composed timeline frames.';
+    }
+    if ((source === 'clip' && (media_id !== undefined || source_times_sec !== undefined)) ||
+        (source === 'media' && (clip_id !== undefined || times_sec !== undefined))) {
+      return 'Clip frames require clip_id and timeline times_sec. Library frames require media_id and source_times_sec.';
+    }
+  }
+  if (['add_text', 'edit_text', 'add_effect'].includes(name)) {
+    if (args.start_sec !== undefined && !(args.start_sec >= 0)) return 'start_sec must be nonnegative.';
+    if (args.duration_sec !== undefined && !(args.duration_sec >= .2)) return 'duration_sec must be at least 0.2 seconds.';
+  }
+  if (name === 'add_transition' && args.type !== 'none' && args.duration_sec !== undefined && !(args.duration_sec >= .2 && args.duration_sec <= 2)) {
+    return 'Transition duration_sec must be 0.2–2 seconds.';
+  }
+  if (name === 'set_volume' && [args.fade_in_sec, args.fade_out_sec].some(n => n !== undefined && !(n >= 0 && n <= 30))) {
+    return 'Audio fade times must be 0–30 seconds.';
+  }
+  if (name === 'set_compositing' && args.key_strength !== undefined && !(args.key_strength >= 0 && args.key_strength <= 100)) {
+    return 'key_strength must be between 0 and 100.';
+  }
+  if (name === 'set_animation') {
+    if (!args.in && !args.out && !args.combo) return 'Specify in, out or combo. Use "none" to clear an animation.';
+    if (args.combo && args.combo !== 'none' && [args.in, args.out].some(id => id && id !== 'none')) return 'Choose combo or in/out animations. A combo replaces both.';
+    for (const slot of ['in', 'out']) {
+      const duration = args[slot + '_duration_sec'];
+      if (duration !== undefined && (!args[slot] || !(duration >= .1 && duration <= 5))) return 'Give the ' + slot + ' animation and a duration of 0.1–5 seconds.';
+    }
+  }
+  if (name === 'get_project' && ['time_sec', 'start_sec', 'end_sec', 'focus'].some(k => Object.hasOwn(args || {}, k))) {
+    return 'Use inspect_timeline for time_sec, a range or focus. Use get_project for track scopes or clip_ids.';
+  }
+  // Older add_media callers supplied fit. Insertion always fills the canvas.
+  if (name === 'add_media' && args && Object.hasOwn(args, 'fit')) {
+    const { fit, ...rest } = args;
+    args = rest;
+  }
+  return unknownArgument(args, editorDeclarations.get(name).parameters);
+}
+export function validateEditorCall(call, tools) {
+  return validateToolCall(call, tools) || editorArgumentError(call.name, call.args);
+}
 
 // Size, place, animations and keyframed properties of a picture clip, only when they differ from the defaults.
 function motionInfo(c, media, project) {
@@ -389,9 +462,10 @@ function textInfo(c) {
 
 function captionInfo(caps) {
   if (!caps.length) return { count: 0 };
+  caps = caps.slice().sort((a, b) => a.start - b.start);
   return {
-    count: caps.length, start: r2(caps[0].start), end: r2(Math.max(...caps.map((c) => c.start + c.duration))),
-    first_lines: caps.slice(0, 3).map((c) => ({ id: c.id, text: c.text.slice(0, 60), start: r2(c.start) })), look: textInfo(caps[0]),
+    count: caps.length, start: round6(caps[0].start), end: round6(Math.max(...caps.map((c) => c.start + c.duration))),
+    first_lines: caps.slice(0, 3).map((c) => ({ id: c.id, text: c.text.slice(0, 60), start: round6(c.start) })), look: textInfo(caps[0]),
   };
 }
 
@@ -411,30 +485,30 @@ export function summarizeProject(p) {
     name: p.name,
     format: `${p.ratio} ${p.width}x${p.height} @ ${p.fps}fps`,
     background: p.background || '#000000',
-    duration_sec: r2(exportDuration(p)),
-    timeline_extent_sec: r2(projectDuration(p)),
+    duration_sec: round6(exportDuration(p)),
+    timeline_extent_sec: round6(projectDuration(p)),
     layer_state: p.layerState || {}, layer_names: p.layerNames || {}, layers: p.layers || {},
     markers: p.markers || [], magnet: p.magnet || {},
     main_track: layout.map((l) => (l.clip.gap
-      ? { id: l.clip.id, type: 'gap', start: r2(l.start), end: r2(l.end) }
+      ? { id: l.clip.id, type: 'gap', start: round6(l.start), end: round6(l.end) }
       : {
-        id: l.clip.id, media_id: l.clip.mediaId, layer: 0, disabled: !!l.clip.disabled, link_id: l.clip.linkId || null, media: label(l.clip), type: mediaById[l.clip.mediaId]?.type, start: r2(l.start), end: r2(l.end),
-        source_in: r2(l.clip.in), source_out: r2(l.clip.out), speed: l.clip.speed || 1, volume: l.clip.volume ?? 1,
+        id: l.clip.id, media_id: l.clip.mediaId, layer: 0, disabled: !!l.clip.disabled, link_id: l.clip.linkId || null, media: label(l.clip), type: mediaById[l.clip.mediaId]?.type, start: round6(l.start), end: round6(l.end),
+        source_in: round6(l.clip.in), source_out: round6(l.clip.out), speed: l.clip.speed || 1, volume: l.clip.volume ?? 1,
         muted: !!l.clip.muted, filter: l.clip.filter || 'none', effects: l.clip.effects || [],
         transition_in: l.clip.transition ? l.clip.transition.type : null, transition: l.clip.transition || null,
         ...soundInfo(l.clip, mediaById[l.clip.mediaId]),
         ...motionInfo(l.clip, mediaById[l.clip.mediaId], p),
       })),
-    overlay_track: (p.overlayClips || []).map((c) => ({ id: c.id, media_id: c.mediaId, layer: c.layer || 0, disabled: !!c.disabled, link_id: c.linkId || null, link_offset_sec: c.linkOff || 0, link_source_offset_sec: c.linkInOff || 0, source_in: c.in, source_out: c.out, speed: c.speed || 1, muted: !!c.muted, media: label(c), start: r2(c.start), end: r2(c.start + clipLen(c)), ...motionInfo(c, mediaById[c.mediaId], p), ...soundInfo(c, mediaById[c.mediaId]) })),
+    overlay_track: (p.overlayClips || []).map((c) => ({ id: c.id, media_id: c.mediaId, layer: c.layer || 0, disabled: !!c.disabled, link_id: c.linkId || null, link_offset_sec: c.linkOff || 0, link_source_offset_sec: c.linkInOff || 0, source_in: c.in, source_out: c.out, speed: c.speed || 1, muted: !!c.muted, media: label(c), start: round6(c.start), end: round6(c.start + clipLen(c)), ...motionInfo(c, mediaById[c.mediaId], p), ...soundInfo(c, mediaById[c.mediaId]) })),
     audio_track: p.audioClips.map((c) => ({
-      id: c.id, media_id: c.mediaId, layer: c.layer || 0, disabled: !!c.disabled, link_id: c.linkId || null, link_offset_sec: c.linkOff || 0, link_source_offset_sec: c.linkInOff || 0, source_in: c.in, source_out: c.out, speed: c.speed || 1, muted: !!c.muted, media: label(c), start: r2(c.start), end: r2(c.start + (c.out - c.in) / (c.speed || 1)), volume: c.volume ?? 1,
+      id: c.id, media_id: c.mediaId, layer: c.layer || 0, disabled: !!c.disabled, link_id: c.linkId || null, link_offset_sec: c.linkOff || 0, link_source_offset_sec: c.linkInOff || 0, source_in: c.in, source_out: c.out, speed: c.speed || 1, muted: !!c.muted, media: label(c), start: round6(c.start), end: round6(c.start + (c.out - c.in) / (c.speed || 1)), volume: c.volume ?? 1,
       ...soundInfo(c, mediaById[c.mediaId]),
     })),
     // Captions are many: listed by count and time span, their look once.
-    text_track: p.textClips.filter((c) => !c.caption).map((c) => ({ id: c.id, layer: c.layer || 0, disabled: !!c.disabled, text: c.text, start: r2(c.start), end: r2(c.start + c.duration), ...textInfo(c) })),
+    text_track: p.textClips.filter((c) => !c.caption).map((c) => ({ id: c.id, layer: c.layer || 0, disabled: !!c.disabled, text: c.text, start: round6(c.start), end: round6(c.start + c.duration), ...textInfo(c) })),
     captions: captionInfo(p.textClips.filter((c) => c.caption)),
-    effects_track: (p.effectClips || []).map((c) => ({ id: c.id, layer: c.layer || 0, disabled: !!c.disabled, effect: c.fx, start: r2(c.start), end: r2(c.start + c.duration) })),
-    media_library: p.media.map((m) => ({ id: m.id, name: m.name, type: m.type, width: m.width, height: m.height, has_audio: !!m.hasAudio, duration_sec: r2(m.duration || 0),
+    effects_track: (p.effectClips || []).map((c) => ({ id: c.id, layer: c.layer || 0, disabled: !!c.disabled, effect: c.fx, start: round6(c.start), end: round6(c.start + c.duration) })),
+    media_library: p.media.map((m) => ({ id: m.id, name: m.name, type: m.type, width: m.width, height: m.height, has_audio: !!m.hasAudio, duration_sec: round6(m.duration || 0),
       ...(m.credit ? { license: m.credit.licenseName || m.credit.license, source: m.credit.landing, ...(m.credit.license === 'by' ? { publication_credit: m.credit.line } : {}) } : {}) })),
   };
 }
@@ -528,7 +602,7 @@ export function createToolRunner(ctx) {
   const project = () => ctx.getProject();
   const after = async (extra = {}) => {
     await ctx.settle();
-    return { ok: true, duration_sec: r2(exportDuration(project())), timeline_extent_sec: r2(projectDuration(project())), revision: projectRevision(project()), ...extra };
+    return { ok: true, duration_sec: round6(exportDuration(project())), timeline_extent_sec: round6(projectDuration(project())), revision: projectRevision(project()), ...extra };
   };
   // The audio clip that plays a picture clip's sound: its Detach-audio partner, or an extracted copy
   // (same media, its source window and timeline span overlapping the picture's). null when none.
@@ -602,36 +676,49 @@ export function createToolRunner(ctx) {
   // the current canvas. Whole-source fit is a separate framing edit, never an
   // accidental insertion default (legacy fit arguments are intentionally ignored).
   // Returns { clip_id, track } or { error }.
-  const placement = (m, { as = 'main', start_sec = 0, main_index, name, source_in, source_out, audio_role } = {}, canvas = project()) => {
+  const placement = (m, { as = 'main', start_sec = 0, main_index, name, source_in, source_out, audio_role, muted, mix } = {}, canvas = project()) => {
     if (!m) return { error: 'Could not add the file to the project.' };
     if (m.type === 'model') return { error: 'Use this model’s ID in a 3D scene. Model files are library assets.' };
     const clipId = uid(), at = Math.max(0, Number(start_sec) || 0);
     const actions = [];
+    const insert = { mediaId: m.id, clipId, ...(source_in !== undefined || source_out !== undefined ? { sourceIn: source_in, sourceOut: source_out } : {}) };
     let track;
-    if (m.type === 'audio') {
+    if (m.type === 'audio' || as === 'audio') {
       track = 'audio';
-      actions.push({ type: 'addToTimeline', mediaId: m.id, clipId, at, audioRole: audio_role });
+      actions.push({ type: 'addToTimeline', ...insert, at, audioRole: audio_role, audioOnly: m.type === 'video' });
     } else if (as === 'overlay' || m.graphic) {
       track = 'overlay';
-      actions.push({ type: 'addOverlayClip', mediaId: m.id, clipId, at });
+      actions.push({ type: 'addOverlayClip', ...insert, at });
     } else {
       track = 'video';
       const n = Number(main_index);
-      actions.push({ type: 'addToTimeline', mediaId: m.id, clipId, preserveCanvas: true, ...(Number.isInteger(n) && n >= 0 ? { index: n } : {}),
-        ...(source_in !== undefined || source_out !== undefined ? { sourceIn: source_in, sourceOut: source_out } : {}) });
+      actions.push({ type: 'addToTimeline', ...insert, preserveCanvas: true, ...(Number.isInteger(n) && n >= 0 ? { index: n } : {}) });
     }
+    if (track === 'audio' && mix) actions.push({ type: 'update', track, id: clipId, patch: mix });
     if (track !== 'audio') actions.push({ type: 'update', track, id: clipId, patch: {
-      crop: frameCrop(m, canvas.width, canvas.height), transform: transformOf({}),
+      crop: frameCrop(m, canvas.width, canvas.height), transform: transformOf({}), ...(muted !== undefined ? { muted } : {}),
     } });
     return { actions, result: clip => clip ? { clip_id: clipId, track, added: name || m.name,
       ...(track === 'audio' ? { audio_role: audioRole(clip, m) } : {}) } : { error: `Could not put "${name || m.name}" on the timeline.` }, clipId, track };
   };
   const place = async (media, options) => {
+    // A probe can have queued a React library update. Wait for it before
+    // preflighting insertion and framing together on the same document.
+    if (media && !project().media.some(m => m.id === media.id)) await ctx.settle();
     const planned = placement(media, options);
     if (planned.error) return planned;
-    for (const action of planned.actions) dispatch(action);
+    const plan = planMediaImport(project());
+    try {
+      for (const action of planned.actions) plan.apply(action);
+      dispatch(plan.finish(), { coverExport: false });
+    } catch (error) { return { error: error.message }; }
     await ctx.settle();
-    return planned.result(findClip(planned.clipId)?.clip);
+    const clip = findClip(planned.clipId)?.clip;
+    const added = planned.result(clip);
+    if (!clip) return added;
+    const start = planned.track === 'video' ? videoLayout(project().videoClips).find(l => l.clip.id === clip.id).start : clip.start;
+    return { ...added, start_sec: round6(start), end_sec: round6(start + clipLen(clip)), length_sec: round6(clipLen(clip)), layer: clip.layer || 0,
+      source_in_sec: round6(clip.in), source_out_sec: round6(clip.out), muted: !!clip.muted };
   };
 
   // Prepare native jobs from one snapshot. Stream completed results, importing
@@ -658,14 +745,8 @@ export function createToolRunner(ctx) {
     const m = addProbed(res);
     if (!m) return { error: 'Could not add the generated image to the project.' };
     if (as === 'library') return after({ media_id: m.id, added: m.name });
-    const added = await place(m, { as, start_sec: at, main_index, name: m.name });
+    const added = await place(m, { as, start_sec: at, main_index, name: m.name, source_in: 0, source_out: length });
     if (added.error) return added;
-    dispatch({ type: 'update', track: added.track, id: added.clip_id, patch: { in: 0, out: length } });
-    if (as === 'overlay' && at + length > mainImageEnd()) {
-      dispatch({ type: 'extendVideoTo', end: at + length, gapId: uid() });
-      await ctx.settle();
-      if (mainImageEnd() + 0.001 < at + length) return { error: 'The image was added, but the main track is locked and could not extend to cover its scene.' };
-    }
     return after({ ...added, media_id: m.id, length_sec: length, width: res.width, height: res.height });
   }
   async function runImages(scenes) {
@@ -746,16 +827,6 @@ export function createToolRunner(ctx) {
     return { error: res.error, provider_limit: l, next };
   };
   const speechWaitNote = (res) => res.waited_sec ? { rate_limit_wait_sec: res.waited_sec, note_limit: `Gemini's per-minute request limit delayed this by ${res.waited_sec} s. Send further narration lines together in one add_narration call.` } : {};
-  const shapeAudio = async (id, { duration_sec, volume = 1, fade_in_sec = 0, fade_out_sec = 0 }, extra) => {
-    const c = findClip(id).clip;
-    const patch = { volume: clamp(volume, 0, 2, 1), fadeIn: clamp(fade_in_sec, 0, 30, 0), fadeOut: clamp(fade_out_sec, 0, 30, 0) };
-    if (Number(duration_sec) > 0) patch.out = Math.min(c.out, c.in + Number(duration_sec));
-    dispatch({ type: 'update', track: 'audio', id, patch });
-    await ctx.settle();
-    const now = findClip(id).clip;
-    return after({ ...extra, length_sec: r2(now.out - now.in) });
-  };
-
   // Caption styling leaves cue content and timing intact.
   const restyleCaptions = (a) => {
     if (a.text !== undefined || a.start_sec !== undefined || a.duration_sec !== undefined) return { error: 'For "captions" only the look can change, not the words or timing.' };
@@ -992,6 +1063,9 @@ export function createToolRunner(ctx) {
     return { ...result, revision };
   };
 
+  // Scope-specific reads can safely use if_revision only after the identical
+  // page has been delivered. The unqualified call remains a revision poll.
+  const projectReads = new Map();
   const tools = {
     ...templateTools,
     ...pluginTools,
@@ -1007,7 +1081,7 @@ export function createToolRunner(ctx) {
     ...fileTools,
     ...captionTools,
     layer_tools: extended.layer_tools,
-    async inspect_frames({source,clip_id,media_id,times_sec,source_times_sec,media_samples,sheet=source !== 'clip'}){
+    async inspect_frames({source,clip_id,media_id,times_sec,cuts_sec,source_times_sec,media_samples,sheet=source !== 'clip'}){
       if(!api.agentInspectFrames)return {error:'Frame inspection requires an updated ClipCraft.'};
       if (media_samples !== undefined) {
         if ((source && source !== 'media') || clip_id || media_id || times_sec || source_times_sec ||
@@ -1028,8 +1102,18 @@ export function createToolRunner(ctx) {
       source ||= 'timeline';
       const p=project(),revision=projectRevision(p);
       const {craftAI,...snapshot}=source==='timeline'?renderable(p):p;
-      const result=await api.agentInspectFrames({project:snapshot,revision,source,clip_id,media_id,times_sec,source_times_sec,requestId:ctx.requestId});
-      if(ctx.isCanceled?.()||result.canceled)return {error:'Frame inspection stopped.'};
+      if (cuts_sec !== undefined) times_sec = framesAtCuts(snapshot, cuts_sec);
+      let result = await api.agentInspectFrames({project:snapshot,revision,source,clip_id,media_id,times_sec,source_times_sec,requestId:ctx.requestId});
+      if (ctx.isCanceled?.() || result.canceled) return { error: 'Frame inspection stopped.' };
+      if (result.error) return result;
+      if (projectRevision(project()) !== revision) return { error: 'The project changed during frame inspection. Recheck the current timeline.' };
+      if (cuts_sec !== undefined) {
+        if (result.revision !== revision || result.frames?.length !== times_sec.length ||
+          times_sec.some((time, i) => result.frames[i]?.time_sec !== time || result.frames[i]?.source !== 'timeline')) {
+          return { error: 'Could not verify the two requested frames at each cut. Inspect again.' };
+        }
+        result = { ...result, cut_pairs: cuts_sec.map((cut_sec, i) => ({ cut_sec, before_id: result.frames[2*i].id, after_id: result.frames[2*i+1].id })) };
+      }
       return sheet ? withSheet(result) : result;
     },
     async analyze_scenes(a = {}) {
@@ -1081,13 +1165,42 @@ export function createToolRunner(ctx) {
         })), next_unobserved_offset: from + 6 < unobserved.length ? from + 6 : null,
         note: 'Only action annotations match this search. A miss leaves unobserved footage unknown. Inspect the playback or ordered source samples before using a hit.' };
     },
+    async edit_timeline(args) {
+      const base = project();
+      const checkActive = () => {
+        if (ctx.isCanceled?.() || ctx.editActive?.() === false) throw Error('Editing stopped or the project changed.');
+        if (base !== project()) throw Error('The project changed while planning. Read the current timeline and retry.');
+      };
+      return runTimelineEdits({
+        base, args, declarations: TOOL_DECLARATIONS, checkActive,
+        createRunner: draft => createToolRunner({ ...draft, fontIds: ctx.fontIds, isCanceled: ctx.isCanceled }),
+        commit(action, next) {
+          const issues = newValidationIssues(validate(base), validate(next), next);
+          if (issues.length) throw Error('Edit validation failed: ' + issues.join(' '));
+          checkActive();
+          ctx.authorizeWrite?.();
+          operation.timelineExpected = projectRevision(next);
+          operation.wrote = true;
+          ctx.dispatch(action);
+        },
+      });
+    },
+
+    async inspect_timeline(args) {
+      return inspectTimeline(project(), ctx.getEditorState?.(), args);
+    },
+
     async get_project({ scope = 'all', details = false, clip_ids, offset = 0, limit = 30, if_revision } = {}) {
       const p = project();
       const revision = projectRevision(p);
-      if (if_revision === revision) return { revision, unchanged: true, ...(ctx.getEditorState ? { editor: ctx.getEditorState() } : {}) };
-      const summary = summarizeProject(p);
+      const readKey = JSON.stringify([scope, details, clip_ids, offset, limit]);
+      const poll = scope === 'all' && !details && !clip_ids && offset === 0 && limit === 30;
+      if (if_revision === revision && (poll || projectReads.get(readKey) === revision)) {
+        return { revision, unchanged: true, ...(ctx.getEditorState ? { editor: ctx.getEditorState() } : {}) };
+      }
       const fields = { main: 'main_track', overlay: 'overlay_track', audio: 'audio_track', text: 'text_track', effects: 'effects_track', media: 'media_library' };
       if (!['all', 'overview', 'captions', ...Object.keys(fields)].includes(scope)) return { error: `Unknown scope "${scope}".` };
+      const summary = summarizeProject(p);
       const out = { revision, timeline_extent_sec: summary.timeline_extent_sec, layer_state: summary.layer_state, layer_names: summary.layer_names, layers: summary.layers, markers: summary.markers, magnet: summary.magnet, ...(ctx.getEditorState ? { editor: ctx.getEditorState() } : {}), name: summary.name, format: summary.format, background: summary.background, duration_sec: summary.duration_sec,
         counts: Object.fromEntries(Object.entries(fields).map(([name, key]) => [name, summary[key].length])), captions: summary.captions };
       const start = Math.max(0, Math.floor(Number(offset)) || 0);
@@ -1102,7 +1215,7 @@ export function createToolRunner(ctx) {
       }
       if (scope === 'captions' || selected) {
         const lines = p.textClips.filter((c) => c.caption && (!selected || selected.has(c.id)));
-        out.caption_lines = lines.slice(start, start + count).map((c) => ({ id: c.id, text: c.text, start: r2(c.start), end: r2(c.start + c.duration), ...textInfo(c) }));
+        out.caption_lines = lines.sort((a, b) => a.start - b.start).slice(start, start + count).map((c) => ({ id: c.id, text: c.text, start: round6(c.start), end: round6(c.start + c.duration), ...textInfo(c) }));
         out.pages.captions = { total: lines.length, offset: start, next_offset: start + count < lines.length ? start + count : null };
       }
       if (details || selected) {
@@ -1115,6 +1228,13 @@ export function createToolRunner(ctx) {
           for (const clip of p[key] || []) if (ids.has(clip.id)) out.clip_details.push({ track, id: clip.id, fields: safe(clip), keyframe_time_basis: 'source_seconds' });
         }
       }
+      if (selected) {
+        const liveIds = new Set(['videoClips', 'overlayClips', 'textClips', 'audioClips', 'effectClips'].flatMap(key => (p[key] || []).map(c => c.id)));
+        const missing = [...selected].filter(id => !liveIds.has(id));
+        if (missing.length) out.missing_clip_ids = missing;
+      }
+      if (projectReads.size >= 64) projectReads.delete(projectReads.keys().next().value);
+      projectReads.set(readKey, revision);
       return out;
     },
 
@@ -1227,14 +1347,14 @@ export function createToolRunner(ctx) {
     },
 
     async split_at({ time_sec, clip_id }) {
-      if (clip_id) return extended.splitClip({ clip_id, time_sec });
-      const t = num(time_sec, 'time_sec');
-      if (t.error) return t;
-      const hit = videoLayout(project().videoClips).find((l) => !l.clip.gap && t > l.start && t < l.end);
-      if (!hit) return { error: `No main-track clip plays at ${t}s.` };
-      if (t - hit.start < 0.1 || hit.end - t < 0.1) return { error: 'The split point is too close to the edge of the clip.' };
-      dispatch({ type: 'split', track: 'video', id: hit.clip.id, t, newId: uid() });
-      return after({ split_clip: hit.clip.id });
+      if (clip_id === undefined) {
+        const hits = videoLayout(project().videoClips).filter(l => !l.clip.gap && time_sec > l.start && time_sec < l.end);
+        if (!hits.length) return { error: 'No main-track clip contains this time in its interior. Inspect the timeline and choose a point inside the clip.' };
+        if (hits.length > 1) return { error: 'Two Main clips overlap here. Specify clip_id or choose a time outside the transition.', clip_ids: hits.map(l => l.clip.id) };
+        clip_id = hits[0].clip.id;
+      }
+      const split = await extended.splitClip({ clip_id, time_sec });
+      return { ...split, split_clip: clip_id, left_clip_id: clip_id, right_clip_id: split.clip_ids[1] };
     },
 
     async set_speed({ clip_id, speed }) {
@@ -1358,6 +1478,7 @@ export function createToolRunner(ctx) {
     },
 
     async set_transform({ clip_id, fit, focus_x, focus_y, scale, x, y, rotation, opacity }) {
+      if ([fit, focus_x, focus_y, scale, x, y, rotation, opacity].every(v => v == null)) return { error: 'Specify the framing, position, scale, rotation or opacity to change.' };
       const f = needPicture(clip_id);
       if (f.error) return f;
       const t = { ...transformOf(f.clip) };
@@ -1435,17 +1556,41 @@ export function createToolRunner(ctx) {
       return after({ animation: Object.fromEntries(Object.entries(anim).map(([k, v]) => [k, v.type])) });
     },
 
-    async add_media({ media_id, media_name, as = 'main', start_sec = 0, main_index, audio_role }) {
+    async add_media({ media_id, media_name, as, start_sec, main_index, source_in_sec, source_out_sec, duration_sec, muted, audio_role, fit }) {
       const p = project();
       if (!media_id && !String(media_name || '').trim()) return { error: 'Provide media_id or an unambiguous media_name.' };
       const q = String(media_name || '').toLowerCase();
-      const exact = p.media.filter(m => m.name.toLowerCase() === q);
-      const matches = media_id ? p.media.filter(m => m.id === media_id) : exact.length ? exact : p.media.filter(m => m.name.toLowerCase().includes(q));
+      const exact = p.media.filter(m => String(m.name || '').toLowerCase() === q);
+      const matches = media_id ? p.media.filter(m => m.id === media_id) : exact.length ? exact : p.media.filter(m => String(m.name || '').toLowerCase().includes(q));
       if (matches.length !== 1) return { error: matches.length ? `Media name is ambiguous. Use media_id: ${matches.map(m => `${m.id} (${m.name})`).join(', ')}.` : 'No matching library media. Read get_project scope media for exact IDs.' };
       const m = matches[0];
-      if (!['main','overlay','audio'].includes(as) || (as === 'audio' && m.type !== 'audio')) return { error: 'Use main/overlay for pictures, or audio for audio sources.' };
-      if (audio_role !== undefined && (m.type !== 'audio' || !AUDIO_ROLE_PARAM.enum.includes(audio_role))) return { error: 'For audio files, audio_role must be narration, music or other.' };
-      return place(m, { as, start_sec, main_index, name: m.name, audio_role });
+      if (m.missing) return { error: 'Relink this missing library source before placing it.' };
+      as ??= m.type === 'audio' ? 'audio' : m.graphic ? 'overlay' : 'main';
+      if (!['main','overlay','audio'].includes(as) || (as === 'audio' ? !(m.type === 'audio' || (m.type === 'video' && m.hasAudio)) : m.type === 'audio')) {
+        return { error: 'Use main/overlay for pictures or audio for an audio file or video with sound.' };
+      }
+      if (m.graphic && as !== 'overlay') return { error: 'Motion graphics belong on the overlay track.' };
+      if (audio_role !== undefined && (as !== 'audio' || !AUDIO_ROLE_PARAM.enum.includes(audio_role))) return { error: 'For as audio, audio_role must be narration, music or other.' };
+      if (muted !== undefined && (typeof muted !== 'boolean' || as === 'audio' || m.type !== 'video')) return { error: 'Use muted only for main or overlay video.' };
+      if (start_sec !== undefined && (!Number.isFinite(start_sec) || start_sec < 0 || (as === 'main' && (start_sec !== 0 || p.videoClips.length)))) return { error: 'Use nonnegative start_sec for overlay/audio only. Main uses main_index.' };
+      if (main_index !== undefined && (as !== 'main' || !Number.isInteger(main_index) || main_index < 0 || main_index > p.videoClips.length)) return { error: 'Use a valid main_index from 0 to ' + p.videoClips.length + ' for Main only.' };
+      if (source_out_sec !== undefined && duration_sec !== undefined) return { error: 'Choose either source_out_sec or duration_sec.' };
+      if (m.type === 'image' && (source_in_sec !== undefined || source_out_sec !== undefined)) return { error: 'Still images use duration_sec only.' };
+      let source_in, source_out;
+      if (source_in_sec !== undefined || source_out_sec !== undefined || duration_sec !== undefined) {
+        source_in = source_in_sec ?? 0;
+        source_out = duration_sec !== undefined ? source_in + duration_sec : source_out_sec ?? m.duration;
+        if (![source_in, source_out].every(Number.isFinite) || source_in < 0 || source_out - source_in < 1 / (p.fps || 30) - 1e-6 ||
+          (m.type !== 'image' && (!Number.isFinite(m.duration) || source_out > m.duration + 1e-6))) {
+          return { error: 'Use at least one project frame within the source duration (' + m.duration + 's), starting at or after 0.' };
+        }
+        if (m.type !== 'image') source_out = Math.min(source_out, m.duration);
+      }
+      const placed = await place(m, { as, start_sec, main_index, name: m.name, source_in, source_out, muted, audio_role });
+      if (!placed.error && as !== 'audio' && fit !== undefined && fit !== 'fill') {
+        placed.note = 'Insertion fills the canvas. To keep the whole picture, call set_transform with the new clip_id and fit "fit".';
+      }
+      return placed;
     },
 
     async search_sounds({ kind, query, provider, licenses = 'cc0' }) {
@@ -1461,13 +1606,16 @@ export function createToolRunner(ctx) {
     },
 
     async add_sound({ sound_id, start_sec = 0, duration_sec, volume = 1, fade_in_sec = 0, fade_out_sec = 0 }) {
+      if (start_sec < 0 || (duration_sec !== undefined && !(duration_sec > 0))) return { error: 'Use a nonnegative start_sec and a positive duration_sec.' };
       const { item, role } = found.get(sound_id) || {};
       if (!item || !String(sound_id).startsWith('s')) return { error: `Unknown sound_id "${sound_id}". Use an id from search_sounds.` };
       const res = await api.mediaSourceAdd(item, { requestId: ctx.requestId });
       if (res.error) return { error: res.error };
-      const added = await place(addProbed(res), { start_sec, name: item.title, audio_role: role });
+      const mix = { volume: clamp(volume, 0, 2, 1), fadeIn: clamp(fade_in_sec, 0, 30, 0), fadeOut: clamp(fade_out_sec, 0, 30, 0) };
+      const added = await place(addProbed(res), { start_sec, name: item.title, audio_role: role, mix,
+        ...(duration_sec !== undefined ? { source_in: 0, source_out: Math.min(res.duration, duration_sec) } : {}) });
       if (added.error) return added;
-      return shapeAudio(added.clip_id, { duration_sec, volume, fade_in_sec, fade_out_sec }, { ...added, ...(res.credit?.license === 'by' ? { publication_credit: res.credit.line } : {}) });
+      return after({ ...added, ...(res.credit?.license === 'by' ? { publication_credit: res.credit.line } : {}) });
     },
 
     async list_voices() {
@@ -1504,9 +1652,9 @@ export function createToolRunner(ctx) {
       if (normalized === 'eleven' && !voiceId) return { error: 'Pick an ElevenLabs voice_id from list_voices.' };
       const res = await api.ttsSpeak({ ...(ctx.requestId ? { requestId: ctx.requestId } : {}), engine: normalized, voiceId, voiceName: voiceId, text: String(text), speed: Number(speed) || 1, model, style });
       if (res.error) return speechFailure(res, model);
-      const added = await place(addProbed({ ...res, origin: 'tts' }), { start_sec, name: res.name });
+      const added = await place(addProbed({ ...res, origin: 'tts' }), { start_sec, name: res.name, mix: { volume: clamp(volume, 0, 2, 1) } });
       if (added.error) return added;
-      return shapeAudio(added.clip_id, { volume }, { ...added, ...speechWaitNote(res) });
+      return after({ ...added, ...speechWaitNote(res) });
     },
 
     async add_narration({ lines, voice_id, model, style, start_sec = 0, gap_sec = 0.3, volume = 1 } = {}) {
@@ -1526,7 +1674,7 @@ export function createToolRunner(ctx) {
       for (let i = 0; i < res.items.length; i++) {
         const want = Number(list[i].start_sec);
         if (Number.isFinite(want) && want >= 0) at = want;
-        const added = await place(addProbed(res.items[i]), { start_sec: at, name: res.items[i].name });
+        const added = await place(addProbed(res.items[i]), { start_sec: at, name: res.items[i].name, mix: { volume: clamp(volume, 0, 2, 1) } });
         if (added.error) {
           // The earlier lines are on the timeline: say so, so a retry sends only the lines still missing.
           const remaining = list.slice(i).map((l, k) => ({ line: i + k + 1, text: String(l.text).trim() }));
@@ -1535,7 +1683,6 @@ export function createToolRunner(ctx) {
           return { ...placed, error: `${added.error} Lines 1–${i} were placed (placed_clip_ids); lines ${i + 1}–${list.length} were not. Do not repeat this call unchanged: retry only the remaining lines (add_voiceover for a single line) with retry_of.`,
             changed: true, partial: true, placed_clip_ids: clips.map((c) => c.clip_id), remaining_lines: remaining };
         }
-        dispatch({ type: 'update', track: 'audio', id: added.clip_id, patch: { volume: clamp(volume, 0, 2, 1) } });
         const len = res.items[i].duration || 0;
         clips.push({ clip_id: added.clip_id, start_sec: r2(at), length_sec: r2(len), text: String(list[i].text).slice(0, 40) });
         at += len + gap;
@@ -1570,17 +1717,21 @@ export function createToolRunner(ctx) {
     },
 
     async add_stock({ stock_id, as = 'overlay', start_sec = 0, duration_sec, main_index }) {
+      if (!['main','overlay'].includes(as) || start_sec < 0 || (as === 'main' && start_sec !== 0) ||
+          (main_index !== undefined && (as !== 'main' || !Number.isInteger(main_index) || main_index < 0 || main_index > project().videoClips.length))) {
+        return { error: 'Place stock as overlay at nonnegative start_sec or main at a valid main_index.' };
+      }
+      if (duration_sec !== undefined && !(duration_sec > 0)) return { error: 'Use a positive duration_sec.' };
       const item = found.get(stock_id);
       if (!item || !/^[vp]/.test(String(stock_id))) return { error: `Unknown stock_id "${stock_id}". Use an id from search_stock.` };
       const res = await api.mediaSourceAdd(item, { requestId: ctx.requestId });
       if (res.error) return { error: res.error };
-      const added = await place(addProbed(res), { as, start_sec, main_index, name: res.name });
+      const length = duration_sec === undefined || res.type === 'image' ? duration_sec : Math.min(res.duration, duration_sec);
+      const added = await place(addProbed(res), { as, start_sec, main_index, name: res.name,
+        ...(duration_sec !== undefined ? { source_in: 0, source_out: length } : {}) });
       if (added.error) return added;
-      if (added.track === 'overlay' && Number(duration_sec) > 0) {
-        const c = findClip(added.clip_id).clip;
-        dispatch({ type: 'update', track: 'overlay', id: c.id, patch: { out: c.in + Number(duration_sec) * (c.speed || 1) } });
-      }
-      return after({ clip_id: added.clip_id, track: added.track, ...(res.credit?.license === 'by' ? { publication_credit: res.credit.line } : {}) });
+      return after({ ...added, ...(length < duration_sec ? { note: 'The source ends before the requested length.' } : {}),
+        ...(res.credit?.license === 'by' ? { publication_credit: res.credit.line } : {}) });
     },
 
     async list_options({ what }) {
@@ -1635,17 +1786,17 @@ export function createToolRunner(ctx) {
       if (!f) return { error: `No clip with id "${clip_id}". Call get_project to see the real ids.` };
       if (f.track === 'video') {
         const i = Number(to_index);
-        if (!Number.isInteger(i) || i < 0) return { error: 'to_index (0 = first) is needed to move a main-track clip.' };
+        if (start_sec !== undefined || !Number.isInteger(i) || i < 0 || i >= project().videoClips.length) return { error: 'Use only to_index (0 to ' + (project().videoClips.length - 1) + ') to reorder Main.' };
         dispatch({ type: 'moveVideo', id: clip_id, toIndex: i });
       } else {
-        const t = num(start_sec, 'start_sec');
-        if (t.error) return t;
-        dispatch({ type: 'update', track: f.track, id: clip_id, patch: { start: Math.max(0, t) } });
+        if (to_index !== undefined || !Number.isFinite(start_sec) || start_sec < 0) return { error: 'Use only a nonnegative start_sec to move a free-track clip.' };
+        dispatch({ type: 'update', track: f.track, id: clip_id, patch: { start: start_sec } });
       }
       return after();
     },
 
     async trim_clip({ clip_id, start_sec, end_sec }) {
+      if (start_sec === undefined && end_sec === undefined) return { error: 'Supply timeline start_sec or end_sec to trim a clip.' };
       const f = findClip(clip_id);
       if (!f || f.clip.gap) return { error: `No clip with id "${clip_id}". Call get_project to see the real ids.` };
       const p = project();
@@ -1753,7 +1904,10 @@ export function createToolRunner(ctx) {
           if (!Number.isFinite(n) || n < 0 || n > 90) return { error: 'crop values are percent of the source, 0 to 90.' };
           next[k] = n / 100;
         }
-        patch.crop = cropOf({ crop: next }); // re-clamped (opposite edges keep 5% of the picture)
+        if (next.l + next.r > .95 + 1e-9 || next.t + next.b > .95 + 1e-9) {
+          return { error: 'Leave at least 5% of the picture on each axis. Include the opposite crop edge if you need to reset it.' };
+        }
+        patch.crop = cropOf({ crop: next });
       }
       if (!Object.keys(patch).length) return { error: 'Give chroma_key / key_color / key_strength, blend and / or crop_*.' };
       dispatch({ type: 'update', track: f.track, id: clip_id, patch });
@@ -1796,13 +1950,9 @@ export function createToolRunner(ctx) {
       const p = project();
       const res = await api.makeScene({ color, color2, direction, width: p.width, height: p.height });
       if (res.error) return { error: res.error };
-      const added = await place(addProbed(res), { main_index, name: res.name });
+      const added = await place(addProbed(res), { main_index, name: res.name, source_in: 0, source_out: clamp(duration_sec, 0.2, 600, 3) });
       if (added.error) return added;
-      const c = findClip(added.clip_id).clip;
-      dispatch({ type: 'update', track: 'video', id: c.id, patch: { out: (c.in || 0) + clamp(duration_sec, 0.2, 600, 3) } });
-      await ctx.settle();
-      const l = videoLayout(project().videoClips).find((x) => x.clip.id === c.id);
-      return after({ clip_id: c.id, start: r2(l.start), end: r2(l.end) });
+      return after({ ...added, start: added.start_sec, end: added.end_sec });
     },
 
     async undo() {
@@ -1845,7 +1995,13 @@ export function createToolRunner(ctx) {
       const fn = Object.hasOwn(tools, name) ? tools[name] : null;
       if (!fn) return { error: `Unknown tool "${name}".` };
       const before = project(), revision = projectRevision(before);
-      const edits = !NON_MUTATING.has(name);
+      const edits = mutates(name, args);
+      lastActions = [];
+      const invalid = name === 'edit_timeline' ? validateEditorCall({ name, args }, TOOL_DECLARATIONS) : editorArgumentError(name, args);
+      if (invalid || (guardedTools.has(name) && args?.expected_revision !== undefined && args.expected_revision !== revision)) {
+        return { error: invalid || 'Stale expected_revision. Read inspect_timeline or get_project and retry with the live revision.',
+          status: 'blocked', changed: false, revision };
+      }
       const blocked = (edits || name === 'create_project_from_template') && planApprovalBlock();
       if (blocked) { lastActions = []; return blocked; }
       const active = { revision, actions: [], wrote: false, validation: new WeakMap() };
@@ -1871,17 +2027,23 @@ export function createToolRunner(ctx) {
       await ctx.settle();
       const now = project(), nextRevision = projectRevision(now), changed = active.wrote && revision !== nextRevision;
       if (!result.error) {
-        const errors = active.extensionExpected ? projectRevision(now)===active.extensionExpected?[]:['The extension result changed before verification.'] : verifyActionResults(now, active.actions, before);
+        if (active.timelineExpected && nextRevision !== active.timelineExpected) {
+          // The draft's IDs and changes are not evidence of a live edit.
+          return { ok: false, changed: false, status: 'blocked', before_revision: revision, revision: nextRevision,
+            error: 'The timeline changed or the sequence could not be applied. Refresh before retrying.' };
+        }
+        const errors = active.extensionExpected ? (nextRevision === active.extensionExpected ? [] : ['The extension result changed before verification.'])
+          : verifyActionResults(now, active.actions, before);
         if (errors.length) result = { ...result, error: errors.join(' ') };
       }
       const validation = changed ? active.validation.get(now) || validateAgentProject(now) : null;
       const issues = validation ? newValidationIssues(active.validation.get(before) || validateAgentProject(before), validation, now) : [];
       if (issues.length) result = { ...result, error: `Edit validation failed: ${issues.join(' ')}` };
       return { ...result, ok: !result.error, changed, status: result.error ? 'blocked' : changed ? 'applied' : 'unchanged', before_revision: revision, revision: nextRevision,
-        ...(validation ? { validation } : {}) };
+        ...(changed && !ctx.simulating ? { changes: timelineChanges(before, now) } : {}), ...(validation ? { validation } : {}) };
     },
     // True for tools that change the project (used to decide whether there is anything to undo).
-    mutates: name => !NON_MUTATING.has(name),
-    requiresSuccess: name => !NON_MUTATING.has(name) || REQUIRED_PROOF.has(name),
+    mutates,
+    requiresSuccess: (name, args) => mutates(name, args) || REQUIRED_PROOF.has(name),
   };
 }

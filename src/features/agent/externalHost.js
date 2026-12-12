@@ -93,7 +93,7 @@ export function createExternalHost(app) {
       project: project ? { id: project.id, name: project.name || 'Untitled', format: project.ratio, fps: project.fps, ...app.projects.status(), revision: projectRevision(project) } : null,
       edit_open: !!edit, validation_pending: !!edit && edit.host.pendingValidation(),
       ...(project ? { editing_mode: app.pilotApp.getEditorialMode?.() || 'review',
-        context: nativeRequestContext(projectRevision(project), project, app.pilotApp.getEditorialMode?.()) } : {}) };
+        context: nativeRequestContext(projectRevision(project), project, app.pilotApp.getEditorialMode?.(), app.pilotApp.getEditorState?.()) } : {}) };
   };
 
   async function approvePlan({ plan_id }, confirmation) {

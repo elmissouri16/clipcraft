@@ -65,7 +65,12 @@ async function capture(provider, webResearch, subagents = false) {
   for (const t of b.tools) {
     const name = String(t.name || t.type).replace(/^mcp__clipcraft__/, '');
     if (t.name?.startsWith('mcp__clipcraft__') || (provider === 'codex-sdk' && t.type === 'function' && declarations.some((d) => d.name === name))) tools.set(name, { description: t.description, schema: t.parameters || t.input_schema });
-    else other.push(t.name || t.type);
+    else if (provider === 'codex-sdk' && t.type === 'namespace' && name === 'message_user') {
+      // Recent runtimes wrap the existing Plan-only tool. Check every member,
+      // not just the namespace, so new built-ins cannot pass unnoticed.
+      assert.deepEqual(t.tools.map(tool => [tool.type, tool.name]), [['function', 'request_user_input']]);
+      other.push(t.tools[0].name);
+    } else other.push(t.name || t.type);
   }
   return { tools, other,
     systemText: [b.instructions || '', Array.isArray(b.system) ? b.system.map((x) => x.text || '').join('\n') : '', ...turns.filter((m) => ['developer', 'system'].includes(m.role)).map((m) => text(m.content))].join('\n'),

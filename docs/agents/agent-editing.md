@@ -12,6 +12,42 @@ The chat composer shows up to four removable attachments. Click an attachment to
 
 Context includes the current revision, timeline bounds, overlapping clip IDs, layers, source-time mappings through trims/speed, text excerpts and effect references. Summaries are bounded and report omitted details. They contain no image bytes or media paths. The agent uses existing project, frame, scene and transcription tools when it needs more detail or visual/audio evidence. API providers and the native Codex/Claude loops receive the same reference data alongside the user's question.
 
+## Reading the live timeline
+
+CraftAI and external agents share the same timeline clock. The playhead, selected clips and Shift-drag ruler range can change between requests without changing the project revision. Read them again when the user says “here” or “this selection”.
+
+| Question | Tool arguments |
+|---|---|
+| What plays here? | Call `inspect_timeline` with no arguments for the playhead or with `{"time_sec": 2.5}` for another point. |
+| What did I select? | Use `{"focus": "selection"}` for selected clips, or `{"focus": "range"}` for the ruler selection. |
+| What overlaps this interval? | Use `{"start_sec": 2, "end_sec": 4}`. The end is exclusive. Follow `next_offset` for more clips. |
+| Does the cut look right? | Call `inspect_frames({"cuts_sec": [2, 3]})` to compare the last frame before each cut with the first frame at or after it. Each pair uses the project frame rate. |
+| Which media can I insert? | Call `get_project({"scope": "media"})`. Use the library media ID for insertion and the returned clip ID for later edits. |
+
+Times use timeline seconds unless a field names the source clock. In a transition, editable bounds can differ from playback bounds. `handle_only` marks footage available only for the blend at the requested time. Target the owning clip to edit an attached effect.
+
+At a point, `picture_at_time` gives the evaluated transform and opacity before compositing. `mix_gain` includes volume automation, fades, mute, solo and the linear Main crossfade. A routed layer can be obscured, and a nonzero gain does not prove the recording contains sound. Use `inspect_frames` for actual pictures and `transcribe` for speech.
+
+## Applying related edits
+
+Use the `sequence` tool group for `edit_timeline` in the API loop. Native and external agents can call it directly. Take `expected_revision` from the latest inspection. A dry run reports the proposed timeline changes without creating clips, changing history or satisfying a failed operation. Recheck the revision and apply the same steps with `dry_run: false`.
+
+```json
+{
+  "expected_revision": "<revision from inspect_timeline>",
+  "dry_run": true,
+  "steps": [
+    { "tool": "add_media", "args": { "media_id": "<library video ID>", "as": "overlay", "start_sec": 2, "source_in_sec": 8, "duration_sec": 2, "muted": true } },
+    { "tool": "split_at", "args": { "clip_id": "$1", "time_sec": 3 } },
+    { "tool": "set_transform", "args": { "clip_id": "$2", "opacity": 0.5 } }
+  ]
+}
+```
+
+The example places source seconds 8–10 over timeline seconds 2–4 and lowers opacity on the second half. Each step sees the preceding result. `$1` identifies the insertion, `$2` the right piece and `$2.left` the left piece. References are local to this call. Use the returned IDs for later calls. A step marked `removed_by_later_step` produced a clip that no longer exists.
+
+A sequence accepts up to 16 supported editing steps. A failed step leaves the current document intact. On a stale revision, re-read the relevant span before retrying. Review `changes` for new, removed, updated and shifted clips, including linked partners. If rows were omitted, inspect the affected interval. Preview the resulting frames and follow the usual completion checks.
+
 ## Timeline edits
 
 Agent `cut_range`, `keep_ranges`, and `remove_silences` use one timeline time map. Captions, overlays, audio, effects, and markers follow removed intervals. Detached picture/audio pairs are sliced together with distinct IDs and links. An affected locked layer blocks the whole range operation.

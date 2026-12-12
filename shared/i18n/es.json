@@ -296,6 +296,8 @@
   "activity.open_preview": "Abrir vista previa",
   "activity.open_video": "Abrir video",
   "activity.options": "opciones",
+  "activity.previewing_timeline_edits": "Previsualizando cambios en la línea de tiempo",
+  "activity.applying_timeline_edits": "Aplicando cambios en la línea de tiempo",
   "activity.organizing_layers": "Organizando las capas",
   "activity.original_timing": "Tiempos originales",
   "activity.out_easing": "Salida: {value}",

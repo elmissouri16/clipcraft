@@ -58,7 +58,7 @@ const tail = (p) => p.videoClips.filter((c) => c.agentCoverage);
 }
 
 {
-  // undo reverts the whole add_media call (it dispatches more than one step).
+  // Insertion and framing must commit together. Undo leaves the preceding cut intact.
   const p = { ...emptyProject(), media: [talk, { id: 'b', name: 'broll', type: 'video', duration: 8, width: 100, height: 100 }], videoClips: [{ id: 'v', mediaId: 'm', in: 0, out: 10, speed: 1 }] };
   let s = { past: [], future: [], present: p };
   const dispatch = (a) => { s = historyReducer(s, a); };
@@ -70,7 +70,8 @@ const tail = (p) => p.videoClips.filter((c) => c.agentCoverage);
   const afterCut = s.present;
   const add = await runner.run('add_media', { media_id: 'b' });
   assert.equal(add.status, 'applied', add.error);
-  assert.ok(s.agentEdit.steps.length >= 3, 'add_media dispatched several steps');
+  assert.equal(s.agentEdit.steps.length, 2, 'the cut and the framed placement each dispatch once');
+  assert.ok(s.present.videoClips.find(c => c.id === add.clip_id)?.crop, 'framing landed with insertion');
   const u = await runner.run('undo', {});
   assert.ok(!u.error, u.error);
   assert.ok(!s.present.videoClips.some((c) => c.id === add.clip_id), 'the added clip is gone');

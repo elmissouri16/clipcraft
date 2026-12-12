@@ -378,6 +378,16 @@ const TRACKS = { video: 'videoClips', overlay: 'overlayClips', text: 'textClips'
 
 export const IMAGE_DEFAULT = 4;
 
+// Choose the window before layer placement, linkage and export coverage.
+// A still has an editable hold length but no seekable source clock.
+function placedWindow(media, action) {
+  const { sourceIn, sourceOut } = action;
+  if (sourceIn === undefined && sourceOut === undefined) return {};
+  if (!Number.isFinite(sourceIn) || !Number.isFinite(sourceOut) || sourceIn < 0 || sourceOut <= sourceIn) return null;
+  if (media.type === 'image' ? sourceIn !== 0 : !Number.isFinite(media.duration) || sourceOut > media.duration) return null;
+  return { in: sourceIn, out: sourceOut };
+}
+
 export function newVideoClip(id, m) {
   return {
     id, mediaId: m.id, in: 0, out: m.type === 'image' ? IMAGE_DEFAULT : m.duration, speed: 1, volume: 1, muted: false,
@@ -669,13 +679,11 @@ function reduceProjectInner(p, a) {
       const m = p.media.find((x) => x.id === a.mediaId);
       if (!m || m.type === 'model') return p;
       // A motion graphic is a full-frame overlay drawn over the video, never a main-track shot.
-      if (m.graphic) return reduceProject(p, { type: 'addOverlayClip', mediaId: m.id, clipId: a.clipId, at: Number.isFinite(a.at) ? a.at : 0 });
-      if (m.type === 'video' || m.type === 'image') {
-        const selectedRange = a.sourceIn !== undefined || a.sourceOut !== undefined;
-        if (selectedRange && (m.type !== 'video' || !Number.isFinite(a.sourceIn) || !Number.isFinite(a.sourceOut)
-          || a.sourceIn < 0 || a.sourceOut <= a.sourceIn || a.sourceOut > m.duration)) return p;
-        const clip = newVideoClip(a.clipId, m);
-        const picture = selectedRange ? { ...clip, in: a.sourceIn, out: a.sourceOut } : clip;
+      if (m.graphic) return reduceProject(p, { ...a, type: 'addOverlayClip', at: Number.isFinite(a.at) ? a.at : 0 });
+      const window = placedWindow(m, a);
+      if (!window || (a.audioOnly && !(m.type === 'video' && m.hasAudio))) return p;
+      if (!a.audioOnly && (m.type === 'video' || m.type === 'image')) {
+        const picture = { ...newVideoClip(a.clipId, m), ...window };
         const list = [...p.videoClips];
         const coverage = a.index == null ? trailingCoverage(p) : null;
         if (coverage) {
@@ -690,7 +698,7 @@ function reduceProjectInner(p, a) {
       }
       return {
         ...p,
-        audioClips: [...p.audioClips, { id: a.clipId, mediaId: m.id, start: a.at, in: 0, out: m.duration, volume: 1, fadeIn: 0, fadeOut: 0,
+        audioClips: [...p.audioClips, { id: a.clipId, mediaId: m.id, start: a.at, in: 0, out: m.duration, ...window, volume: 1, fadeIn: 0, fadeOut: 0,
           ...(a.layer != null && { layer: a.layer }), ...(a.audioRole && { audioRole: a.audioRole }) }],
       };
     }
@@ -701,7 +709,9 @@ function reduceProjectInner(p, a) {
       const m = p.media.find((x) => x.id === a.mediaId);
       if (!m || m.type === 'audio' || m.type === 'model') return p;
       // A motion graphic is drawn at canvas size: it covers the whole frame.
-      const clip = { ...newVideoClip(a.clipId, m), start: Math.max(0, a.at), transform: { scale: m.graphic ? 1 : 0.5, x: 0, y: 0 },
+      const window = placedWindow(m, a);
+      if (!window) return p;
+      const clip = { ...newVideoClip(a.clipId, m), ...window, start: Math.max(0, a.at), transform: { scale: m.graphic ? 1 : 0.5, x: 0, y: 0 },
         ...(a.layer != null && { layer: a.layer }), ...(m.graphic && a.graphicRole && { graphicRole: a.graphicRole }) };
       return { ...p, overlayClips: [...p.overlayClips, clip] };
     }
@@ -2166,7 +2176,7 @@ export function actionLocked(p, a) {
     case 'insertAudioClip': return isLayerLocked(p, 'audio', layerOf(a.clip || {}));
     case 'addToTimeline': {
       const m = p.media.find((x) => x.id === a.mediaId);
-      return !!m && m.type !== 'audio' && isLayerLocked(p, 'video', 0);
+      return !!m && !a.audioOnly && m.type !== 'audio' && isLayerLocked(p, 'video', 0);
     }
     case 'addMedia':
       return false; // library-level operation with its own confirmation
@@ -2465,6 +2475,44 @@ export function prepareProjectAction(project, action) {
   const token = {};
   preparedActions.set(token, { base: project, next, action });
   return { project: next, action: { ...action, preparedAction: token } };
+}
+
+// CraftAI can save a message in the same React render as its edit. This is
+// the only allowed difference. Retain that message and all cut lineage.
+function sameDocument(a, b) {
+  return a === b || !!a && !!b && [...new Set([...Object.keys(a), ...Object.keys(b)])]
+    .every(key => key === 'craftAI' || a[key] === b[key]);
+}
+function preparedStep(base, action) {
+  const step = action.preparedAction && preparedActions.get(action.preparedAction);
+  if (!step || !Object.keys(step.action).every(key => step.action[key] === action[key])
+    || !Object.keys(action).every(key => key === 'preparedAction' || key === 'agentToken' || Object.hasOwn(step.action, key))) return null;
+  if (step.base === base) return step;
+  if (!action.agentToken || !sameDocument(step.base, base)) return null;
+  const next = step.next === step.base ? base : { ...step.next, craftAI: base.craftAI };
+  const origins = cutOrigins(step.next);
+  if (origins) cutPieceOrigins.set(next, origins);
+  return { ...step, base, next };
+}
+
+// Consume a chain of real, preflighted steps. Replaying them as a reducer
+// batch would lose intermediate ripple/link/coverage rules and mint new IDs.
+// Only a private token for this exact base can install the resulting snapshot.
+export function planTimelineEdits(base) {
+  let project = base;
+  return {
+    get project() { return project; },
+    apply(action) {
+      const step = preparedStep(project, action);
+      if (!step || action.agentToken || action.type === 'applyTimelineEdits') throw Error('Invalid or stale timeline step.');
+      project = step.next;
+    },
+    finish() {
+      const action = { type: 'applyTimelineEdits' }, preparedAction = {};
+      preparedActions.set(preparedAction, { base, next: project, action });
+      return { ...action, preparedAction };
+    },
+  };
 }
 
 // An import can cross several lanes. Simulate each placement with all normal
@@ -3254,7 +3302,7 @@ function reduceHistoryAction(state, a, preview = false) {
   let editToken;
   if(a.type==='pluginClipEdits'){
     const plan=pluginEditPlans.get(a.token);
-    const sameBase=state.present===a.base||a.agentToken&&a.base&&[...new Set([...Object.keys(state.present),...Object.keys(a.base)])].every(key=>key==='craftAI'||state.present[key]===a.base[key]);
+    const sameBase=state.present===a.base||a.agentToken&&sameDocument(state.present,a.base);
     if(!plan||plan.history&&plan.history!==state||pluginEditsApplied(state,a)||plan.base!==a.base||!sameBase||state.gestureStart||(a.agentToken?state.agentEdit?.token!==a.agentToken:state.agentEdit)||plan.verify&&!plan.verify())return state;
     editToken=a.token;
     const next=state.present===plan.base?plan.next:{...plan.next,craftAI:state.present.craftAI};
@@ -3469,10 +3517,9 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
   // Locked layers refuse edits before anything is computed (undo / redo returned above,
   // so history navigation is never blocked by a lock).
   if (actionLocked(state.present, a)) return state;
-  const prepared = a.preparedAction && preparedActions.get(a.preparedAction);
-  const reuse = prepared && prepared.base === state.present && !state.gestureStart
-    && Object.keys(prepared.action).every(key => prepared.action[key] === a[key])
-    && Object.keys(a).every(key => key === 'preparedAction' || key === 'agentToken' || Object.hasOwn(prepared.action, key));
+  const prepared = preparedStep(state.present, a);
+  const reuse = prepared && !state.gestureStart;
+  if (a.type === 'applyTimelineEdits' && !reuse) return state;
   const editBase = a.type === 'trimClip' && state.gestureStart ? state.gestureStart : state.present;
   let reduced = reuse ? prepared.next : a.type === 'trimClip' ? trimClip(editBase, a) : reduceProject(state.present, a);
   const ripple = !reuse && !extensionEdit && ripplesMain(a) ? rippleWithMain(editBase, reduced, a) : null;

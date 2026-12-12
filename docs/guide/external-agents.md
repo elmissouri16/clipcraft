@@ -51,6 +51,11 @@ Use these tools to find, open and save projects. Once a project is open, the age
 | `close_project` | Closes the current project and returns to Home. |
 | `approve_edit_plan` | Asks you to approve a proposed [edit plan](editorial.md). Clients that support MCP forms show the question in the agent app. Others fall back to the plan card in ClipCraft's Agent panel. |
 
+To work on a precise moment, place the playhead, select clips or Shift-drag a range on the timeline ruler.
+Try “Check the selected range. Add a silent cutaway there, keep the dialogue in sync and show me the cut.”
+The agent can [inspect that part of the timeline and preview related edits](../agents/agent-editing.md#reading-the-live-timeline)
+before applying them together. A timing preview checks the proposed changes. Frame inspection shows the composed picture.
+
 To reuse an edit, ask your agent, “Open Episode 1, duplicate it as Episode 2, and work on Episode 2.”
 The copy has its own autosave and starts a fresh CraftAI conversation. Both projects reference the
 same source media. To keep a project file for the copy as well, call `save_project` with a new path.

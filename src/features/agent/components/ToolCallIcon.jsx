@@ -10,7 +10,21 @@ const Picture = () => <><Surface /><path d="m5 23 7-8 5 5 4-4 6 7" /><circle cx=
 const Lens = () => <><circle cx="21.5" cy="20.5" r="5" fill="var(--tool-ground, #20202f)" /><path d="m25.2 24.2 3 3" /></>;
 const Plus = () => <path d="M24 4v8 M20 8h8" />;
 const Glint = () => <path d="m24 3 1.5 4.5L30 9l-4.5 1.5L24 15l-1.5-4.5L18 9l4.5-1.5Z" fill="currentColor" fillOpacity=".18" />;
+const Cube = () => <path d="m12 4 9 5v10l-9 5-9-5V9z M3 9l9 5 9-5 M12 14v10" />;
+const Beat = () => <><Surface x={3} y={8} width={26} height={15} /><path d="M4 16h4l3-5 4 9 3-6 3 2h7" /></>;
 const ART = {
+  timelineSteps: [<><Surface x={3} y={5} width={26} height={22} /><path d="M8 11h12 M8 16h8 M8 21h5" /></>, <path d="m16 21 4 4 9-11" />],
+  sceneRead: [<Cube />, <path d="M24 9h5 M24 14h5 M24 19h3" />],
+  modelFind: [<Cube />, <Lens />],
+  modelImport: [<Cube />, <path d="M25 12v12 M21 20l4 4 4-4 M20 28h10" />],
+  scenePreview: [<Cube />, <path d="m21 17 9 5-9 5Z" fill="var(--tool-ground)" />],
+  sceneCreate: [<Cube />, <Plus />],
+  sceneEdit: [<Cube />, <path d="m16 28 1-5 9-9 4 4-9 9Z M23 17l4 4" fill="var(--tool-ground)" />],
+  beatPreview: [<Beat />, <Lens />],
+  beatApply: [<Beat />, <path d="m18 24 4 4 7-9" />],
+  payoff: [<><Surface /><path d="M9 10v12 M14 10v7" /></>, <Glint />],
+  actionFind: [<><Surface /><path d="m9 11 7 5-7 5Z" /></>, <Lens />],
+  timelineLens: [<><Surface x={3} y={7} width={26} height={17} /><path d="M4 15h24 M12 8v7 M8 15v8" /></>, <><path d="M19 4v10" /><Lens /></>],
   pluginFind: [<><Surface x={3} y={4} width={19} height={24} /><path d="M7 10h10 M7 16h7 M7 22h5" /></>, <><circle cx="23" cy="21" r="6" fill="var(--tool-ground)" /><path d="m27 25 3 4 M20 21h6" /></>],
   pluginRun: [<><path d="M5 12h6V7h10v5h6v16H5Z" fill="currentColor" fillOpacity=".1" /><path d="M14 3v4 M18 3v4" /></>, <path d="m13 15 7 4-7 4Z" fill="currentColor" fillOpacity=".25" />],
   templateList: [<><Surface x={8} y={4} width={20} height={18} /><Surface x={4} y={9} width={20} height={18} /></>, <path d="M9 14h10 M9 18h7 M9 22h10" />],
@@ -114,11 +128,13 @@ const ART = {
   analysisAgent: [<><Surface x={3} y={7} width={18} height={20} /><circle cx="24" cy="10" r="5" fill="var(--tool-ground)" /></>, <><path d="M7 13h9 M7 18h9 M7 23h5 m15-9 4 4" /></>],
 };
 export const TOOL_ICONS = {
+  get_3d_graphic:'sceneRead',search_3d_assets:'modelFind',import_3d_asset:'modelImport',preview_3d_graphic:'scenePreview',add_3d_graphic:'sceneCreate',edit_3d_graphic:'sceneEdit',
+  preview_beat_revision:'beatPreview',apply_beat_revision:'beatApply',record_rough_cut_payoff:'payoff',find_footage_actions:'actionFind',
   list_plugin_commands:'pluginFind',run_plugin_command:'pluginRun',
   list_project_templates:'templateList',create_project_from_template:'templateCreate',list_template_fields:'templateFields',fill_template_fields:'templateFill',
   delegate_video_analysis:'delegateAnalysis',subagent_analysis:'analysisAgent',
   get_video_analysis:'sourceAnalysis',read_video_transcript:'sourceDialogue',index_video:'sourceIndex',find_video_moments:'sourceFind',review_video_moment:'sourceReview',propose_video_clips:'sourcePicks',add_video_clip:'sourceAdd',
-  get_project:'project',list_options:'options',analyze_reference:'reference',analyze_scenes:'scenes',get_storyboard:'storyboard',annotate_scene:'annotation',
+  edit_timeline:'timelineSteps',inspect_timeline:'timelineLens',get_project:'project',list_options:'options',analyze_reference:'reference',analyze_scenes:'scenes',get_storyboard:'storyboard',annotate_scene:'annotation',
   remove_silences:'silence',cut_range:'cut',keep_ranges:'keep',transcribe:'transcript',add_captions:'captions',add_text:'text',edit_text:'editText',
   delete_clip:'remove',split_at:'split',set_speed:'speed',set_volume:'volume',set_filter:'filter',set_effects:'effects',add_transition:'transition',
   set_aspect_ratio:'ratio',zoom:'zoom',set_transform:'transform',add_keyframes:'keys',move_along_path:'path',graphics_guide:'graphicGuide',add_graphic:'graphic',edit_graphic:'graphicEdit',set_animation:'animation',add_media:'media',search_sounds:'soundSearch',
@@ -135,7 +151,7 @@ export const TOOL_ICONS = {
 const AUDIO=new Set(['silence','transcript','volume','music','voices','voiceover','audioFx','envelope','duck','soundSearch','fillers','beats']);
 const TEXT=new Set(['captions','captionCue','text','editText','words','subtitleFile']);
 const MOTION=new Set(['speed','zoom','transform','keys','animation','track','pin']);
-const REVIEW=new Set(['inspect','review','narrationReview','complete','scenes','storyboard','log','critique','highlights']);
+const REVIEW=new Set(['timelineLens','beatPreview','actionFind','scenePreview','inspect','review','narrationReview','complete','scenes','storyboard','log','critique','highlights']);
 export default function ToolCallIcon({ name }) {
   const toolName = typeof name === 'string' ? name : 'unknown';
   const art=Object.hasOwn(TOOL_ICONS,toolName)?TOOL_ICONS[toolName]:toolName.startsWith('mcp_')?'connect':'clip';

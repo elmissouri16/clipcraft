@@ -9,6 +9,7 @@ import { createAnalysisHost } from './analysisHost.js';
 import { DELEGATE_ANALYSIS, SUBAGENT_SKIP } from '../../../shared/subagents.mjs';
 import { activityTime } from './toolActivity.js';
 import { t, tn } from '../../i18n/index.js';
+import { timelineFocus } from './timelineInspection.js';
 import { editorialPlanContext, editorialStyleContext } from '../../../shared/editorialPlan.mjs';
 
 const COMPLETE = { name: 'complete_edit', description: 'Required before finishing. Validate the live edit and inspect any missing changed regions. If ready is false, review the returned images or repair failed operations, then call again. Only finish after ready is true.', parameters: { type: 'OBJECT', properties: {} } };
@@ -31,9 +32,10 @@ const delegationPrompt = '\nAnalysis subagents are enabled. When the user explic
 // The instructions every native agent receives, sent once per session through its system channel.
 export const nativeSystemPrompt = () => SYSTEM_PROMPT.replace('- Load needed tool groups with load_tools. Batch independent reads and group loads; perform edits in order. Only use available tools. Explain unsupported requests briefly.', '- Editor tools are registered natively. Call them directly; do not emit JSON tool requests in your answer. Perform dependent edits in order. load_tools is optional discovery. Explain unsupported requests briefly.') + '\nUse only registered ClipCraft tools for editing; no native filesystem or shell work. Before your final answer call complete_edit until ready is true. Review images returned by that tool. Describe actual edits in the final reply without internal tool/protocol names. When generate_images is available, use it for parallel scene images; it preserves insertion order and bounds native generation concurrency.';
 // What changes per request (the live revision) travels with the request, not the instructions.
-export const nativeRequestContext = (revision, project, mode = 'review') => [
+export const nativeRequestContext = (revision, project, mode = 'review', editor) => [
   `Live editor revision: ${revision}. Reuse current user-attached references; refresh missing or stale project IDs/times before editing.`,
   `Editorial approval mode: ${mode}.`,
+  timelineFocus(project, editor),
   project && editorialPlanContext(project),
   project && editorialStyleContext(project),
 ].filter(Boolean).join('\n');
@@ -78,7 +80,7 @@ export async function runNativeAgent({ contents, ctx, onEvent, isCanceled, reque
       } });
     });
     const nativeSystem = nativeSystemPrompt() + (subagents ? delegationPrompt : '');
-    const requestContext = nativeRequestContext(initialRevision, ctx.getProject(), ctx.getEditorialMode?.()) + (subagents ? `\nConfigured concurrent analysis agents: ${preferences.subagentConcurrency?.[ctx.provider] || 2}.` : '');
+    const requestContext = nativeRequestContext(initialRevision, ctx.getProject(), ctx.getEditorialMode?.(), ctx.getEditorState?.()) + (subagents ? `\nConfigured concurrent analysis agents: ${preferences.subagentConcurrency?.[ctx.provider] || 2}.` : '');
     const prompt = contents.at(-1)?.parts?.filter(part=>part.text).map(part=>part.text).join('\n') || '';
     const history = prepareContext(contents.slice(0, -1)).contents;
     const response = await ctx.api.agentRunNative({ requestId, sessionKey, provider:ctx.provider, system:nativeSystem, context:requestContext, prompt, history, tools, chatImageIds: ctx.chatImageIds || [] });

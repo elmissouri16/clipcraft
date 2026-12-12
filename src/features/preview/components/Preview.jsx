@@ -1,6 +1,6 @@
 import PreviewRenderErrors from './PreviewRenderErrors.jsx';
 import { actionFor, shortcutHint, withShortcut } from '../../../app/keymap.js';
-import { audioGain } from '../../audio/fades.js';
+import { audioGain, mainAudioWeight } from '../../audio/fades.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createTimeIndex } from '../../timeline/timeIndex.js';
 import { FIT_VIEW, QUALITY_LABELS, QUALITY_MAX_SIDE, applyZoomChoice, clipLen, formatTime, freeLen, getPlaybackQuality, levelCopyState, previewPath, toFileUrl, videoLayout, zoomByFactor, zoomTransform } from "../../../state/store.js";
@@ -383,8 +383,6 @@ export default function Preview({
     // background, as the export's xfade with the gap's background frames does: the gap takes a
     // slot of its own, filled with the background colour, for the transition's length.
     const here = mainIndex.at(t), crossing = here.length === 2 && here[1].trans > 0;
-    // The exported audio uses a linear acrossfade, independent of the picture transition and easing.
-    const audioMix = crossing ? Math.max(0, Math.min(1, (t - here[1].start) / here[1].trans)) : null;
     const active = here.filter(l => mediaById[l.clip.mediaId] || (crossing && l.clip.gap));
     const incoming = active.length === 2 ? active[1] : null;
     const fxTr = incoming && incoming.trans > 0 ? fxTransition(incoming.clip.transition.type,incoming.clip.transition) : null;
@@ -454,7 +452,7 @@ export default function Preview({
         // enhanced file (which starts at the clip's in-point, so its time is the local time).
         const ep = enhPath(c);
         const localTime = t - item.start;
-        const weight = audioMix === null ? 1 : item === here[1] ? audioMix : 1 - audioMix;
+        const weight = mainAudioWeight(here, item, t);
         const gain = c.muted ? 0 : audioGain(c, localTime, item.end - item.start) * weight;
         syncMedia(v, mediaUrl(previewPath(m)), c.in + localTime * speed, isPlaying, ep ? 0 : gain, rate, m.graphic);
         if (ep && enhEls.current[c.id]) {

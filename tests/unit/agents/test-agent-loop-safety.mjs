@@ -37,6 +37,22 @@ try {
   check('schema validates nested required arguments', !!validateToolCall({ name: 'keep_ranges', args: { ranges: [{ start_sec: 1 }] } }, TOOL_DECLARATIONS));
   const invalid = fixture(n => n === 0 ? reply([{ name: 'set_project', args: { name: 'Must not execute' } }, { name: 'set_project', args: { fps: 'wrong' } }]) : reply());
   await invalid.run(); check('invalid call blocks the entire batch before mutation', invalid.state().present.name === 'Untitled');
+  {
+    const source = { ...emptyProject(), media: [{ id: 'audio', type: 'audio', duration: 2 }],
+      audioClips: [{ id: 'a', mediaId: 'audio', in: 0, out: 2, start: 0, volume: 1 }] };
+    const load = { name: 'load_tools', args: { groups: ['audio'] } };
+    const sound = { name: 'set_volume', args: { clip_id: 'a', volume: .5 } };
+    const ordered = fixture(n => n === 0 ? reply([load, sound]) : reply(), source);
+    const result = await ordered.run();
+    check('a requested group is usable by following calls in the same batch', !result.error && ordered.state().present.audioClips[0].volume === .5);
+    const typo = fixture(n => n === 0 ? reply([load, sound, { name: 'set_volume', args: { clip_id: 'a', vol: 1 } }]) : reply(), source);
+    await typo.run();
+    check('a mistyped field prevents every write before a same-batch load', typo.state().present === source && !typo.requests[1].tools.some(t => t.name === 'set_volume'));
+    const missing = fixture(n => n === 0 ? reply([sound, load]) : reply(), source);
+    await missing.run();
+    const failure = missing.requests[1].contents.at(-1).parts[0].functionResponse.response.result;
+    check('using a tool before loading gives the precise group and makes no change', missing.state().present === source && failure.error.includes('groups ["audio"]'));
+  }
   const partial = fixture(n => { if (n === 0) return reply([{ name: 'set_project', args: { name: 'Kept edit' } }]); throw new Error('Transport failed'); });
   const partialResult = await partial.run();
   check('exceptions preserve applied edits and operation outcomes', partialResult.changed && partialResult.operations.some(op => op.changed) && partial.state().present.name === 'Kept edit');

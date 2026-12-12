@@ -10,8 +10,9 @@ import { validateToolCall } from '../../../shared/toolArguments.mjs';
 import { sameDoc } from '../../state/projectFile.js';
 
 // Not offered: project management, the agent's own bookkeeping, running other extensions (an
-// extension composes those through commands and services), and Undo (a batch is its own Undo step).
-const EXCLUDED = new Set([...PROJECT_TOOLS.map((tool) => tool.name), 'complete_edit', 'load_tools', 'recall_context',
+// extension composes those through commands and services), nested batches (run already supplies
+// atomic edits and a per-run call limit), and Undo (a batch is its own Undo step).
+const EXCLUDED = new Set([...PROJECT_TOOLS.map((tool) => tool.name), 'edit_timeline', 'complete_edit', 'load_tools', 'recall_context',
   'delegate_video_analysis', 'list_plugin_commands', 'run_plugin_command', 'undo', 'get_edit_plan', 'update_chapter_checkpoint', 'propose_chapter_rough_cuts',
   'choose_chapter_rough_cut', 'apply_chapter_rough_cut', 'record_rough_cut_payoff', 'preview_beat_revision', 'apply_beat_revision', 'review_chapter_join']);
 const EXTERNAL_WRITES = new Set(['export_subtitles', 'export_video', 'export_project_folder',

@@ -69,6 +69,7 @@ module.exports = async function smoke(win, app, dir) {
   if (process.env.FVE_SMOKE_MODE === 'shortcuts') return require('./smoke-shortcuts.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'agent-editorial') return require('./smoke-agent-editorial.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'agent-eval') return require('./smoke-agent-eval.cjs')(win, app, dir);
+  if (process.env.FVE_SMOKE_MODE === 'agent-timeline') return require('./smoke-agent-timeline.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'agent-capabilities') return require('./smoke-agent-capabilities.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'agent-chat') return require('./smoke-agent-chat.cjs')(win, app, dir);
   if (process.env.FVE_SMOKE_MODE === 'chat-images') return require('./smoke-chat-images.cjs')(win, app, dir);

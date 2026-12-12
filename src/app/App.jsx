@@ -2857,14 +2857,14 @@ export default function App() {
   startExportRef.current = startAgentExport;
   // What CraftAI can do beyond project actions: add a file it fetched (library sound, stock clip, voice-over)
   // to the media library, start the export, check font names.
-  const editorRef = useRef(null);
+  const editorRef = useRef(null), timelineRangeRef = useRef(null);
   editorRef.current = { playhead_sec: readTime(), selection, playing };
   const pilotApp = {
     editorialMode,
     getEditorialMode: () => editorialModeRef.current,
     setEditorialMode,
     seekTimeline: seek,
-    getEditorState: () => ({ ...editorRef.current, playhead_sec: readTime() }),
+    getEditorState: () => ({ ...editorRef.current, playhead_sec: readTime(), range: timelineRangeRef.current }),
     getAgentEdit: () => historyRef.current.agentEdit,
     getAgentInterruption: () => historyRef.current.agentInterruption,
     getPluginEditorContext: () => readPluginContext(),
@@ -3184,7 +3184,7 @@ export default function App() {
         agentOwnsEdit={state.agentEdit?.token === agentRun?.requestId} agentHasChanges={!!state.agentEdit?.steps.length}
         agentFocus={agentFocus?.runKey === `${project.id}:${projectLoadVersion}` ? (agentFocus.live && state.agentEdit?.token !== agentFocus.requestId ? { ...agentFocus, live: null } : agentFocus) : null}
         onShowAgent={() => setWorkspaceMode('agent')}
-        onSelect={select} onSeek={seek} dispatch={dispatch} onAttachContext={attachTimelineContext} contextVersion={projectLoadVersion}
+        onSelect={select} onSeek={seek} dispatch={dispatch} onAttachContext={attachTimelineContext} contextRangeRef={timelineRangeRef} contextVersion={projectLoadVersion}
         onDetach={() => detachAudio()} detachOk={detachOk} linkMode={linkMode}
         onLinkToggle={() => (linkMode === 'unlink' ? unlinkClip() : linkPair())}
         onSplit={split} onDelete={remove} onDuplicate={duplicate} finishTrimRef={finishTimelineTrim}

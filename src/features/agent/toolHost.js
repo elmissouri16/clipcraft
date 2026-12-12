@@ -2,9 +2,8 @@
 // execution, operation IDs, failures, the completion check (complete_edit), visual coverage and
 // activity events, behind one serialized queue. Native agents (runNativeAgent.js) and external MCP
 // agents (externalHost.js) run their calls through this one host, so both get the same treatment.
-import { createToolRunner, describeImageProgress } from './tools.js';
+import { createToolRunner, describeImageProgress, validateEditorCall } from './tools.js';
 import { clearsFailure, describeCall, editTarget, failureTargets, pruneFailures, unresolvedReport } from './runAgent.js';
-import { validateToolCall } from "../../../shared/toolArguments.mjs";
 import { projectRevision, recallContext } from './context.js';
 import { newValidationIssues, validateAgentProject } from './validation.js';
 import { introducedIssues } from './editorial.js';
@@ -39,9 +38,9 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
     // A user refusal ends plugin execution for this request. Do not require a
     // later retry of earlier plugin failures in order to finish the edit.
     if(name==='run_plugin_command'&&result.permission_denied)for(const [key,failure] of failures)if(failure.name==='run_plugin_command')failures.delete(key);
-    if (result.error && !result.not_applicable && runner.requiresSuccess(name)) {
+    if (result.error && !result.not_applicable && runner.requiresSuccess(name, args)) {
       result.failed_operation_id = id; failures.set(id, { name, key: editTarget(name, args), error: result.error, targets: failureTargets(args, before) });
-    } else if (!result.error) for (const [key, failure] of failures) {
+    } else if (!result.error && runner.requiresSuccess(name, args)) for (const [key, failure] of failures) {
       if (clearsFailure(key, failure, name, args)) failures.delete(key);
     }
     operations.push({ id, name, changed: !!result.changed, status: result.error ? 'failed' : 'completed', revision: result.revision, ...(result.error ? { error: result.error } : {}) });
@@ -103,7 +102,7 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
     onEvent(event);
     let result, actions = [];
     try {
-      const error = validateToolCall(call, tools);
+      const error = validateEditorCall(call, tools);
       if (error) result = { error };
       else if (call.name === 'complete_edit') result = await verify(call.args);
       else if (call.name === 'delegate_video_analysis') result = await ctx.delegateAnalysis(call.args);

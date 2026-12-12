@@ -16,6 +16,7 @@ const app = {
   pilotApp: { getAgentEdit: () => state.agentEdit, getAgentInterruption: () => state.agentInterruption },
 };
 const tools = createExtensionEditorTools(() => app);
+assert.ok(!tools.list().some(t => t.name === 'edit_timeline'), 'agent sequences cannot nest inside an extension batch');
 const result = await tools.run({ calls: [{ name: 'add_text', args: { text: 'Hello', start_sec: 2, duration_sec: 1 } }] }, undefined, 'acme.styler');
 assert.equal(result.changed, true, 'the run edited the project');
 assert.deepEqual(historyOrigin(state).source, { kind: 'extension', extensionId: 'acme.styler' }, 'the run is attributed to the calling extension');

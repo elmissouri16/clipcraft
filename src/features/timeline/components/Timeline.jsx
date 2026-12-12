@@ -65,7 +65,7 @@ const LANES = [
 export default function Timeline({
   project, time: pausedTime, duration, selection, onSelect, onSeek, dispatch, onSplit, onDelete, onDuplicate, finishTrimRef,
   onDropItem, onDropFiles, canUndo, canRedo, tool, setTool, onTrimSide, onMarker, recorder, onToggleRecord, onClipMenu, overlay, onAddText, clockRef, playing,
-  onDetach, detachOk, onLinkToggle, linkMode, onAttachContext, contextVersion,
+  onDetach, detachOk, onLinkToggle, linkMode, onAttachContext, contextRangeRef, contextVersion,
   agentRun, agentOwnsEdit, agentHasChanges, onShowAgent, agentFocus,onExtensionError,
 }) {
   // No clock subscription here: a 10 Hz sample would re-render every mounted clip during playback
@@ -96,6 +96,12 @@ export default function Timeline({
   }, [selection]);
   const unfold = track => setFolded(current => current[track] ? { ...current, [track]: false } : current);
   const [contextRange, setContextRange] = useState(null);
+  // The selected ruler range can change without a project revision or App render.
+  useLayoutEffect(() => {
+    if (!contextRangeRef) return;
+    contextRangeRef.current = contextRange;
+    return () => { contextRangeRef.current = null; };
+  }, [contextRange, contextRangeRef]);
   const [rangeTool, setRangeTool] = useState(false);
   const [rangeMenu, setRangeMenu] = useState(null);
   const rangeDragCleanup = useRef(null);

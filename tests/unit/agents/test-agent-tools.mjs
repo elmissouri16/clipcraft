@@ -212,8 +212,9 @@ r = await run('add_stock', { stock_id: vid, start_sec: 5, duration_sec: 3 });
 ok(r, 'add_stock overlay');
 let ov = p().overlayClips.find((c) => c.id === r.clip_id);
 assert.deepEqual([ov.start, ov.out - ov.in, ov.transform.scale, ov.transform.x], [5, 3, 1, 0]);
-r = await run('add_stock', { stock_id: vid, as: 'main', main_index: 1 });
+r = await run('add_stock', { stock_id: vid, as: 'main', main_index: 1, duration_sec: 2 });
 ok(r, 'add_stock main');
+assert.equal(p().videoClips.find(c => c.id === r.clip_id).out, 2, 'main respects the requested stock duration');
 assert.equal(videoLayout(p().videoClips).filter((l) => !l.clip.gap)[1].clip.id, r.clip_id, 'inserted at index 1');
 assert.equal(p().media.filter((m) => m.path.includes('city')).length, 1, 'the same file is one media item');
 

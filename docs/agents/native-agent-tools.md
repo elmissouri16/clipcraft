@@ -141,6 +141,11 @@ limits a task's lifetime and callback count.
 
 ## Editor behavior
 
+Use [live inspection and related edits](agent-editing.md#reading-the-live-timeline)
+to resolve the playhead, selected clips and ruler range. Call `inspect_timeline`
+before targeting a cut. Use its revision for `edit_timeline` and verify the applied
+result with `inspect_frames` using `cuts_sec`.
+
 `src/features/agent/runNativeAgent.js` routes native callbacks through the existing
 validated renderer tools. Editor reads and writes are serialized. Locks, live
 IDs, revision ownership, partial-edit recovery and the single-request Undo

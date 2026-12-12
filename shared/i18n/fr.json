@@ -296,6 +296,8 @@
   "activity.open_preview": "Ouvrir l’aperçu",
   "activity.open_video": "Ouvrir la vidéo",
   "activity.options": "options",
+  "activity.previewing_timeline_edits": "Aperçu des modifications de la timeline",
+  "activity.applying_timeline_edits": "Application des modifications de la timeline",
   "activity.organizing_layers": "Organisation des calques",
   "activity.original_timing": "Minutage d’origine",
   "activity.out_easing": "Sortie : {value}",

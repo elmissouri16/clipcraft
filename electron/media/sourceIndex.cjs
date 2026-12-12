@@ -204,7 +204,7 @@ class SourceIndex {
     const picks = req.picks.map(p => {
       const review = this.reviews.get(p.review_id);
       if (!review || review.owner !== owner || review.index_id !== index.index_id || review.media_id !== media.id || review.fingerprint !== index.fingerprint) {
-        throw Error('The clip review is unavailable for this session. Run review_video_moment again.');
+        throw Error('No current review for this clip in this session. Run review_video_moment again. Use the returned review_id and frame_ids from your own session.');
       }
       let previewFingerprint;
       try { previewFingerprint = fileFingerprint(review.file); } catch { /* Missing preview needs a fresh review. */ }

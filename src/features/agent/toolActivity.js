@@ -25,7 +25,7 @@ const TITLES={
   delegate_video_analysis:t('subagents.delegating'),
   get_video_analysis:t('discovery.analysis'),read_video_transcript:t('discovery.transcript'),
   index_video:t('discovery.indexing'),find_video_moments:t('discovery.finding'),review_video_moment:t('discovery.reviewing'),propose_video_clips:t('discovery.proposing'),add_video_clip:t('discovery.adding'),
-  get_project:t('activity.reading_the_timeline'),save_project:t('main.save_project'),list_options:t('activity.finding_available_styles'),load_tools:t('activity.preparing_editing_tools'),recall_context:t('activity.recalling_earlier_work'),
+  edit_timeline:t('activity.applying_timeline_edits'),inspect_timeline:t('activity.reading_the_timeline'),get_project:t('activity.reading_the_timeline'),save_project:t('main.save_project'),list_options:t('activity.finding_available_styles'),load_tools:t('activity.preparing_editing_tools'),recall_context:t('activity.recalling_earlier_work'),
   analyze_reference:t('activity.studying_the_reference_edit'),analyze_scenes:t('activity.finding_scene_boundaries'),get_storyboard:t('activity.reviewing_scene_samples'),annotate_scene:t('activity.saving_a_scene_note'),
   remove_silences:t('activity.removing_silent_sections'),cut_range:t('activity.cutting_a_section'),keep_ranges:t('activity.keeping_selected_sections'),delete_clip:t('activity.removing_a_clip'),
   split_at:t('activity.splitting_a_clip'),set_speed:t('activity.changing_playback_speed'),move_clip:t('activity.moving_a_clip'),trim_clip:t('activity.trimming_a_clip'),clip_tools:t('activity.editing_a_clip'),
@@ -64,6 +64,8 @@ function activity(name,args={},project={},result) {
   const clip=target(project,a.clip_id),placement=join([a.as==='main'?t('activity.main_track'):a.as==='overlay'?t('activity.overlay'):a.as==='audio'?t('edit-plan-card.audio'):'',range,seconds(a.duration_sec)]);
   let description='',excerpt='',excerptLabel='',outcome='',unchanged=false;
   switch(name){
+    case 'edit_timeline':description=(a.steps||[]).map(s=>TITLES[s.tool]).filter(Boolean).slice(0,4).join(' · ');break;
+    case 'inspect_timeline':description=range||activityTime(a.time_sec??r.query?.time_sec)||t('activity.current_clips_layers_and_timing');break;
     case 'get_project':description=join([a.scope&&a.scope!=='all'?human(a.scope):t('activity.current_clips_layers_and_timing'),a.clip_ids?.length?count(a.clip_ids.length,'activity.selected_clips'):'']);break;
     case 'list_options':description=human(a.what);break;
     case 'load_tools':description=(a.groups||[]).map(human).join(' · ');break;
@@ -106,7 +108,7 @@ function activity(name,args={},project={},result) {
     case 'inspect_frames':case 'get_storyboard': {
       const times = a.media_samples?.flatMap(sample => sample.source_times_sec || []) || a.times_sec || a.source_times_sec || [];
       description = join([a.source === 'clip' ? t('activity.source_before_edits') : a.source === 'media' || a.media_samples ? t('activity.library_source') : t('activity.composed_timeline'),
-        count(times.length, 'activity.frames'), times.map(activityTime).join(', ')]);
+        count(a.cuts_sec ? a.cuts_sec.length * 2 : times.length, 'activity.frames'), (a.cuts_sec || times).map(activityTime).join(', ')]);
       break;
     }
     case 'review_section':description=join([range,t(a.finishing ? 'plan.finishing_review' : a.narration_beats?.length ? 'activity.checking_narration_visuals' : 'activity.local_picture_and_audio_measurements')]);break;
@@ -180,7 +182,7 @@ function activity(name,args={},project={},result) {
     else if(Number.isFinite(r.removed_sec))outcome=t('activity.seconds_removed',{seconds:seconds(r.removed_sec)});
     else if(r.changed)outcome=t('activity.applied_to_the_timeline');
   }
-  return {title:TITLES[name]||(name?.startsWith('mcp_')?t('activity.using_a_connected_tool'):''),description:clean(description,260),excerpt:clean(excerpt,1800),excerptLabel,outcome:clean(outcome,220),...(unchanged?{unchanged:true}:{})};
+  return {title:name==='edit_timeline'&&a.dry_run?t('activity.previewing_timeline_edits'):TITLES[name]||(name?.startsWith('mcp_')?t('activity.using_a_connected_tool'):''),description:clean(description,260),excerpt:clean(excerpt,1800),excerptLabel,outcome:clean(outcome,220),...(unchanged?{unchanged:true}:{})};
 }
 // actions: the reducer actions the call dispatched (runner.lastActions()), for exact done targets.
 export function describeToolActivity(name,args,project,result,afterProject=project,actions=[]) {

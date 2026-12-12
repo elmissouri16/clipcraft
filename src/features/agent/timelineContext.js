@@ -7,8 +7,8 @@ const TRACKS = new Set(['video', 'overlay', 'audio', 'text', 'effect']);
 const finite = n => typeof n === 'number' && Number.isFinite(n);
 const text = (s, n = 128) => typeof s === 'string' ? s.slice(0, n) : '';
 const time = n => Math.round(n * 1000000) / 1000000;
-function entries(project) {
-  const out=videoLayout(project.videoClips||[]).map(l=>({track:'video',id:l.clip.id,start:l.start,end:l.end,clip:l.clip}));
+export function timelineEntries(project) {
+  const out=videoLayout(project.videoClips||[]).map(l=>({track:'video',id:l.clip.id,start:l.start,end:l.end,clip:l.clip,index:l.index,trans:l.trans}));
   for(const [track,key] of [['overlay','overlayClips'],['audio','audioClips'],['text','textClips']])for(const clip of project[key]||[])out.push({track,id:clip.id,start:clip.start,end:clip.start+freeLen(track,clip),clip});
   const owners = new Map(out.map(e => [`${e.track}:${e.id}`, e]));
   for(const fx of effectObjects(project)){
@@ -23,7 +23,7 @@ function entries(project) {
 export function captureAnnotationContext(project, picture, at) {
   const fps = project.fps || 30;
   const media = new Map((picture.media || []).map(item => [item.id, item]));
-  const rows = entries(picture).filter(row =>
+  const rows = timelineEntries(picture).filter(row =>
     ['video', 'overlay', 'text'].includes(row.track) && !row.clip.gap && row.start <= at && at < row.end);
   return {
     time_sec: at, frame_index: Math.round(at * fps), fps,
@@ -43,7 +43,7 @@ export function captureAnnotationContext(project, picture, at) {
   };
 }
 export function createTimelineAttachment(project, input) {
-  const list=entries(project),extent=Math.max(0,...list.map(e=>e.end));
+  const list=timelineEntries(project),extent=Math.max(0,...list.map(e=>e.end));
   let start=input.start_sec,end=input.end_sec,refs=[];
   if(input.kind==='clips'){
     if((input.clip_refs||[]).length>MAX_CONTEXT_CLIPS)throw Error(`Select up to ${MAX_CONTEXT_CLIPS} clips, or attach a time range instead.`);
@@ -59,8 +59,8 @@ export function createTimelineAttachment(project, input) {
   if(!attachment)throw Error('Select a non-empty part of the timeline first.');
   return attachment;
 }
-function detail(project, media, e, start, end) {
-  const c=e.clip,m=media.get(c.mediaId),layer=clipLayer(e.track,c),state=layerStateOf(project,e.track,layer),speed=c.speed||1;
+export function timelineDetail(project, media, e, start, end) {
+  const c=e.clip,m=e.owner_clip_id ? undefined : media.get(c.mediaId),layer=clipLayer(e.track,c),state=layerStateOf(project,e.track,layer),speed=c.speed||1;
   const ownerLayer=e.owner_track?clipLayer(e.owner_track,c):undefined;
   const ownerState=e.owner_track?layerStateOf(project,e.owner_track,ownerLayer):{};
   const overlapStart=Math.max(start,e.start),overlapEnd=Math.min(end,e.end);
@@ -70,13 +70,13 @@ function detail(project, media, e, start, end) {
     ...(m?{media_id:m.id,media_type:m.type,width:m.width,height:m.height,has_audio:!!m.hasAudio,source_in_sec:time(c.in||0),source_out_sec:c.out,speed,
       source_overlap_start_sec:time((c.in||0)+(overlapStart-e.start)*speed),source_overlap_end_sec:time((c.in||0)+(overlapEnd-e.start)*speed)}:{}),
     ...(e.track==='text'?{text:text(c.text,240),text_truncated:(c.text||'').length>240,caption:!!c.caption}:{}),
-    ...(c.linkId?{link_id:c.linkId}:{}),...(c.filter?{filter:c.filter}:{}),...(c.transition?{transition:c.transition}:{}),
-    ...(c.effects?.length?{effects:c.effects.slice(0,12)}:{}),...(c.keyframes||c.anim?{animated:true}:{}),
+    ...(c.linkId&&!e.owner_clip_id?{link_id:c.linkId}:{}),...(c.filter?{filter:c.filter}:{}),...(c.transition&&e.track==='video'?{transition:c.transition}:{}),
+    ...(c.effects?.length&&!e.owner_clip_id?{effects:c.effects.slice(0,12)}:{}),...(c.keyframes||c.anim?{animated:true}:{}),
     ...(c.volume!==undefined?{volume:c.volume}:{}),...(c.fadeIn?{fade_in_sec:c.fadeIn}:{}),...(c.fadeOut?{fade_out_sec:c.fadeOut}:{}),
   };
 }
 export function resolveTimelineAttachments(project, attachments) {
-  const normalized=normalizeTimelineAttachments(attachments),list=entries(project),revision=projectRevision(project),media=new Map((project.media||[]).map(m=>[m.id,m]));
+  const normalized=normalizeTimelineAttachments(attachments),list=timelineEntries(project),revision=projectRevision(project),media=new Map((project.media||[]).map(m=>[m.id,m]));
   const extent=Math.max(0,...list.map(e=>e.end));
   return normalized.map(a=>{
     if(a.project_id!==project.id)return {...a,status:'unavailable',error:'This attachment belongs to another project. Remove it and attach the current timeline.'};
@@ -94,7 +94,7 @@ export function resolveTimelineAttachments(project, attachments) {
       start_sec:current.start_sec,end_sec:current.end_sec,time_basis:'timeline seconds',range_binding:a.kind==='range'?'fixed absolute timeline times':'stable clip IDs at their live positions',
       clip_refs:selected.slice(0,MAX_CONTEXT_CLIPS).map(e=>({track:e.track,id:e.id})),total_overlapping_clips:selected.length,omitted_clip_refs:Math.max(0,selected.length-MAX_CONTEXT_CLIPS),clips:[]};
     for(const e of selected.slice(0,12)){
-      const row=detail(project,media,e,start,end);
+      const row=timelineDetail(project,media,e,start,end);
       if(JSON.stringify({...snapshot,clips:[...snapshot.clips,row]}).length>7700)break;
       snapshot.clips.push(row);
     }

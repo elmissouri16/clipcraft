@@ -9,9 +9,9 @@ const {spawn}=require('node:child_process'),net=require('node:net');
  const vite=spawn(process.execPath,[path.join(root,'node_modules/vite/bin/vite.js'),'preview','--host','127.0.0.1','--port',String(port),'--strictPort'],{cwd:root,stdio:['ignore',fd,fd]});let electron;
  try{
   const settings={firstRun:{tourSeen:true,packPromptSeen:true}};
-  if(process.env.FVE_SMOKE_MODE==='agent-editorial'){
+  if(['agent-editorial','agent-timeline'].includes(process.env.FVE_SMOKE_MODE)){
    let mcpPort=await freePort();while(mcpPort===port)mcpPort=await freePort();
-   settings.externalAgents={enabled:false,port:mcpPort};
+   settings.externalAgents={enabled:process.env.FVE_SMOKE_MODE==='agent-timeline',approved:[],port:mcpPort};
   }
   fs.mkdirSync(path.join(dir,'settings-test'));fs.writeFileSync(path.join(dir,'settings-test/settings.json'),JSON.stringify(settings));
   let ready=false;for(let i=0;i<100;i++){try{ready=(await fetch(url)).ok;}catch{}if(ready)break;await new Promise(r=>setTimeout(r,50));}assert.ok(ready,'Vite starts');

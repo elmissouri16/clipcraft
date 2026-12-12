@@ -15,9 +15,9 @@ const PLACING = new Set(['add_text', 'add_effect', 'generate_image', 'add_voiceo
 const DEFAULT_LENGTH = { add_text: 3, add_effect: 3 };
 
 // Every clip with its timeline span: [{ track, id, clip, start, end }].
-export function clipRows(p) {
+export function clipRows(p, includeGaps = false) {
   const rows = [];
-  for (const row of videoLayout(p?.videoClips || [])) if (!row.clip.gap && row.clip.id) rows.push({ track: 'video', id: row.clip.id, clip: row.clip, start: row.start, end: row.end });
+  for (const row of videoLayout(p?.videoClips || [])) if ((includeGaps || !row.clip.gap) && row.clip.id) rows.push({ track: 'video', id: row.clip.id, clip: row.clip, start: row.start, end: row.end });
   for (const track of ['overlay', 'audio', 'text', 'effect']) {
     for (const clip of p?.[TRACKS[track]] || []) {
       if (!clip?.id) continue;
@@ -36,7 +36,10 @@ const pushRange = (out, start, end) => { const s = num(start), e = num(end); if 
 export function argTargets(name, args = {}, before = {}) {
   const a = args || {}, index = indexRows(before), clips = [], seen = new Set(), ranges = [];
   let captions;
-  for (const raw of [a.clip_id, ...list(a.clip_ids), ...list(a.target_clip_ids), ...list(a.speech_clip_ids)]) {
+  // Only existing IDs have a location before a sequence. Step references
+  // and the post-ripple times will resolve on the completed timeline.
+  const steps = name === 'edit_timeline' ? list(a.steps).slice(0, 16).map(step => step?.args?.clip_id) : [];
+  for (const raw of [a.clip_id, ...list(a.clip_ids), ...list(a.target_clip_ids), ...list(a.speech_clip_ids), ...steps]) {
     const id = idOf(raw);
     if (!id) continue;
     if (id === 'captions') {
@@ -74,7 +77,7 @@ export function actionTargets(actions = [], after = {}) {
     if (!action || typeof action !== 'object') return;
     const a = action;
     switch (a.type) {
-      case 'batch': list(a.actions).forEach(visit); break;
+      case 'batch': case 'applyMediaImport': case 'applyTimelineEdits': list(a.actions).forEach(visit); break;
       case 'update': case 'delete': case 'trimClip': touch(a.track, a.id); break;
       case 'updateMany': list(a.updates).forEach((u) => touch(u?.track, u?.id)); break;
       case 'moveVideo': case 'retimeVideo': case 'retimeTransition': touch('video', a.id); break;
@@ -101,6 +104,7 @@ export function actionTargets(actions = [], after = {}) {
 // Clips whose content or length changed between two projects, and new ones. A clip that only
 // moved in time (the ripple after a cut) is not a change of that clip.
 export function changedClipRefs(before = {}, after = {}) {
+  if (before === after) return { clips: [], created: [] };
   const old = indexRows(before), next = indexRows(after), clips = [], created = [], seen = new Set(), seenNew = new Set();
   // Null and absent fields are the same content: reducers normalise untouched clips (e.g. transition: null).
   const fingerprint = (row) => {
@@ -132,17 +136,27 @@ function seamRanges(name, args = {}, after = {}) {
 export function toolTargets(name, args = {}, before = {}, result, after = before, actions = []) {
   try {
     let targets;
+    if (result && name === 'inspect_timeline') return undefined;
     if (!result) targets = argTargets(name, args, before);
     else {
       const fromActions = actionTargets(actions, after), diff = changedClipRefs(before, after);
       const clips = [], created = [], seen = new Set(), seenNew = new Set();
       for (const ref of [...fromActions.clips, ...diff.clips]) pushRef(clips, seen, ref.track, ref.id);
       for (const ref of [...fromActions.created, ...diff.created]) pushRef(created, seenNew, ref.track, ref.id);
-      const index = indexRows(after);
       const r = result && typeof result === 'object' ? result : {};
-      for (const raw of [r.clip_id, ...list(r.results).map((x) => x?.clip_id), ...list(r.clips).map((x) => x?.clip_id)]) {
-        const id = idOf(raw), row = id ? findRow(index, id) : null;
-        if (row) pushRef(created, seenNew, row.track, row.id);
+      const ids = [r.clip_id, ...list(r.results).map(x => x?.clip_id), ...list(r.clips).map(x => x?.clip_id)].map(idOf).filter(Boolean);
+      if (ids.length) {
+        const index = indexRows(after), old = name === 'generate_images' ? null : indexRows(before);
+        for (const id of ids) {
+          const row = findRow(index, id);
+          if (row && (!old || !findRow(old, id))) pushRef(created, seenNew, row.track, row.id);
+        }
+      }
+      if (name === 'edit_timeline' && r.changed) {
+        const moved = new Set(list(args.steps).filter(s => s?.tool === 'move_clip').map(s => s.args?.clip_id));
+        for (const change of list(r.changes?.clips)) {
+          if (change.kind === 'moved' && moved.has(change.clip_id)) pushRef(clips, seen, change.after.track, change.clip_id);
+        }
       }
       // A created clip is not also "changed".
       const ranges = result.error ? [] : seamRanges(name, args, after);

@@ -59,6 +59,12 @@ const added = toolTargets('add_text', { text: 'New', start_sec: 4 }, p, { change
 check('a created clip is reported as created, not changed', added.created.length === 1 && added.created[0].id === 'tn' && added.clips.length === 0);
 check('an unchanged call has no targets', toolTargets('set_speed', { clip_id: 'v1', speed: 1 }, p, { status: 'unchanged' }, p, []) === undefined);
 check('reads have no done targets', toolTargets('get_project', {}, p, { ok: true }, p, []) === undefined);
+const sequence = { steps: [{ tool: 'move_clip', args: { clip_id: 'o1', start_sec: 3 } }] };
+const movedOverlay = { ...p, overlayClips: [{ ...p.overlayClips[0], start: 3 }] };
+check('a sequence points to its existing clip before the edit', refs(argTargets('edit_timeline', sequence, p)) === 'overlay:o1');
+check('a sequence highlights the chosen move without marking ripple neighbours', refs(toolTargets('edit_timeline', sequence, p,
+  { changed: true, changes: { clips: [{ kind: 'moved', clip_id: 'o1', after: { track: 'overlay' } },
+    { kind: 'moved', clip_id: 'v2', after: { track: 'video' } }] } }, movedOverlay)) === 'overlay:o1');
 check('image batches report created clips from results', toolTargets('generate_images', {}, p, { results: [{ clip_id: 'o1' }, { error: 'x' }] }, p, []).created[0].id === 'o1');
 
 // ---- bounds and safety ----

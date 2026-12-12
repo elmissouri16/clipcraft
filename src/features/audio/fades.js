@@ -37,6 +37,15 @@ export function clipAudioMix(clip, detached = false) {
 
 const ramp = (duration, distance, offset) => duration > 0 ? clamp((distance + (offset || 0)) / duration) : 1;
 
+// Main's exported audio crossfade is linear, independent of picture easing.
+// Include gap rows in the active layout, just as in the preview.
+export function mainAudioWeight(here, item, time) {
+  const incoming = here[1];
+  if (here.length !== 2 || !(incoming.trans > 0)) return 1;
+  const mix = clamp((time - incoming.start) / incoming.trans);
+  return item === incoming ? mix : 1 - mix;
+}
+
 export function audioGain(clip, localTime, length) {
   const remaining = length - localTime;
   return (clip.volume ?? 1) * volumeAt(clip.volumeKeys, (clip.in || 0) + localTime * (clip.speed || 1))
