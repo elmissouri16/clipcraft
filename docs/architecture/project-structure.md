@@ -159,8 +159,13 @@ See [reorganization validation](../history/architecture/reorganization-validatio
 before/after test baseline and real-app checks for this layout change.
 
 
+UI tests stay off the screen. `tests/smoke/quietWindow.cjs` makes every test window
+fully transparent, muted and click-through, and keeps the keyboard with the app in
+use. Pages still render and believe they have focus. Set `FVE_SMOKE_VISIBLE=1` to
+watch a run.
+
 The plugin panel/storage/action UI runners default to quiet tests: isolated hidden
-windows, no foreground activation on macOS, and non-focusable editor windows.
+windows and non-focusable editor windows.
 `FVE_SMOKE_QUIET=1` enables this mode for compatible smoke workflows. Functional
 DOM/preload/IPC/worker checks still run in Electron. The panel runner explicitly
 skips native Tab/Shift-Tab host-focus assertions in quiet mode; hidden child-view
