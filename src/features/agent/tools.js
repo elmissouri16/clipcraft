@@ -595,6 +595,7 @@ export function createToolRunner(ctx) {
     operation?.actions.push(action);
     if (operation) { operation.wrote = true; operation.followed = followedContent(before, candidate, action, operation.followed); }
     ctx.dispatch(planned.action);
+    return candidate;
   };
   const addProbed = result => {
     if (ctx.isCanceled?.()) throw new Error('Editing stopped.');
@@ -1372,9 +1373,10 @@ export function createToolRunner(ctx) {
       const plan = retimeVideoClip(project(), clip_id, sp);
       if (plan.error) return { error: plan.error };
       if (plan.project === project()) return after({ clip_length_sec: r2(clipLen(f.clip)), note: 'The clip already has this speed.' });
-      dispatch({ type: 'retimeVideo', id: clip_id, speed: sp });
+      // Compared with what dispatch planned: it also keeps the ending covered, which the bare retime does not know.
+      const planned = dispatch({ type: 'retimeVideo', id: clip_id, speed: sp });
       await ctx.settle();
-      if (projectRevision(project()) !== projectRevision(plan.project)) return { error: 'The speed edit did not reach its planned timeline mapping.' };
+      if (projectRevision(project()) !== projectRevision(planned)) return { error: 'The speed edit did not reach its planned timeline mapping.' };
       return after({ clip_length_sec: r2(clipLen({ ...f.clip, speed: sp })), time_map: plan.time_map });
     },
 
@@ -1429,9 +1431,9 @@ export function createToolRunner(ctx) {
       const transition = type === 'none' ? null : { type, duration: Math.min(2, Math.max(0.2, Number(duration_sec) || 0.5)) };
       const plan = retimeTransition(project(), clip_id, transition);
       if (plan.error) return { error: plan.error };
-      dispatch({ type: 'retimeTransition', id: clip_id, transition });
+      const planned = dispatch({ type: 'retimeTransition', id: clip_id, transition });
       await ctx.settle();
-      if (projectRevision(project()) !== projectRevision(plan.project)) return { error: 'The transition edit did not reach its planned timeline mapping.' };
+      if (projectRevision(project()) !== projectRevision(planned)) return { error: 'The transition edit did not reach its planned timeline mapping.' };
       return after({ time_map: plan.time_map, note: 'Speech and free-track cues follow the mapped timeline clock; detached audio stays with its picture.' });
     },
 
@@ -2050,7 +2052,8 @@ export function createToolRunner(ctx) {
         if (errors.length) result = { ...result, error: errors.join(' ') };
       }
       const validation = changed ? active.validation.get(now) || validateAgentProject(now) : null;
-      const issues = validation ? newValidationIssues(active.validation.get(before) || validateAgentProject(before), validation, now) : [];
+      // Undo returns to a state that already existed; what was wrong with it then is not this step's doing.
+      const issues = validation && name !== 'undo' ? newValidationIssues(active.validation.get(before) || validateAgentProject(before), validation, now) : [];
       if (issues.length) result = { ...result, error: `Edit validation failed: ${issues.join(' ')}` };
       return { ...result, ok: !result.error, changed, status: result.error ? 'blocked' : changed ? 'applied' : 'unchanged', before_revision: revision, revision: nextRevision,
         ...(changed && !ctx.simulating ? { changes: timelineChanges(before, now) } : {}), ...(validation ? { validation } : {}) };

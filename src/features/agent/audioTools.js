@@ -21,6 +21,7 @@ const finite = value => typeof value === 'number' && Number.isFinite(value);
 const range = (value, min, max, name) => { if (!finite(value) || value < min || value > max) throw Error(`${name} must be from ${min} to ${max}.`);return value; };
 export function createAudioTools({ project, dispatch, after, findClip, api, requestId }) {
   const sound = id => {
+    if (!id) throw Error('Give the clip_id of a clip with sound. Call get_project to see the ids.');
     const f = findClip(id), p = project(), m = f && p.media.find(m => m.id === f.clip.mediaId);
     if (!f || !['video', 'overlay', 'audio'].includes(f.track) || f.clip.gap || !m || m.type === 'image' || !(m.hasAudio || m.type === 'audio')) throw Error(`Clip ${id} has no source audio.`);
     return { ...f, start: f.track === 'video' ? videoLayout(p.videoClips).find(row => row.clip.id === id).start : f.clip.start };

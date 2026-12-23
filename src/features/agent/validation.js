@@ -108,7 +108,9 @@ export function verifyActionResults(p, actions, before) {
       const total = exportDuration(before), cuts = [...a.ranges].sort((x, y) => x.start - y.start);
       let removed = 0, at = 0;
       for (const r of cuts) { const start = Math.max(0, at, r.start), end = Math.min(total, r.end); if (end > start) removed += end - start; at = Math.max(at, r.end); }
-      if (Math.abs(exportDuration(p) - (total - removed)) > 0.001) errors.push('The range cut did not remove the requested timeline duration.');
+      // An automatic ending that only covered titles or sound shrinks with them, so it may end earlier.
+      const over = exportDuration(p) - (total - removed), covered = before.videoClips.at(-1)?.agentCoverage;
+      if (over > 0.001 || (over < -0.001 && !covered)) errors.push('The range cut did not remove the requested timeline duration.');
     }
     if (a.type === 'moveVideo' && p.videoClips[Math.min(a.toIndex, p.videoClips.length - 1)]?.id !== a.id) errors.push(`Clip ${a.id} did not reach the requested order.`);
     if (a.type === 'styleCaptions') for (const c of p.textClips.filter(c => c.caption)) for (const [key, value] of Object.entries(a.patch)) if (!equal(c[key], value)) errors.push(`Caption ${c.id}: ${key} did not reach the requested value.`);

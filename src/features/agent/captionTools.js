@@ -37,6 +37,7 @@ export function captionsToSrt(cues) {
 export function createCaptionTools(env) {
   const { project, dispatch, after, findClip, api } = env;
   const caption = id => {
+    if (!id) throw Error('Give the clip_id of a caption cue. Call get_project to see the ids.');
     const found = findClip(id);
     if (!found || found.track !== 'text' || !found.clip.caption) throw Error(`No caption cue with id ${id}.`);
     if (isLayerLocked(project(), 'text', layerOf(found.clip))) throw Error('The caption layer is locked.');
