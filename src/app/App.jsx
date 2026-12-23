@@ -21,6 +21,8 @@ import {refreshPluginEffects,subscribePluginEffects,pluginEffectsRevision,assert
 import { useMemo, useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { captureAnnotationContext, createTimelineAttachment } from '../features/agent/timelineContext.js';
 import { recentEntryFor } from './recents.js';
+import { UNNAMED, projectNameFromFile } from './projectName.js';
+import { entranceEnd } from '../features/text/style.js';
 import { LAYERED, LINK_FILE_SLACK, IMAGE_DEFAULT, openLayer, canRelinkMedia, canvasFor, clipLocked, clipLayer, emptyProject, exportDuration, findClipIn, findLinkPartner, linkPairBatch, freeLen, historyReducer, isLayerLocked, layerCount, layerFree, layerName, layerOf, levelCopyState, lockedMediaUse, reverseSourceUsed, stabilizeSourceUsed, markerNear, normalizeProject, parseEffectKey, pickAttributes, playheadTrimTarget, preparePlayheadTrim, prepareProjectAction, projectDuration, renderable, setPlaybackQuality, toFileUrl, uid, videoClipAt, videoLayout } from "../state/store.js";
 import HomeScreen, { PRESETS } from './components/HomeScreen.jsx';
 import { ExternalAgentApproval, ExternalAgentBadge } from './components/ExternalAgent.jsx';
@@ -908,10 +910,9 @@ export default function App() {
     setSelection({ track: 'overlay', id: clipId });
   };
 
-  // Sequence check: placing a video/photo on the main track whose resolution, aspect ratio or
-  // frame rate differs from the project sequence asks first (SequenceDialog); project settings
-  // are never changed silently on these paths. The first clip of a project whose format was not
-  // locked still sets the canvas through canvasFor, as before.
+  // The first video placed on the main track asks when its shape or frame rate differs from the
+  // project's (SequenceDialog); project settings are never changed silently on these paths. The first
+  // clip of a project whose format was not chosen still sets the canvas through canvasFor, as before.
   const guardAdd = (media, proceed) => {
     const p = projectRef.current;
     const mismatch = shouldAskSequence(p, media) && mismatchFor(p, media);
@@ -1069,9 +1070,11 @@ export default function App() {
   };
 
   const addText = (patch = {}) => {
-    const clipId = uid();
-    dispatch({ type: 'addText', clipId, at: readTime(), patch });
+    const clipId = uid(), at = readTime();
+    dispatch({ type: 'addText', clipId, at, patch: { text: t('text.your_text'), ...patch } });
     setSelection({ track: 'text', id: clipId });
+    // A title fades or slides in from nothing: stop where it is fully drawn, or it looks like nothing was added.
+    if (!playing) seek(at + entranceEnd({ duration: 3, ...patch }, projectRef.current.fps));
   };
 
   // "Add text" from an effect's panel: a text clip spanning exactly the clip / effect range
@@ -1079,8 +1082,10 @@ export default function App() {
   // and selection flow as the Text tab — no parallel text path.
   const addTextOver = (start, duration) => {
     const clipId = uid();
-    dispatch({ type: 'addText', clipId, at: start, patch: { duration } });
+    dispatch({ type: 'addText', clipId, at: start, patch: { text: t('text.your_text'), duration } });
     setSelection({ track: 'text', id: clipId });
+    const shown = start + entranceEnd({ duration }, projectRef.current.fps);
+    if (!playing && (readTime() < shown || readTime() >= start + duration)) seek(shown);
   };
 
   // Contextual timeline tools (reference pattern): Detach audio and Link / Unlink appear
@@ -1939,6 +1944,8 @@ export default function App() {
     if(!target)return false;if(target.error)throw Error(target.error);
     if(loadVersionRef.current!==epoch||autosave.current!==a)return false;
     await guard();
+    // A project nobody named takes the name typed in the save dialog, so Home does not fill up with "Untitled".
+    if((!previousFile||saveAs)&&projectRef.current.name===UNNAMED){const name=projectNameFromFile(target);if(name&&name!==UNNAMED)flushSync(()=>dispatch({type:'setProject',patch:{name},transient:true}));}
     p=await extensionHost.before('save',{source:projectRef.current,destination:{path:target,saveAs},authorizeCommit,...(authorizeCommit?{}:{onFailure:askWithoutExtension('save')})});await guard(p);
     clearTimeout(a.fileTimer);a.fileTimer = null;
     const { doc, chat } = await serializeProjectParts(p);
@@ -2054,7 +2061,7 @@ export default function App() {
     setTime(0);
     setScreen('editor');
   };
-  const startNewProject = async (preset, fps, name = 'Untitled', guard,options={}) => {
+  const startNewProject = async (preset, fps, name = UNNAMED, guard,options={}) => {
     const p = {
       ...emptyProject(), followMain: followMainPreferred(), name, ratio: preset.ratio,
       ...sizeFor(preset.ratio, preset.short), resolution: preset.short, fps, ratioLocked: true,
@@ -2510,7 +2517,7 @@ export default function App() {
     try { await graphicEdits.flush(); } catch (error) { return showAlert(error.message); }
     await graphicRestore.current;
     const source=projectRef.current,project=renderable(source);
-    if (!project.videoClips.length) return showAlert(t('app.add_a_video_or_photo_before_exporting'));
+    if (!project.videoClips.length) return showAlert(t(project.audioClips.length ? 'app.add_a_picture_or_export_audio' : 'app.add_a_video_or_photo_before_exporting'));
     setPlaying(false);
     let caps = { libx265: true };
     try { caps = await window.api.exportCaps(); } catch { /* the bundled build has libx265 */ }

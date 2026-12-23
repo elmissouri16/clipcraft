@@ -35,6 +35,13 @@ export const TEXT_DEFAULTS = {
 const NESTED = ['stroke', 'shadow', 'bg', 'highlight', 'animIn', 'animOut', 'animLoop'];
 const LEGACY_ANIM = { fade: 'fade', pop: 'pop', slideup: 'slideUp', none: 'none' };
 // Merges a clip with the defaults and upgrades text clips saved by older versions.
+// Seconds from a title's start until its entrance animation has finished, on a whole frame.
+export function entranceEnd(clip, fps = 30) {
+  const { animIn } = resolveStyle(clip);
+  if (!animIn.id || animIn.id === 'none' || !(animIn.dur > 0)) return 0;
+  return Math.ceil(Math.min(animIn.dur, (clip.duration || 3) / 2) * fps - 1e-6) / fps;
+}
+
 export function resolveStyle(clip) {
   const s = { ...TEXT_DEFAULTS, ...clip };
   if (clip.stroke === undefined && clip.outline !== undefined) {
