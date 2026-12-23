@@ -91,8 +91,11 @@ async function cachedFiles(directory) {
   return files.sort((a, b) => a.used - b.used);
 }
 
+// Each bundled source is a process of its own, started by the first use of the online library.
+const REST_MS = 5 * 60 * 1000;
+
 class MediaSources {
-  constructor(manager, directory, probe, {cacheLimit = CACHE_LIMIT, idleMs = 30000} = {}) {
+  constructor(manager, directory, probe, {cacheLimit = CACHE_LIMIT, idleMs = 30000, restMs = REST_MS} = {}) {
     this.manager = manager;
     this.directory = directory;
     this.probe = probe;
@@ -102,6 +105,38 @@ class MediaSources {
     this.pruning = new Map();
     this.shown = new Set();
     this.playing = [];
+    this.restMs = restMs;
+    this.uses = 0;
+    for (const name of ['catalog', 'search', 'preview', 'source', 'download']) {
+      const run = this[name].bind(this);
+      this[name] = (...args) => this.use(() => run(...args));
+    }
+  }
+  // Runs one request, then lets the sources rest once none has come for a while.
+  async use(run) {
+    clearTimeout(this.idleTimer);
+    this.uses++;
+    try {
+      await this.resting;
+      return await run();
+    } finally {
+      if (!--this.uses) {
+        this.idleTimer = setTimeout(() => this.rest(), this.restMs);
+        this.idleTimer.unref?.();
+      }
+    }
+  }
+  // Only sources shipped with the app, and only while they do nothing: an extension the user added may
+  // have other work. suspend:false keeps them enabled, so the next request starts them again.
+  rest() {
+    const runtime = this.manager.extensions;
+    const idle = [...(this.manager.bundledMediaKeys?.keys() || [])].filter(key => {
+      const job = runtime.active.get(key);
+      return job?.state === 'running' && !job.jobs.size && ![...runtime.pending.values()].some(request => request.job === job);
+    });
+    if (!idle.length) return;
+    this.rested = Date.now();
+    this.resting = Promise.allSettled(idle.map(key => runtime.stop(key, {suspend:false}))).then(() => { this.resting = null; this.rested = Date.now(); });
   }
   // A media call may take as long as it keeps working. Silence ends the call, not the source.
   async call(entry, method, input, {signal, timeoutMs = CALL_MS} = {}) {
@@ -144,10 +179,12 @@ class MediaSources {
     return extensions.ui.list().filter(usable);
   }
   async catalog() {
+    // An open library panel asks again when a source stops. That must not start the sources that just went to rest.
+    if (this.known && this.rested && Date.now() - this.rested < 2000) return this.known;
     const entries = await this.entries();
     const results = await Promise.allSettled(entries.map(async entry => description(entry,
       await this.call(entry, 'describe', {}, {timeoutMs:10000}))));
-    return results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    return this.known = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
   }
   async entry(id) {
     if (!short(id)) throw Error('Choose an enabled media source.');
