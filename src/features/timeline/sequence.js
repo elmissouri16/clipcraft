@@ -1,4 +1,4 @@
-// Project-sequence compatibility — pure module, no imports (tested in plain Node).
+// Project-sequence compatibility (tested in plain Node).
 //
 // When media is placed on the main track, its resolution / aspect ratio / frame rate are
 // compared with the project sequence. A mismatch is reported (never silently applied):
@@ -24,6 +24,16 @@ export function mismatchFor(project, media) {
   if (video.fps && proj.fps && Math.abs(video.fps - proj.fps) > 0.5) fields.push('fps');
   if (!fields.length) return null;
   return { video, project: proj, fields };
+}
+
+// Whether placing this media on Main is worth a question. Only the first video of a project whose format
+// was chosen, and only when its shape or its frame rate differs: a photo, or the same shape in another
+// size, simply fits, and once a video is there the format has been decided.
+export function shouldAskSequence(project, media) {
+  if (media?.type !== 'video' || !project?.ratioLocked) return false;
+  const videos = new Set((project.media || []).filter((m) => m.type === 'video').map((m) => m.id));
+  if ((project.videoClips || []).some((c) => !c.gap && videos.has(c.mediaId))) return false;
+  return !!mismatchFor(project, media)?.fields.some((field) => field !== 'resolution');
 }
 
 // The setProject patch that adopts a clip's shape as the project sequence: its ratio, the

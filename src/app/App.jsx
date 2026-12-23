@@ -27,7 +27,7 @@ import { ExternalAgentApproval, ExternalAgentBadge } from './components/External
 import { useExternalAgent } from './useExternalAgent.js';
 import { createExtensionEditorTools } from '../features/plugins/extensionEditorTools.js';
 import SequenceDialog from "../features/timeline/components/SequenceDialog.jsx";
-import { mismatchFor, sequencePatchFor } from "../features/timeline/sequence.js";
+import { mismatchFor, sequencePatchFor, shouldAskSequence } from "../features/timeline/sequence.js";
 import { clipMediaReferences } from '../../shared/clipMediaReferences.mjs';
 import { outerProcessing, reverseUpdates, unreverseUpdates } from "../features/timeline/reverse.js";
 import { sizeFor } from "../features/effects/effects.js";
@@ -676,7 +676,8 @@ export default function App() {
   const addItems = (items, agentToken) => {
     const ok = items.filter((i) => !i.error).map((i) => ({ ...i, id: uid() }));
     const bad = items.filter((i) => i.error);
-    if (bad.length) showAlert(t('app.could_not_import_list', { list: bad.map((b) => t('app.name_and_error', { name: b.name, error: b.error })).join('\n') }));
+    if (bad.length) showAlert(t('app.could_not_import_list', { list: bad.map((b) => t('app.name_and_error', { name: b.name, error: b.error })).join('\n') })
+      + (ok.length ? '\n\n' + t('app.other_files_added') : ''));
     if (ok.length) dispatch({ type: 'addMedia', items: ok, ...(agentToken ? { agentToken } : {}) });
     return ok;
   };
@@ -750,9 +751,9 @@ export default function App() {
     const probed = await window.api.probeFiles(files);
     if (!still()) return;
     const items = addItems(probed);
-    // One sequence question per drop, for the first picture/video in it (overlay drops are exempt).
-    const firstPic = info.lane === 'overlay' ? null : items.find((m) => m.type === 'video' || m.type === 'image');
-    guardAdd(firstPic, () => {
+    // One format question per drop, for the first video in it (overlay drops are exempt).
+    const firstVideo = info.lane === 'overlay' ? null : items.find((m) => m.type === 'video');
+    guardAdd(firstVideo, () => {
       let index = info.index;
       let at = info.time;
       items.forEach((m) => {
@@ -913,13 +914,8 @@ export default function App() {
   // locked still sets the canvas through canvasFor, as before.
   const guardAdd = (media, proceed) => {
     const p = projectRef.current;
-    if (media && (media.type === 'video' || media.type === 'image')) {
-      const firstClip = !(p.videoClips || []).some((c) => !c.gap);
-      if (!(firstClip && !p.ratioLocked)) {
-        const mm = mismatchFor(p, media);
-        if (mm) { setSeqAsk({ media, mismatch: mm, proceed, still: projectStamp() }); return; }
-      }
-    }
+    const mismatch = shouldAskSequence(p, media) && mismatchFor(p, media);
+    if (mismatch) { setSeqAsk({ media, mismatch, proceed, still: projectStamp() }); return; }
     proceed();
   };
   const resolveSeq = (change) => {
@@ -3232,7 +3228,7 @@ export default function App() {
       {aboutOpen && <AboutDialog onClose={() => { setAboutOpen(false); if (aboutOpen === 'settings') setSettingsOpen(true); }} />}
       {closeAsk && <CloseDialog name={closeAsk.name} failed={closeAsk.failed} onChoice={closeAsk.resolve} />}
       {seqAsk && <SequenceDialog media={seqAsk.media} mismatch={seqAsk.mismatch}
-        onChangeSettings={() => resolveSeq(true)} onKeepSettings={() => resolveSeq(false)} />}
+        onChangeSettings={() => resolveSeq(true)} onKeepSettings={() => resolveSeq(false)} onCancel={() => setSeqAsk(null)} />}
       {extensionHost.preview&&<ExtensionMediaPreview preview={extensionHost.preview} onClose={extensionHost.closePreview} onInsert={extensionHost.insertPreview}/>}
       {settingsOpen && <SettingsDialog onAuthorExport={startAuthorExport} project={project} onReplaceDependency={replacePackDependency} onApplyPack={screen==='editor'?applyPackContent:undefined} initialSection={typeof settingsOpen === 'string' ? settingsOpen : 'ai'} onClose={() => { setSettingsOpen(false); setSettingsVersion((v) => v + 1); }}
         onAbout={() => setAboutOpen('settings')}

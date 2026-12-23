@@ -283,7 +283,9 @@ async function probeAll(files) {
       const info = await probe(file);
       items.push({ path: file, name: path.basename(file), ...info });
     } catch (e) {
-      items.push({ path: file, name: path.basename(file), error: e.message });
+      const reason = require('./media/importErrors.cjs').importErrorKey(e);
+      if (reason) console.warn('Import refused:', path.basename(file), e.message);
+      items.push({ path: file, name: path.basename(file), error: reason ? i18n.t(reason) : e.message });
     }
   }
   queueVisuals(items.filter((i) => !i.error));
@@ -486,10 +488,12 @@ ipcMain.handle('media:locate', async (_e, oldPath, others) => {
   return { path: chosen, moved, metadata };
 });
 
-// Files dropped from Explorer.
-ipcMain.handle('media:probe', (_e, files) => {
+// Files dropped from the file manager. A file of another kind is answered too: a drop that does nothing looks broken.
+ipcMain.handle('media:probe', async (_e, files) => {
   const ok = [...VIDEO_EXT, ...AUDIO_EXT, ...IMAGE_EXT];
-  return probeAll(files.filter((f) => ok.includes(path.extname(f).slice(1).toLowerCase())));
+  const readable = (f) => ok.includes(path.extname(f).slice(1).toLowerCase());
+  return [...await probeAll(files.filter(readable)),
+    ...files.filter((f) => !readable(f)).map((f) => ({ path: f, name: path.basename(f), error: i18n.t('main.import_not_media') }))];
 });
 
 // Voice-over recorded in the UI (MediaRecorder webm) -> m4a in the user data folder.
