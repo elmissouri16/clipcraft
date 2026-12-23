@@ -822,35 +822,43 @@ export default function Timeline({
     el.scrollLeft = Math.max(0, a.t * pps - a.x);
   }, [pps]);
 
-  // The playhead is painted from the shared playback clock on rAF, straight to the DOM:
-  // it glides at display rate (interpolated from the media anchor) even when React renders
-  // drop frames, and its x comes from the same playheadX mapping as the ruler and clips.
-  // While playing it also keeps itself in view (followScrollTarget never fights a manual
-  // scroll that keeps the playhead visible).
-  useEffect(() => {
-    let raf = 0;
-    const loop = () => {
-      raf = requestAnimationFrame(loop);
+  // The playhead is painted from the shared playback clock, straight to the DOM: while playing on
+  // every rAF, so it glides at display rate (interpolated from the media anchor) even when React
+  // renders drop frames; paused, once per seek, zoom or scroll, so an idle editor runs no frame
+  // loop. Its x comes from the same playheadX mapping as the ruler and clips. While playing it
+  // also keeps itself in view (followScrollTarget never fights a manual scroll that keeps the
+  // playhead visible).
+  useLayoutEffect(() => {
+    const paint = () => {
       const el = playheadRef.current;
       const sc = scrollRef.current;
       if (!el) return;
       const c = clockRef?.current;
-      const t = c?.playing ? interpolateTime(c.time, c.stamp, performance.now(), c.rate || 1) : timeRef.current;
+      // Just paused, the clock still holds the position the player is about to settle on.
+      const t = !c?.playing ? timeRef.current : playing ? interpolateTime(c.time, c.stamp, performance.now(), c.rate || 1) : c.time;
       const x = playheadX(t, ppsRef.current, HEADER);
       el.style.transform = `translateX(${x}px)`;
       // Scrolled past the playhead: it must not show through the sticky lane headers.
       el.style.visibility = sc && x < sc.scrollLeft + HEADER ? 'hidden' : '';
-      if (c?.playing && sc) {
+      if (playing && c?.playing && sc) {
         const target = followScrollTarget(x, sc.scrollLeft, sc.clientWidth, HEADER);
         // This loop already runs at display rate. Starting a new smooth-scroll
         // animation each frame makes follow lag and continue moving after Pause.
         if (target !== null && Math.abs(target - sc.scrollLeft) > 2) sc.scrollLeft = target;
       }
     };
+    paint();
+    if (!playing) {
+      const sc = scrollRef.current;
+      sc?.addEventListener('scroll', paint, { passive: true });
+      return () => sc?.removeEventListener('scroll', paint);
+    }
+    let raf = 0;
+    const loop = () => { raf = requestAnimationFrame(loop); paint(); };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [playing, pausedTime, pps]);
 
   // Mouse wheel: Ctrl + wheel (or a touchpad pinch) zooms around the mouse, Shift + wheel scrolls
   // left / right. A plain wheel keeps scrolling the tracks up and down.
