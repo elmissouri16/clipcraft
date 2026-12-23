@@ -2,6 +2,7 @@
 // newline-delimited JSON-RPC, and exposes initialize / tools/list / tools/call. Deliberately
 // free of Electron imports so it can be unit-tested in plain node (tests/unit/agents/test-mcp.mjs).
 const { spawn } = require('child_process');
+const { createHash } = require('node:crypto');
 const { abortable, checkAbort, abortError } = require("../system/cancel.cjs");
 const { launchSpec, stopProcessTree } = require('../system/windowsCommands.cjs');
 
@@ -29,10 +30,12 @@ function validResult(method, result) {
 }
 
 class McpClient {
-  // platform: for tests only (how a Windows launch is built).
-  constructor(server, { timeoutMs = 20000, platform = process.platform } = {}) {
+  // timeoutMs: starting and listing tools, which should be quick. callTimeoutMs: a tool doing real work (a
+  // render, a download); Stop cancels it at any time. platform: for tests only (how a Windows launch is built).
+  constructor(server, { timeoutMs = 20000, callTimeoutMs = 5 * 60 * 1000, platform = process.platform } = {}) {
     this.server = server; // { name, command, args }
     this.timeoutMs = timeoutMs;
+    this.callTimeoutMs = callTimeoutMs;
     this.platform = platform;
     this.proc = null;
     this.buffer = null;
@@ -104,8 +107,13 @@ class McpClient {
       if (!line) continue;
       let msg;
       try { msg = JSON.parse(line); } catch { continue; } // Some servers write diagnostics to stdout.
-      // Messages without a matching call (such as notifications) have no pending result.
-      const pending = record(msg) && !Object.hasOwn(msg, 'method') ? this.pending.get(msg.id) : null;
+      if (record(msg) && Object.hasOwn(msg, 'method')) {
+        // A server may ping during a long call and give up without an answer. Notifications need none.
+        if (msg.id !== undefined && msg.id !== null) this.answer(msg);
+        continue;
+      }
+      // Messages without a matching call have no pending result.
+      const pending = record(msg) ? this.pending.get(msg.id) : null;
       if (!pending) continue;
       const success = Object.hasOwn(msg, 'result');
       const hasError = Object.hasOwn(msg, 'error');
@@ -130,6 +138,11 @@ class McpClient {
     this.proc.stdin.write(`${JSON.stringify(obj)}\n`);
   }
 
+  // ClipCraft offers servers nothing to call, but the protocol wants every request answered.
+  answer({ id, method }) {
+    try { this.send({ jsonrpc: '2.0', id, ...(method === 'ping' ? { result: {} } : { error: { code: -32601, message: 'Method not found' } }) }); } catch { /* the server is gone */ }
+  }
+
   request(method, params, { signal } = {}) {
     checkAbort(signal);
     const id = this.nextId++;
@@ -141,7 +154,7 @@ class McpClient {
         cleanup(); reject(error);
       };
       const abort = () => cancel(abortError());
-      const timer = setTimeout(() => cancel(new McpError(`The MCP server "${this.server.name}" did not answer "${method}" in time.`)), this.timeoutMs);
+      const timer = setTimeout(() => cancel(new McpError(`The MCP server "${this.server.name}" did not answer "${method}" in time.`)), method === 'tools/call' ? this.callTimeoutMs : this.timeoutMs);
       this.pending.set(id, {
         method,
         resolve: value => { cleanup(); resolve(value); },
@@ -181,7 +194,8 @@ class McpClient {
     this.buffer = null;
     this.bufferedBytes = 0;
     // The whole tree: on Windows the direct child is cmd.exe or an npx shim, the server runs below it.
-    if (terminate && child && child.exitCode == null && child.signalCode == null) {
+    // A command that could not start has no pid, and killing it before Node reports that would signal ClipCraft itself.
+    if (terminate && child?.pid && child.exitCode == null && child.signalCode == null) {
       stopProcessTree(child, { platform: this.platform });
     }
     this.failAll(error);
@@ -210,42 +224,62 @@ function createRegistry(getServers) {
   };
   const sanitize = (name) => String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'server';
 
+  const run = async (server, tool, args, signal) => {
+    const res = await clientFor(server).callTool(tool, args, { signal });
+    const text = (res?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+    const typed = res?.structuredContent !== undefined || (res?.content || []).some(block => block.type !== 'text');
+    return { result: typed ? res : text || res || {} };
+  };
+  const routes = new Map(); // declared name -> { key, tool }
+  // AI services take letters, digits, _ and - up to 64 characters, each name once, and refuse the whole request
+  // otherwise. A name outside that is shortened and told apart by a hash that stays the same between requests.
+  const declaredName = (server, tool, used) => {
+    const name = `mcp_${sanitize(server.name)}_${tool.name}`;
+    if (/^[A-Za-z0-9_-]{1,64}$/.test(name) && !used.has(name)) return name;
+    return `${name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 55)}_${createHash('sha256').update(JSON.stringify([keyOf(server), tool.name])).digest('hex').slice(0, 8)}`;
+  };
+
   return {
-    // Gemini-format tool declarations for every configured server, named mcp_<server>_<tool>.
+    // Gemini-format tool declarations for every configured server, named mcp_<server>_<tool>. The servers are asked
+    // at the same time, so a slow or broken one does not hold up the rest; the order stays that of Settings.
     async declarations({ signal } = {}) {
+      checkAbort(signal);
       const decls = [];
       const problems = [];
-      for (const server of prune()) {
-        try {
-          checkAbort(signal);
-          const tools = await clientFor(server).listTools({ signal });
-          for (const tool of tools) {
-            decls.push({
-              name: `mcp_${sanitize(server.name)}_${tool.name}`,
-              description: `[MCP: ${server.name}] ${tool.description}`.trim(),
-              parameters: tool.inputSchema,
-              _mcp: { server: server.name, tool: tool.name },
-            });
-          }
-        } catch (e) {
-          if (signal?.aborted) throw abortError();
-          problems.push({ server: server.name, error: e.message });
+      const used = new Set();
+      const servers = prune().slice();
+      const lists = await Promise.all(servers.map(async server => {
+        try { return { tools: await clientFor(server).listTools({ signal }) }; } catch (e) { return { error: e }; }
+      }));
+      checkAbort(signal);
+      servers.forEach((server, i) => {
+        if (lists[i].error) { problems.push({ server: server.name, error: lists[i].error.message }); return; }
+        for (const tool of lists[i].tools) {
+          const name = declaredName(server, tool, used);
+          if (used.has(name)) continue; // the same server saved twice
+          used.add(name);
+          routes.set(name, { key: keyOf(server), tool: tool.name });
+          decls.push({
+            name,
+            description: `[MCP: ${server.name}] ${tool.description}`.trim(),
+            parameters: tool.inputSchema,
+            _mcp: { server: server.name, tool: tool.name },
+          });
         }
-      }
+      });
       return { decls, problems };
     },
-    // Routes an mcp_<server>_<tool> call to its server.
+    // Routes a declared name to its server, or mcp_<server>_<tool> when the name was not declared in this session.
     async call(prefixedName, args, { signal } = {}) {
       checkAbort(signal);
-      const servers = prune().slice().sort((a, b) => sanitize(b.name).length - sanitize(a.name).length);
+      const configured = prune(), route = routes.get(prefixedName);
+      const owner = route && configured.find(server => keyOf(server) === route.key);
+      if (owner) return run(owner, route.tool, args, signal);
+      const servers = configured.slice().sort((a, b) => sanitize(b.name).length - sanitize(a.name).length);
       for (const server of servers) {
         const prefix = `mcp_${sanitize(server.name)}_`;
         if (prefixedName.startsWith(prefix)) {
-          const tool = prefixedName.slice(prefix.length);
-          const res = await clientFor(server).callTool(tool, args, { signal });
-          const text = (res?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
-          const typed = res?.structuredContent !== undefined || (res?.content || []).some(block => block.type !== 'text');
-          return { result: typed ? res : text || res || {} };
+          return run(server, prefixedName.slice(prefix.length), args, signal);
         }
       }
       throw new McpError(`No MCP server matches the tool "${prefixedName}".`);
