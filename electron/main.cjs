@@ -26,7 +26,7 @@ app.on('second-instance', () => {
 });
 const quietSmoke=!!process.env.FVE_SMOKE&&process.env.FVE_SMOKE_QUIET==='1';
 // UI tests keep every window off the screen and leave the keyboard with the app in use.
-if (process.env.FVE_SMOKE && process.env.FVE_SMOKE_VISIBLE !== '1') require('../tests/smoke/quietWindow.cjs');
+if (process.env.FVE_SMOKE) { if (process.env.FVE_SMOKE_VISIBLE !== '1') require('../tests/smoke/quietWindow.cjs'); }
 // Keep the Windows driver workaround; macOS/Linux use Chromium's normal decode
 // policy. FVE_GPU_VIDEO=0/1 explicitly disables/allows GPU video on any platform.
 if (require('./system/videoPolicy.cjs').disableGpuVideo()) app.commandLine.appendSwitch('disable-accelerated-video-decode');

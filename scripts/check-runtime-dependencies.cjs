@@ -40,9 +40,9 @@ function runtimeDependencyProblems(root){
    if(specifier?.startsWith('.')){
     const candidates=extensions.map(ext=>path.resolve(path.dirname(file),specifier.split(/[?#]/)[0]+ext));
     const target=candidates.find(f=>fs.existsSync(f)&&fs.statSync(f).isFile()),relative=target&&slash(path.relative(root,target));
-    // The known smoke dispatcher is intentionally absent from production. This
-    // exception requires its exact path, caller and positive environment guard.
-    const smokeOnly=smoke&&name==='electron/main.cjs'&&relative==='tests/smoke/index.cjs';
+    // The smoke dispatcher and its window helper are intentionally absent from production. This
+    // exception requires their exact paths, caller and positive environment guard.
+    const smokeOnly=smoke&&name==='electron/main.cjs'&&['tests/smoke/index.cjs','tests/smoke/quietWindow.cjs'].includes(relative);
     if(!smokeOnly&&(!target||relative.startsWith('../')||!shipped(relative)))problems.push(`${name}:${node.loc.start.line}: ${specifier} ${target?'is excluded from build.files':'does not resolve'}`);
    }
    for(const [key,value] of Object.entries(node)){if(['loc','start','end'].includes(key))continue;if(Array.isArray(value))value.forEach(item=>visit(item,smoke));else if(value&&typeof value==='object')visit(value,smoke);}
