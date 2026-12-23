@@ -8,6 +8,7 @@
 // Pure module: the caller passes `fetch` (Electron's net.fetch in the app, a stub in tests).
 const fs = require('fs');
 const path = require('path');
+const {networkError, readJson} = require('./net.cjs');
 
 // Dev/test override (same pattern as CLIPCRAFT_PACK_URL / CLIPCRAFT_UPDATE_URL): point the
 // client at a local fixture server. Localhost is trusted only while the override is set.
@@ -43,7 +44,7 @@ async function fetchRetry(fetchImpl, url, opts) {
       res = await fetchImpl(url, opts);
     } catch (e) {
       if (e.name === 'AbortError' || opts.signal?.aborted) throw e;
-      if (attempt === MAX_ATTEMPTS) throw new Error('No internet connection.');
+      if (attempt === MAX_ATTEMPTS || e.messageKey === 'stock.source_stalled') throw networkError(e, 'Soundza');
       await sleep(1200 * attempt, undefined, {signal:opts.signal});
       continue;
     }
@@ -117,7 +118,7 @@ async function search(fetchImpl, key, { q = '', goodFor = '', category = '', sty
     signal, headers: { Accept: 'application/json', Authorization: `Bearer ${key}`, 'User-Agent': 'ClipCraft' },
   });
   if (!res.ok) throw await apiError(res);
-  const d = await res.json().catch(() => null);
+  const d = await readJson(res, 'Soundza');
   if (!d || !Array.isArray(d.sounds)) throw new Error('Soundza sent an answer ClipCraft could not read.');
   const results = d.sounds.filter((s) => s && s.id && /^[\w-]{1,100}$/.test(String(s.id))).map(mapSound);
   const p = Number(params.get('page'));

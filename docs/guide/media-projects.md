@@ -41,7 +41,7 @@ Open **Stock** in Media for photos and videos, or the **Online** view in **Audio
 
 | Source | Content | Account |
 | --- | --- | --- |
-| Openverse | Photos, music and sound effects. CC0 by default, or include credit-required CC BY media. | None |
+| Openverse | Photos, music and sound effects. CC0 by default, or include credit-required CC BY media. | None. It allows a limited number of free searches each day, so nothing is listed until you search. |
 | Pixabay | Photos and videos under the Pixabay Content License. | API key in **Settings → Plugins** |
 | Soundza | Sound effects and ambience. | API key in **Settings → Plugins** |
 | MyInstants | Meme sounds. Their rights are unknown, so check before you publish. | None |

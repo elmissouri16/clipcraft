@@ -39,6 +39,8 @@ export type MediaSourceKind = 'photo' | 'video' | 'music' | 'sfx' | 'trolls' | '
 export interface MediaSourceDescription {
   kinds: MediaSourceKind[];
   configured?: boolean;
+  /** False when searches are scarce: the browser waits for the user to search instead of listing results on opening. */
+  searchOnOpen?: boolean;
   categories?: Partial<Record<MediaSourceKind, string[]>>;
   attribution?: boolean;
   orientation?: boolean;
@@ -65,12 +67,14 @@ export interface MediaSourceItem {
   [key: string]: JsonValue | undefined;
 }
 export interface MediaSourcePage {results: MediaSourceItem[]; total: number; page: number; pages: number}
+/** The host waits as long as a call shows activity and cancels it after five silent minutes. Call `keepAlive` as data arrives. */
+export interface MediaSourceControl {signal: AbortSignal; keepAlive(): void}
 export type MediaSourceService<T extends MediaSourceItem = MediaSourceItem> = {
   describe(): Promise<MediaSourceDescription>;
-  search(input: MediaSourceSearch, control: {signal: AbortSignal}): Promise<MediaSourcePage>;
-  preview(input: {item:T}, control: {signal: AbortSignal}): Promise<{path:string}>;
-  download(input: {item:T}, control: {signal: AbortSignal}): Promise<{artifact:MediaArtifact; credit:Record<string, string | boolean>}>;
-  source?(input: {item:T}, control: {signal: AbortSignal}): Promise<{url:string}>;
+  search(input: MediaSourceSearch, control: MediaSourceControl): Promise<MediaSourcePage>;
+  preview(input: {item:T}, control: MediaSourceControl): Promise<{path:string}>;
+  download(input: {item:T}, control: MediaSourceControl): Promise<{artifact:MediaArtifact; credit:Record<string, string | boolean>}>;
+  source?(input: {item:T}, control: MediaSourceControl): Promise<{url:string}>;
 };
 export type MediaPlacement = {id:string;documentId?:string;trackId?:string}&(
  {lane:'video';start_sec?:never;index?:number}|

@@ -1,5 +1,8 @@
 const path = require('node:path');
 const client = require('./client.cjs');
+const net = require('./net.cjs');
+
+const request = control => net.request('Openverse', control);
 
 const CHIPS = {
   photo: [
@@ -27,31 +30,27 @@ exports.activate = async function activate(context) {
   const cache = path.join(context.extension.storagePath, 'media-cache');
   await context.services.register('catalog', {
     async describe() {
-      return {kinds:['photo','music','sfx'], configured:true, attribution:true, orientation:true, sourceLinks:true, notice:'openverse', categories:{photo:CHIPS.photo.map(([id]) => id), music:MUSIC_TAGS.map(([id]) => id), sfx:SFX_TAGS.map(([id]) => id)}};
+      return {kinds:['photo','music','sfx'], configured:true, attribution:true, orientation:true, sourceLinks:true, searchOnOpen:false, notice:'openverse', categories:{photo:CHIPS.photo.map(([id]) => id), music:MUSIC_TAGS.map(([id]) => id), sfx:SFX_TAGS.map(([id]) => id)}};
     },
-    async search(input, {signal}) {
+    async search(input, control) {
       const rows = input.kind === 'music' ? MUSIC_TAGS : input.kind === 'sfx' ? SFX_TAGS : CHIPS.photo;
       const preset = rows.find(([id]) => id === input.categoryId)?.[1];
       const term = typeof preset === 'string' ? preset : preset?.q || preset?.category;
-      return client.search(request(signal), {...input, q:[input.q, term].filter(Boolean).join(' ')});
+      return client.search(request(control), {...input, q:[input.q, term].filter(Boolean).join(' ')}, cache);
     },
-    async preview({item}, {signal}) {
-      if (item.kind === 'photo') return {path:await client.thumbnail(request(signal), cache, item.thumb)};
-      const result = await client.download(request(signal), cache, item);
+    async preview({item}, control) {
+      if (item.kind === 'photo') return {path:await client.thumbnail(request(control), cache, item.thumb)};
+      const result = await client.download(request(control), cache, item, {known:true});
       return {path:result.path};
     },
-    async download({item}, {signal}) {
-      const result = await client.download(request(signal), cache, item);
+    async download({item}, control) {
+      const result = await client.download(request(control), cache, item);
       const artifact = await context.media.import({path:result.path, name:result.item.title + path.extname(result.path)});
       return {artifact, credit:result.credit};
     },
-    async source({item}, {signal}) {
-      return {url:(await client.resolve(request(signal), item)).landing};
+    async source({item}, control) {
+      return {url:(await client.resolve(request(control), item, {known:true})).landing};
     },
   });
   await context.ui.registerIntegration({id:'media', title:'Openverse', point:'media.sources', service:'catalog', order:10});
 };
-
-function request(signal) {
-  return (url, options = {}) => fetch(url, {...options, signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal});
-}

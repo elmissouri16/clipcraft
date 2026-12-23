@@ -104,7 +104,14 @@ file under `context.extension.storagePath/media-cache`. `download` uses
 `context.media.import` and returns its verified artifact plus a credit record.
 The editor stores the imported media independently of the extension. Implement
 `source` and declare `sourceLinks` to resolve an original HTTPS attribution page.
-Network requests should honor the service call's abort signal. Register native
+Network requests should honor the service call's abort signal. A call may take as
+long as it needs while it shows progress: call `keepAlive()` from the second
+argument as data arrives. The host cancels a call after five silent minutes and
+keeps the source running. Files in `media-cache` are temporary. The host removes
+the ones unused for longest when the folder passes 512 MiB, so recreate a missing
+file instead of remembering its path. Return `searchOnOpen: false` from `describe`
+when the provider allows few searches, so opening the browser does not spend one.
+Register native
 secret settings for API keys. See the [shipped media source packages](../../electron/bundled-media): Openverse, Pixabay, Soundza and MyInstants are installed automatically, and Poly Haven is a `model` source installed by hand. [Poly Haven](../guide/poly-haven.md)
 
 

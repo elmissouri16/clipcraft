@@ -4321,6 +4321,30 @@
   "plugins.preparing_close": "Preparando el cierre del proyecto…",
   "plugins.notifying_project_hooks": "Ejecutando notificaciones del proyecto…",
   "activity.not_applied_list": "No aplicado: {items}",
+  "stock.source_offline": "No se puede conectar con {name}. Comprueba tu conexión a internet e inténtalo de nuevo.",
+  "stock.source_web_page": "{name} envió una página web en lugar de un resultado. Si esta red pide iniciar sesión, abre tu navegador, inicia sesión e inténtalo de nuevo.",
+  "stock.source_stalled": "{name} dejó de enviar datos. Inténtalo de nuevo.",
+  "stock.source_stopped": "{name} se ha detenido. En Ajustes → Plugins, selecciona {name} y elige «Confiar y activar».",
+  "stock.source_disabled": "Esta fuente multimedia está desactivada o se eliminó. Actívala en Ajustes → Plugins.",
+  "stock.openverse_search_minutes": {
+    "one": "Se agotaron las búsquedas gratuitas de Openverse para tu conexión. Podrás buscar de nuevo en {count} minuto aproximadamente, o usa otra fuente. Las búsquedas que ya hiciste siguen disponibles.",
+    "other": "Se agotaron las búsquedas gratuitas de Openverse para tu conexión. Podrás buscar de nuevo en unos {count} minutos, o usa otra fuente. Las búsquedas que ya hiciste siguen disponibles."
+  },
+  "stock.openverse_search_hours": {
+    "one": "Se agotaron las búsquedas gratuitas de Openverse para tu conexión. Podrás buscar de nuevo en {count} hora aproximadamente, o usa otra fuente. Las búsquedas que ya hiciste siguen disponibles.",
+    "other": "Se agotaron las búsquedas gratuitas de Openverse para tu conexión. Podrás buscar de nuevo en unas {count} horas, o usa otra fuente. Las búsquedas que ya hiciste siguen disponibles."
+  },
+  "stock.openverse_item_minutes": {
+    "one": "Openverse está limitando las solicitudes de tu conexión. Inténtalo de nuevo en {count} minuto aproximadamente, o usa otra fuente.",
+    "other": "Openverse está limitando las solicitudes de tu conexión. Inténtalo de nuevo en unos {count} minutos, o usa otra fuente."
+  },
+  "stock.openverse_item_hours": {
+    "one": "Openverse está limitando las solicitudes de tu conexión. Inténtalo de nuevo en {count} hora aproximadamente, o usa otra fuente.",
+    "other": "Openverse está limitando las solicitudes de tu conexión. Inténtalo de nuevo en unas {count} horas, o usa otra fuente."
+  },
+  "stock.search_or_choose_category": "Busca en {source} o elige una categoría en los filtros. Permite un número limitado de búsquedas gratuitas al día.",
+  "stock.search_to_see_results": "Busca en {source} para ver resultados. Permite un número limitado de búsquedas gratuitas al día.",
+  "stock.nothing_usable_on_this_page": "Nada de esta página de {source} se puede usar aquí. La página siguiente puede tener más.",
   "plugins.save_step_failed": "«{name}» tuvo un problema antes de guardar.\nSu mensaje: {reason}\nPuedes guardar sin esta extensión. Tu proyecto no se ve afectado, pero sus propios cambios no se incluyen.",
   "plugins.close_step_failed": "«{name}» tuvo un problema antes de cerrar el proyecto.\nSu mensaje: {reason}\nPuedes cerrar sin esta extensión. Tu proyecto no se ve afectado, pero sus propios cambios no se incluyen.",
   "plugins.save_without_it": "Guardar sin ella",

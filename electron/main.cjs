@@ -565,19 +565,20 @@ ipcMain.handle('favorites:toggle', (_e, entry) => {
 
 // Online media flows through the same enabled extension services for the UI and CraftAI.
 const mediaLibraryRoot = process.env.FVE_SMOKE ? path.join(process.env.FVE_SMOKE,'library-test') : path.join(app.getPath('userData'),'library');
-const mediaSources = new (require('./library/mediaSources.cjs').MediaSources)(pluginManager, path.join(mediaLibraryRoot,'imports'), probeAll);
+const {MediaSources, mediaSourceError} = require('./library/mediaSources.cjs');
+const mediaSources = new MediaSources(pluginManager, path.join(mediaLibraryRoot,'imports'), probeAll);
 ipcMain.handle('mediaSources:list', () => mediaSources.catalog());
 ipcMain.handle('mediaSources:search', (event, input) => withAgentJob(event, input.requestId, async signal => {
-  try { return await mediaSources.search(input, signal); } catch (e) { return {error:e.message}; }
+  try { return await mediaSources.search(input, signal); } catch (e) { return mediaSourceError(e); }
 }));
 ipcMain.handle('mediaSources:preview', async (_event, item) => {
-  try { return await mediaSources.preview(item); } catch (e) { return {error:e.message}; }
+  try { return await mediaSources.preview(item); } catch (e) { return mediaSourceError(e); }
 });
 ipcMain.handle('mediaSources:source', async (_event, item) => {
-  try { await shell.openExternal(await mediaSources.source(item)); return true; } catch (e) { return {error:e.message}; }
+  try { await shell.openExternal(await mediaSources.source(item)); return true; } catch (e) { return mediaSourceError(e); }
 });
 ipcMain.handle('mediaSources:add', (event, item, options={}) => withAgentJob(event, options.requestId, async signal => {
-  try { return await mediaSources.download(item, signal); } catch (e) { return {error:e.message}; }
+  try { return await mediaSources.download(item, signal); } catch (e) { return mediaSourceError(e); }
 }));
 
 // Project files the user picked in a Save or Open dialog: only these are written without asking (auto save).

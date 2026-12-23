@@ -1,5 +1,6 @@
-// Audio library: host allowlist and download guard, then (unless --offline) searches Openverse /
-// MyInstants and downloads one sound. Usage: node tests/unit/library/test-library.cjs [--offline]
+// Audio library: host allowlist and download guard, then (unless --offline) searches MyInstants and
+// downloads one sound. Openverse allows ten searches a day per connection, so its live part (three
+// searches) runs only on request. Usage: node tests/unit/library/test-library.cjs [--offline] [--live-openverse]
 // (The old first block rendered every built-in synthesized effect; the built-ins were removed
 // from the app on Hamza's call — poor quality, sounded AI-generated — so there is nothing to render.)
 const fs = require('fs');
@@ -27,7 +28,7 @@ const lib = require("../../../electron/bundled-media/myinstants/dist/client.cjs"
   fs.writeFileSync(kept, 'kept');
   if (await lib.download(noFetch, dir, { id: 'sfxmint-kept-sound-01', url: 'https://sfxmint.com/dl/kept-sound-01.mp3' }) !== kept) throw new Error('kept sound not reused');
 
-  if (!process.argv.includes('--offline')) {
+  const openverse = async () => {
     const sfx = await ov.search(fetch, { kind: 'sfx', q: 'whoosh' });
     const defaultMusic = await ov.search(fetch, { kind: 'music', q: 'happy' });
     // A valid CC0 query can have no matches. Exercise the explicit credit-required
@@ -40,6 +41,15 @@ const lib = require("../../../electron/bundled-media/myinstants/dist/client.cjs"
     console.log('Library search evidence: ' + dir);
     if (!sfx.results.length || !music.results.length) throw new Error('empty search');
     if ([...sfx.results, ...defaultMusic.results].some((r) => r.license !== 'cc0') || music.results.some((r) => !['cc0', 'by'].includes(r.license))) throw new Error('license filter');
+    if (/Freesound|Jamendo/.test(lib.creditLine(sfx.results[0]))) throw new Error('credit line names the source');
+    const pick = sfx.results.find((r) => r.duration < 5) || sfx.results[0];
+    const {path:file} = await ov.download(fetch, dir, pick);
+    const info = await probe(file);
+    console.log(`downloaded "${pick.title}" ${info.duration.toFixed(2)}s · ${lib.creditLine(pick)}`);
+    if (info.type !== 'audio') throw new Error('download is not audio');
+  };
+  if (!process.argv.includes('--offline')) {
+    if (process.argv.includes('--live-openverse')) await openverse();
     // Trolls (MyInstants): trending, best and words, every sound marked license unknown; pages go on.
     const trend = await lib.search(fetch, { kind: 'trolls', category: 'trending' });
     const best = await lib.search(fetch, { kind: 'trolls', category: 'best' });
@@ -51,12 +61,6 @@ const lib = require("../../../electron/bundled-media/myinstants/dist/client.cjs"
     if (trolls.some((r) => r.license !== 'unknown' || !lib.hostOk(r.url))) throw new Error('trolls must be marked license unknown');
     if (bruh2.results[0]?.id === bruh.results[0].id) throw new Error('trolls page 2 repeats page 1');
     if ((await probe(await lib.download(fetch, dir, bruh.results[0]))).type !== 'audio') throw new Error('trolls download is not audio');
-    if (/Freesound|Jamendo/.test(lib.creditLine(sfx.results[0]))) throw new Error('credit line names the source');
-    const pick = sfx.results.find((r) => r.duration < 5) || sfx.results[0];
-    const {path:file} = await ov.download(fetch, dir, pick);
-    const info = await probe(file);
-    console.log(`downloaded "${pick.title}" ${info.duration.toFixed(2)}s · ${lib.creditLine(pick)}`);
-    if (info.type !== 'audio') throw new Error('download is not audio');
   }
   fs.rmSync(path.join(dir, 'online'), { recursive: true, force: true });
   fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ ok: true, offline: process.argv.includes('--offline'), searchEvidence }, null, 2));

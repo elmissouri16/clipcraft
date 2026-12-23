@@ -8,6 +8,7 @@ const {pipeline} = require('node:stream/promises');
 const {Transform} = require('node:stream');
 const fs = require('fs');
 const path = require('path');
+const {networkError, readJson} = require('./net.cjs');
 
 // UI tests point this at a local mock server.
 const API = process.env.FVE_SMOKE && process.env.FVE_PIXABAY_API ? process.env.FVE_PIXABAY_API : 'https://pixabay.com/api/';
@@ -65,8 +66,8 @@ async function search(fetchImpl, key, { kind = 'photo', q = '', category = '', o
   let res;
   try {
     res = await fetchImpl(`${kind === 'video' ? `${API}videos/` : API}?key=${encodeURIComponent(key)}&${params}`, { headers: { Accept: 'application/json' } });
-  } catch {
-    throw new Error('No internet connection.');
+  } catch (error) {
+    throw networkError(error, 'Pixabay');
   }
   if (res.status === 429) throw new Error('Too many searches. Pixabay allows 100 per minute; wait a moment.');
   if (!res.ok) {
@@ -74,7 +75,7 @@ async function search(fetchImpl, key, { kind = 'photo', q = '', category = '', o
     if (/key/i.test(text) || res.status === 401 || res.status === 403) throw new Error('Pixabay refused the API key. Check it in Settings.');
     throw new Error(`Pixabay answered ${res.status}.`);
   }
-  const d = await res.json();
+  const d = await readJson(res, 'Pixabay');
   const results = (d.hits || []).map((h) => mapHit(kind, h)).filter((r) => hostOk(r.url) && (!r.thumb || hostOk(r.thumb)));
   const data = { results, total: d.totalHits || 0, page: Number(params.get('page')), pages: Math.min(50, Math.max(1, Math.ceil((d.totalHits || 0) / 30))) };
   cache.set(cacheKey, { at: Date.now(), data });
@@ -82,7 +83,8 @@ async function search(fetchImpl, key, { kind = 'photo', q = '', category = '', o
 }
 
 async function fetchFile(fetchImpl, url, out, max, verify) {
-  const res = await fetchImpl(url);
+  let res;
+  try { res = await fetchImpl(url); } catch (error) { throw networkError(error, 'Pixabay'); }
   if (!res.ok) throw new Error(`Download failed (${res.status}).`);
   if (/^text\/html\b/i.test(res.headers.get('content-type') || '')) throw Error('The server did not send a media file.');
   if (res.url && !hostOk(res.url)) throw new Error('The download was redirected to an unknown site.');

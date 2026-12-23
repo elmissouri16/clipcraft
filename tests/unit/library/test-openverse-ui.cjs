@@ -23,11 +23,12 @@ const assert = require('node:assert/strict');
     requests.push(req.url); const u = new URL(req.url, origin);
     if (u.pathname.startsWith('/en/')) {
       const page = Number(u.searchParams.get('page') || 1), id = page === 2 ? '22' : '11';
-      const html = `<div id="instants_container"><button onclick="play('/media/sounds/fixture-${id}.mp3', 'loader-${id}', 'fixture-${id}')"></button><a class="instant-link">Original page ${page}</a></div><div id="loading"></div>`;
+      const html = `<div id="instants_container"><button onclick="play('/media/sounds/fixture-${id}.mp3', 'loader-${id}', 'fixture-${id}')"></button><a class="instant-link">Original page ${page}</a>${page === 2 ? `<button onclick="play('/media/sounds/fixture-11.mp3', 'loader-11', 'fixture-11')"></button><a class="instant-link">Original page 1</a>` : ''}</div><div id="loading"></div>`;
       res.writeHead(page >= 3 ? 404 : 200, {'content-type':'text/html'});
       return res.end(page >= 3 ? '' : html);
     }
     const audio = u.pathname.includes('/audio/');
+    if (u.searchParams.get('q') === 'used up') { res.writeHead(429, {'retry-after':'39000'}); return res.end('{}'); }
     if (u.pathname.endsWith('/thumb/') || u.pathname === '/photo.png' || u.pathname === '/sound.wav') {
       const sound = u.pathname === '/sound.wav'; res.setHeader('content-type', sound ? 'audio/wav' : 'image/png');
       return res.end(fs.readFileSync(path.join(dir, sound ? 'sound.wav' : 'photo.png')));
@@ -38,6 +39,8 @@ const assert = require('node:assert/strict');
       foreign_landing_url: 'https://www.flickr.com/photos/fixture/123', source: audio ? 'freesound' : 'flickr',
       url: `${origin}/${audio ? 'sound.wav' : 'photo.png'}`, thumbnail: `${origin}/v1/images/${id}/thumb/`, duration: 1000, width: 640, height: 360 }));
     const id = u.pathname.split('/')[3];
+    // Every item of the first page has a licence that is filtered out.
+    if (!id && u.searchParams.get('q') === 'sparse') { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ page_count: 2, result_count: 2, results: [u.searchParams.get('page') === '2' ? records[0] : { ...records[0], license: 'by-nc' }] })); }
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify(id ? records.find(r => r.id === id) : { page_count: 1, result_count: 2, results: records.filter(r => u.searchParams.get('license').split(',').includes(r.license) && (u.searchParams.get('q') !== 'onlycredited' || r.license === 'by')) }));
   });

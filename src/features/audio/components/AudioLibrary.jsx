@@ -6,6 +6,7 @@ import TextToSpeech from './TextToSpeech.jsx';
 import PackMusic from './PackMusic.jsx';
 import OnlineMediaBrowser from '../../library/components/OnlineMediaBrowser.jsx';
 import { projectCredits } from '../../library/credits.js';
+import { mediaErrorText, onItemDoubleClick, openMediaSource } from '../../library/mediaErrors.js';
 import { t, tn } from '../../../i18n/index.js';
 import { followPreviewAudio } from '../audioTap.js';
 
@@ -37,7 +38,7 @@ function usePreview() {
     try {
       const res = item.path ? { path: item.path } : await window.api.mediaSourcePreview(item);
       if (request !== generation.current) return;
-      if (res.error) throw Error(res.error);
+      if (res.error) throw Error(mediaErrorText(res));
       a.src = toFileUrl(res.path);
       await a.play();
       if (request === generation.current) setState({ id, loading: false, error: '' });
@@ -53,10 +54,10 @@ function usePreview() {
   return { ...state, toggle, stop };
 }
 
-function Row({ item, preview, onAdd, adding, fav = item.path ? null : favLibrary(item) }) {
+function Row({ item, preview, onAdd, onError, adding, fav = item.path ? null : favLibrary(item) }) {
   const playing = preview.id === previewId(item);
   return (
-    <div className={`lib-row ${playing ? 'on' : ''}`} onDoubleClick={() => onAdd(item)}>
+    <div className={`lib-row ${playing ? 'on' : ''}`} onDoubleClick={onItemDoubleClick(() => adding !== item.id && onAdd(item))}>
       <button className="lib-play" onClick={() => preview.toggle(item)} aria-label={playing ? t('audio.stop_item', { title: item.title }) : t('audio.play_item', { title: item.title })}>
         {playing && preview.loading ? <Loader2 size={15} className="spin" /> : playing ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
       </button>
@@ -72,7 +73,7 @@ function Row({ item, preview, onAdd, adding, fav = item.path ? null : favLibrary
           )}
         </span>
       </div>
-      {item.sourceLinks && <button className="icon-btn sm" aria-label={t('audio.view_source_for', { title: item.title })} title={t('audio.original_source_and_licence')} onDoubleClick={e => e.stopPropagation()} onClick={() => window.api.mediaSourceLink(item)}><ExternalLink size={13} /></button>}
+      {item.sourceLinks && <button className="icon-btn sm" aria-label={t('audio.view_source_for', { title: item.title })} title={t('audio.original_source_and_licence')} onClick={async () => onError(await openMediaSource(item))}><ExternalLink size={13} /></button>}
       {fav && <FavStar entry={fav} />}
       <button className="lib-add" onClick={() => onAdd(item)} aria-label={t('audio.add_item_at_the_playhead', { title: item.title })} title={t('audio.add_at_the_playhead')} disabled={adding === item.id}>
         {adding === item.id ? <Loader2 size={15} className="spin" /> : <Plus size={16} />}
@@ -127,7 +128,7 @@ export default function AudioLibrary({ media, project, onImport, onAddMedia, onL
         <PackMusic key={section} group={view === 'music' ? 'Music' : 'Sound FX'} collection={sub.slice(5)} onAddFile={onAddFile} navigation={navigation} browserMemory={browserMemory} />
       ) : <OnlineMediaBrowser key={view} kind={view} navigation={navigation} browserMemory={browserMemory}
         categoryLabel={tagLabel} settingsVersion={settingsVersion} onOpenSettings={onOpenSettings}>
-        {results => <div className="lib-list">{results.map(item => <Row key={item.id} item={item} preview={preview} adding={adding} onAdd={add}/>)}</div>}
+        {results => <div className="lib-list">{results.map(item => <Row key={item.id} item={item} preview={preview} adding={adding} onAdd={add} onError={setAddError}/>)}</div>}
       </OnlineMediaBrowser>)}
 
       {view === 'favorites' && (
@@ -149,7 +150,7 @@ export default function AudioLibrary({ media, project, onImport, onAddMedia, onL
                   onAdd={async () => { setAdding(e.key); const r = await onAddFile(e.item.path); setAdding(null); if (r?.error) setAddError(r.error); }} />
               )
             ) : (
-              <Row key={e.key} item={e.item} preview={preview} onAdd={add} adding={adding} fav={e} />
+              <Row key={e.key} item={e.item} preview={preview} onAdd={add} onError={setAddError} adding={adding} fav={e} />
             )))}
           </div>
         </>

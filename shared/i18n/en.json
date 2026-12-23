@@ -4321,6 +4321,30 @@
   "plugins.preparing_close": "Preparing project close…",
   "plugins.notifying_project_hooks": "Running project notifications…",
   "activity.not_applied_list": "Not applied: {items}",
+  "stock.source_offline": "Cannot reach {name}. Check your internet connection and try again.",
+  "stock.source_web_page": "{name} sent a web page instead of a result. If this network needs a sign-in, open your browser and sign in, then try again.",
+  "stock.source_stalled": "{name} stopped sending data. Try again.",
+  "stock.source_stopped": "{name} has stopped. In Settings → Plugins, select {name} and choose “Trust & activate”.",
+  "stock.source_disabled": "This media source is turned off or was removed. Turn it on in Settings → Plugins.",
+  "stock.openverse_search_minutes": {
+    "one": "Openverse’s free searches for your connection are used up. You can search again in about {count} minute, or use another source. Searches you already made still open.",
+    "other": "Openverse’s free searches for your connection are used up. You can search again in about {count} minutes, or use another source. Searches you already made still open."
+  },
+  "stock.openverse_search_hours": {
+    "one": "Openverse’s free searches for your connection are used up. You can search again in about {count} hour, or use another source. Searches you already made still open.",
+    "other": "Openverse’s free searches for your connection are used up. You can search again in about {count} hours, or use another source. Searches you already made still open."
+  },
+  "stock.openverse_item_minutes": {
+    "one": "Openverse is limiting requests from your connection. Try again in about {count} minute, or use another source.",
+    "other": "Openverse is limiting requests from your connection. Try again in about {count} minutes, or use another source."
+  },
+  "stock.openverse_item_hours": {
+    "one": "Openverse is limiting requests from your connection. Try again in about {count} hour, or use another source.",
+    "other": "Openverse is limiting requests from your connection. Try again in about {count} hours, or use another source."
+  },
+  "stock.search_or_choose_category": "Search {source}, or choose a category under Filters. It allows a limited number of free searches each day.",
+  "stock.search_to_see_results": "Search {source} to see results. It allows a limited number of free searches each day.",
+  "stock.nothing_usable_on_this_page": "Nothing on this page of {source} can be used here. The next page may have more.",
   "plugins.save_step_failed": "“{name}” had a problem before saving.\nIts message: {reason}\nYou can save without it. Your project is not affected, but this extension’s own changes are left out.",
   "plugins.close_step_failed": "“{name}” had a problem before closing the project.\nIts message: {reason}\nYou can close without it. Your project is not affected, but this extension’s own changes are left out.",
   "plugins.save_without_it": "Save without it",

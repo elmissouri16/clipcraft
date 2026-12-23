@@ -3,6 +3,7 @@ import {Loader2, WifiOff} from 'lucide-react';
 import BrowserControls, {BrowserField, CREDIT_OPTIONS, creditSummary} from './BrowserControls.jsx';
 import OpenverseNotice from './OpenverseNotice.jsx';
 import {useBrowserState} from '../browserState.js';
+import {mediaErrorText} from '../mediaErrors.js';
 import {t} from '../../../i18n/index.js';
 
 function useMediaSources(settingsVersion) {
@@ -39,11 +40,16 @@ export default function OnlineMediaBrowser(props) {
     choose={id => setPrefs({[props.kind]:id})}/>;
 }
 
+// Lists move while the user pages through them, so a later page can repeat earlier items.
+const withoutRepeats = items => [...new Map(items.map(item => [item.id, item])).values()];
+
 function Search({kind, source, choices, choose, navigation, browserMemory, categoryLabel, onOpenSettings, children}) {
   const audio = !['photo','video'].includes(kind);
   const [prefs, patch] = useBrowserState(browserMemory, 'online:' + source.id + ':' + kind,
-    {q:'', term:'', categoryId:'', licenses:'cc0', orientation:''});
-  const {q, term, categoryId, licenses, orientation} = prefs;
+    {q:'', term:'', categoryId:'', licenses:'cc0', orientation:'', browsed:false});
+  const {q, term, categoryId, licenses, orientation, browsed} = prefs;
+  // Some sources allow few searches a day. Those wait for the user to ask for something.
+  const asked = source.searchOnOpen !== false || !!term || !!categoryId || !!browsed;
   const [result, setResult] = useState({results:[], loading:false});
   const seq = useRef(0);
   const load = async page => {
@@ -52,21 +58,22 @@ function Search({kind, source, choices, choose, navigation, browserMemory, categ
     try {
       const value = await window.api.mediaSearch({provider:source.id, kind, q:term, categoryId, licenses, orientation, page});
       if (current !== seq.current) return;
-      if (value.error) throw Error(value.error);
-      setResult(old => ({...value, results:page === 1 ? value.results : [...old.results,...value.results], loading:false}));
+      if (value.error) throw Error(mediaErrorText(value));
+      setResult(old => ({...value, results:withoutRepeats(page === 1 ? value.results : [...old.results,...value.results]), loading:false}));
     } catch (e) {
       if (current === seq.current) setResult(old => ({...old, loading:false, error:e.message, retryPage:page}));
     }
   };
   useEffect(() => {
-    if (source.configured) load(1);
+    if (source.configured && asked) load(1);
+    else setResult({results:[], loading:false});
     return () => { seq.current++; };
-  }, [source.id, source.configured, kind, term, categoryId, licenses, orientation]);
+  }, [source.id, source.configured, asked, kind, term, categoryId, licenses, orientation]);
   const categories = source.categories[kind] || [];
   const placeholder = t(({photo:'stock.search_stock_photos',video:'stock.search_stock_videos',music:'audio.search_online_music',sfx:'audio.search_sound_effects',trolls:'audio.search_meme_sounds'})[kind]);
   return <>
     <BrowserControls query={q} onQuery={q => patch({q,...(!q ? {term:''} : {})})}
-      onSearch={() => q === term ? source.configured && load(1) : patch({term:q})} disabled={!source.configured}
+      onSearch={() => q !== term ? patch({term:q}) : !asked ? patch({browsed:true}) : source.configured && load(1)} disabled={!source.configured}
       placeholder={placeholder} ariaLabel={t(audio ? 'audio.search_the_library' : 'stock.search_stock_media')} navigation={navigation}
       summary={[source.name, source.attribution && creditSummary(licenses), source.licenseSummary && t(source.licenseSummary), categoryId && categoryLabel(categoryId), orientation && t(orientation === 'vertical' ? 'stock.portrait' : 'stock.landscape')].filter(Boolean).join(' · ')}
       onReset={() => patch({licenses:'cc0', orientation:'', categoryId:''})}>
@@ -87,11 +94,12 @@ function Search({kind, source, choices, choose, navigation, browserMemory, categ
       {result.error && <div className="lib-error"><WifiOff size={15}/><span>{result.error}</span><button className="btn btn-sm" onClick={() => load(result.retryPage)}>{t('audio.retry')}</button></div>}
       {children(result.results)}
       {result.loading && <div className="lib-loading"><Loader2 size={16} className="spin"/>{t('settings.loading')}</div>}
-      {!result.loading && !result.error && !result.results.length && <div className="browser-empty">
-        <p>{t('stock.no_matches_on_source_with_filters',{source:source.name})}</p>
+      {!asked && <div className="browser-empty" data-browser-start><p>{t(categories.length ? 'stock.search_or_choose_category' : 'stock.search_to_see_results',{source:source.name})}</p></div>}
+      {asked && !result.loading && !result.error && !result.results.length && <div className="browser-empty">
+        <p>{t(result.page < result.pages ? 'stock.nothing_usable_on_this_page' : 'stock.no_matches_on_source_with_filters',{source:source.name})}</p>
         {source.attribution && licenses === 'cc0' && <button className="btn btn-sm" onClick={() => patch({licenses:'attribution'})}>{t('audio.include_credit_required_media')}</button>}
       </div>}
-      {!result.loading && !result.error && result.page < result.pages && !!result.results.length && <button className="btn btn-ghost btn-sm lib-more" onClick={() => load(result.page + 1)}>{t('audio.load_more')}</button>}
+      {!result.loading && !result.error && result.page < result.pages && <button className="btn btn-ghost btn-sm lib-more" onClick={() => load(result.page + 1)}>{t('audio.load_more')}</button>}
     </>}
     {source.notice === 'openverse' ? <OpenverseNotice/> : source.notice && <p className="lib-note">{t(source.notice)}</p>}
   </>;

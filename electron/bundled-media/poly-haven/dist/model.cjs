@@ -1,20 +1,16 @@
 const { createHash } = require('node:crypto');
 const path = require('node:path');
+const net = require('./net.cjs');
 
 const DOWNLOAD = 'https://dl.polyhaven.org';
 const MAX_GLB = 24 * 1024 * 1024;
 const MAX_GLTF = 1024 * 1024;
 const USER_AGENT = 'ClipCraft-Poly-Haven/1.0';
 
-async function readBytes(address, origin, limit, signal) {
+async function readBytes(address, origin, limit, control) {
   const url = new URL(address);
   if (url.origin !== origin || url.username || url.password) throw Error('Unexpected Poly Haven download host.');
-  const timeout = AbortSignal.timeout(20000);
-  const response = await fetch(url, {
-    redirect: 'error',
-    headers: { 'User-Agent': USER_AGENT },
-    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-  });
+  const response = await net.request('Poly Haven', control)(url, { redirect: 'error', headers: { 'User-Agent': USER_AGENT } });
   if (!response.ok || !response.body) {
     await response.body?.cancel();
     throw Error(`Poly Haven request failed (HTTP ${response.status}).`);
@@ -34,9 +30,9 @@ async function readBytes(address, origin, limit, signal) {
   return Buffer.concat(chunks, size);
 }
 
-async function downloadFile(file, limit, signal) {
+async function downloadFile(file, limit, control) {
   if (!file || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > limit) throw Error('Poly Haven file is missing or exceeds the model size limit.');
-  const bytes = await readBytes(file.url, DOWNLOAD, file.size, signal);
+  const bytes = await readBytes(file.url, DOWNLOAD, file.size, control);
   if (bytes.length !== file.size || !/^[a-f0-9]{32}$/i.test(file.md5 ?? '') ||
       createHash('md5').update(bytes).digest('hex') !== file.md5.toLowerCase()) throw Error('Poly Haven download failed its integrity check.');
   return bytes;
@@ -44,10 +40,10 @@ async function downloadFile(file, limit, signal) {
 
 const aligned = size => Math.ceil(size / 4) * 4;
 
-async function modelBytes(files, signal) {
+async function modelBytes(files, control) {
   const variant = files?.gltf?.['1k']?.gltf ?? files?.gltf?.['2k']?.gltf;
   if (!variant) throw Error('Poly Haven does not provide a 1K or 2K glTF for this model.');
-  const recipe = JSON.parse((await downloadFile(variant, MAX_GLTF, signal)).toString('utf8'));
+  const recipe = JSON.parse((await downloadFile(variant, MAX_GLTF, control)).toString('utf8'));
   if (recipe?.asset?.version !== '2.0' || recipe.buffers?.length !== 1 || !Array.isArray(recipe.bufferViews)) {
     throw Error('This Poly Haven model needs one glTF 2.0 geometry buffer.');
   }
@@ -56,7 +52,7 @@ async function modelBytes(files, signal) {
     if (typeof uri !== 'string' || !Object.hasOwn(variant.include ?? {}, uri)) throw Error('Poly Haven model dependency is missing from its manifest.');
     return variant.include[uri];
   }
-  const original = await downloadFile(dependency(geometry.uri), MAX_GLB, signal);
+  const original = await downloadFile(dependency(geometry.uri), MAX_GLB, control);
   if (geometry.byteLength !== original.length) throw Error('Poly Haven geometry size does not match the glTF.');
   const chunks = [original];
   let length = original.length;
@@ -65,7 +61,7 @@ async function modelBytes(files, signal) {
     const mimeType = suffix === '.png' ? 'image/png' : ['.jpg', '.jpeg'].includes(suffix) ? 'image/jpeg' : null;
     if (!mimeType || image.bufferView !== undefined) throw Error('Poly Haven models need external PNG or JPEG textures.');
     const offset = aligned(length);
-    const bytes = await downloadFile(dependency(image.uri), MAX_GLB - offset, signal);
+    const bytes = await downloadFile(dependency(image.uri), MAX_GLB - offset, control);
     chunks.push(Buffer.alloc(offset - length), bytes);
     image.bufferView = recipe.bufferViews.push({ buffer: 0, byteOffset: offset, byteLength: bytes.length }) - 1;
     image.mimeType = mimeType;

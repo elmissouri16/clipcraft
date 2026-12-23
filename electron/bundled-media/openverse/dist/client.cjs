@@ -3,11 +3,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const {networkError, problem, readJson} = require('./net.cjs');
 const API = process.env.FVE_SMOKE && process.env.FVE_OPENVERSE_API || 'https://api.openverse.org/v1/';
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const HOSTS = ['api.openverse.org', 'staticflickr.com', 'wikimedia.org', 'freesound.org', 'jamendo.com', 'metmuseum.org', 'rawpixel.com', 'images.nasa.gov'];
-const cache = new Map();
-let retryAt = 0;
+// Without an account Openverse allows about ten searches a day, but a thousand item lookups. Each has
+// its own lock, so an empty search allowance never blocks playing or adding what was already found.
+const retryAt = {search:0, item:0};
+const DAY = 24 * 60 * 60000, FRESH = 7 * DAY;
+const cache = new Map();   // search address -> { at, data }
+const records = new Map(); // item from Openverse itself, by record and licence choice
 
 function hostOk(value) {
   try {
@@ -42,47 +47,109 @@ function mapResult(r, kind, licenses) {
   };
 }
 
-async function json(fetchImpl, url) {
-  if (Date.now() < retryAt) throw Error('Openverse is busy. Please wait before searching again.');
-  const res = await fetchImpl(url, { headers: { Accept: 'application/json' } });
+function limited(scope) {
+  const minutes = Math.max(1, Math.ceil((retryAt[scope] - Date.now()) / 60000)), hours = Math.ceil(minutes / 60);
+  const wait = minutes < 60 ? `${minutes} minute${minutes === 1 ? '' : 's'}` : `${hours} hour${hours === 1 ? '' : 's'}`;
+  const error = scope === 'search'
+    ? problem(minutes < 60 ? 'stock.openverse_search_minutes' : 'stock.openverse_search_hours',
+      `Openverse's free searches for this connection are used up. Search again in about ${wait}, or use another source. Earlier searches still open.`, {count:minutes < 60 ? minutes : hours})
+    : problem(minutes < 60 ? 'stock.openverse_item_minutes' : 'stock.openverse_item_hours',
+      `Openverse is limiting requests from this connection. Try again in about ${wait}, or use another source.`, {count:minutes < 60 ? minutes : hours});
+  return Object.assign(error, {limited:true});
+}
+
+async function json(fetchImpl, url, scope) {
+  if (Date.now() < retryAt[scope]) throw limited(scope);
+  let res;
+  try { res = await fetchImpl(url, { headers: { Accept: 'application/json' } }); }
+  catch (error) { throw networkError(error, 'Openverse'); }
   if (res.status === 429) {
     const raw = res.headers.get('retry-after');
     const delay = Number(raw) * 1000 || Date.parse(raw) - Date.now() || 60000;
-    retryAt = Date.now() + Math.max(1000, delay);
-    throw Error('Openverse is busy. Please wait before searching again.');
+    retryAt[scope] = Date.now() + Math.max(1000, delay);
+    throw limited(scope);
   }
   if (!res.ok) throw Error(`Openverse answered ${res.status}. Try again later.`);
-  return res.json();
+  return readJson(res, 'Openverse');
 }
 
-async function search(fetchImpl, { kind = 'photo', q = '', category = '', orientation = '', page = 1, licenses = 'cc0' } = {}) {
+// Searches are kept on disk too: the allowance is per day, the process is not.
+const searchFile = (dir, url) => path.join(dir, 'searches', crypto.createHash('sha256').update(url).digest('hex') + '.json');
+function readSearch(dir, url) {
+  const hit = cache.get(url);
+  if (hit || !dir) return hit;
+  try {
+    const saved = JSON.parse(fs.readFileSync(searchFile(dir, url), 'utf8'));
+    if (saved.url === url && Number.isFinite(saved.at) && saved.at <= Date.now() && Array.isArray(saved.data?.results)) return saved;
+  } catch { /* Missing or damaged: ask Openverse. */ }
+  return undefined;
+}
+function keepSearch(dir, url, entry) {
+  if (cache.size >= 100) cache.delete(cache.keys().next().value);
+  cache.set(url, entry);
+  if (!dir) return;
+  const file = searchFile(dir, url), part = `${file}.${crypto.randomUUID()}.part`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(part, JSON.stringify({ url, ...entry }));
+    fs.renameSync(part, file);
+  } catch { fs.rmSync(part, { force: true }); }
+}
+const recordKey = (id, licenses) => `${id}/${licenses === 'attribution' ? 'attribution' : 'cc0'}`;
+function keepRecord(item, licenses) {
+  if (records.size >= 2000) records.delete(records.keys().next().value);
+  records.set(recordKey(item.openverseId, licenses), item);
+}
+
+async function search(fetchImpl, { kind = 'photo', q = '', category = '', orientation = '', page = 1, licenses = 'cc0' } = {}, dir) {
   const n = Math.max(1, Math.min(20, page | 0));
-  const params = new URLSearchParams({ q: String(q || category || (kind === 'music' ? 'background music' : kind === 'photo' ? 'nature' : 'sound effect')).slice(0, 200),
+  // Jamendo has no CC0 tracks. Music that needs no credit comes from the sources that do.
+  const freeMusic = kind === 'music' && licenses !== 'attribution';
+  let words = String(q || category || (kind === 'music' ? 'background music' : kind === 'photo' ? 'nature' : 'sound effect')).slice(0, 200);
+  if (freeMusic && !/\bmusic\b/i.test(words)) words += ' music';
+  const params = new URLSearchParams({ q: words,
     license: licenses === 'attribution' ? 'cc0,by' : 'cc0', page_size: '20', page: String(n), mature: 'false', filter_dead: 'true' });
   if (kind === 'photo' && ['horizontal', 'vertical'].includes(orientation)) params.set('aspect_ratio', orientation === 'horizontal' ? 'wide' : 'tall');
   if (kind !== 'photo') {
-    params.set('source', kind === 'music' ? 'jamendo' : 'freesound');
-    // Freesound records often lack category metadata; the source already scopes this to SFX.
-    if (kind === 'music') params.set('category', 'music');
+    params.set('source', freeMusic ? 'freesound,wikimedia_audio' : kind === 'music' ? 'jamendo' : 'freesound');
+    // Freesound records often lack category metadata. Length keeps short effects out of music.
+    if (freeMusic) params.set('length', 'short,medium');
+    else if (kind === 'music') params.set('category', 'music');
   }
   const url = `${API}${collection(kind)}/?${params}`;
-  const hit = cache.get(url);
-  if (hit && Date.now() - hit.at < 5 * 60000) return hit.data;
-  const d = await json(fetchImpl, url);
+  const hit = readSearch(dir, url);
+  const reuse = entry => { cache.set(url, entry); for (const item of entry.data.results) keepRecord(item, licenses); return entry.data; };
+  if (hit && Date.now() - hit.at < FRESH) return reuse(hit);
+  let d;
+  try { d = await json(fetchImpl, url, 'search'); }
+  catch (error) {
+    if (hit && error.limited) return reuse(hit);
+    throw error;
+  }
   const data = { results: (d.results || []).map(r => mapResult(r, kind, licenses)).filter(Boolean),
     total: d.result_count || 0, page: n, pages: Math.min(20, d.page_count || 1) };
-  if (cache.size >= 100) cache.delete(cache.keys().next().value);
-  cache.set(url, { at: Date.now(), data });
+  keepSearch(dir, url, { at: Date.now(), data });
+  for (const item of data.results) keepRecord(item, licenses);
   return data;
 }
 
 // Never trust a renderer/favorite's URL or licence when importing. Re-read the record by UUID.
-async function resolve(fetchImpl, item) {
+// A preview may use the record this process already received from Openverse. So may an import, but
+// only while Openverse refuses lookups.
+async function resolve(fetchImpl, item, { known = false } = {}) {
   const id = String(item?.openverseId || String(item?.id || '').replace(/^openverse-/, ''));
   if (!ID.test(id) || !['photo', 'music', 'sfx'].includes(item.kind)) throw Error('Invalid Openverse item. Search again.');
-  const r = await json(fetchImpl, `${API}${collection(item.kind)}/${id}/`);
+  const received = records.get(recordKey(id, item.licenses));
+  if (known && received) return received;
+  let r;
+  try { r = await json(fetchImpl, `${API}${collection(item.kind)}/${id}/`, 'item'); }
+  catch (error) {
+    if (received && error.limited) return received;
+    throw error;
+  }
   const out = mapResult(r, item.kind, item.licenses === 'attribution' ? 'attribution' : 'cc0');
   if (!out || out.openverseId !== id) throw Error('This item is no longer available under the selected licences. Search again.');
+  keepRecord(out, item.licenses);
   return out;
 }
 
@@ -91,7 +158,8 @@ async function file(fetchImpl, url, outBase, kind, max) {
   let current = url, res;
   // Validate each redirect before requesting it, including thumbnail redirects.
   for (let i = 0; i < 6; i++) {
-    res = await fetchImpl(current, { redirect: 'manual' });
+    try { res = await fetchImpl(current, { redirect: 'manual' }); }
+    catch (error) { throw networkError(error, 'Openverse'); }
     if (res.status >= 300 && res.status < 400) {
       current = new URL(res.headers.get('location'), current).href;
       if (!hostOk(current)) throw Error('The download redirects to an unsupported site.');
@@ -130,8 +198,8 @@ function credit(item) {
     attribution, sourceVerified: false, line: `${attribution}${links.length ? `\n${links.join('\n')}` : ''}\nAdapted for use in this video.` };
 }
 
-async function download(fetchImpl, dir, item) {
-  const canonical = await resolve(fetchImpl, item);
+async function download(fetchImpl, dir, item, options) {
+  const canonical = await resolve(fetchImpl, item, options);
   const base = path.join(dir, 'openverse', `${collection(canonical.kind)}-${canonical.openverseId}`);
   const old = ['jpg','png','webp','gif','mp3','wav','flac','ogg','m4a','aac'].map(ext => `${base}.${ext}`).find(f => fs.existsSync(f));
   const dest = old || await file(fetchImpl, canonical.url, base, canonical.kind === 'photo' ? 'image' : 'audio', canonical.kind === 'photo' ? 40 * 1024 * 1024 : 60 * 1024 * 1024);

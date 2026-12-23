@@ -4,6 +4,7 @@ import { formatTime, toFileUrl } from "../../../state/store.js";
 import { FavStar, favStock } from "../../../app/favorites.jsx";
 
 import OnlineMediaBrowser from './OnlineMediaBrowser.jsx';
+import {onItemDoubleClick, openMediaSource} from '../mediaErrors.js';
 import {t} from '../../../i18n/index.js';
 
 // Shown names of the chips above; the chip ids stay English because they are stored in browser memory and navigation ids.
@@ -51,26 +52,26 @@ export default function StockLibrary({kind, onNavigate, onStockAdd, onOpenSettin
   return <OnlineMediaBrowser kind={kind} browserMemory={browserMemory} settingsVersion={settingsVersion} categoryLabel={chipLabel}
     navigation={navigation} onOpenSettings={onOpenSettings}>{results => <>
       {error && <p className="error-text">{error}</p>}
-      <div className="stock-grid">{results.map(item => <StockCard key={item.id} item={item} busy={busy[item.id]} onAdd={where => add(item, where)}/>)}</div>
+      <div className="stock-grid">{results.map(item => <StockCard key={item.id} item={item} busy={busy[item.id]} onAdd={where => add(item, where)} onError={setError}/>)}</div>
     </>}</OnlineMediaBrowser>;
 }
 
-export function StockCard({ item: it, busy, onAdd, favorite = favStock(it) }) {
+export function StockCard({ item: it, busy, onAdd, onError, favorite = favStock(it) }) {
   const title = it.title || (typeof it.tags === 'string' && it.tags) || t('stock.untitled');
   const creator = it.creator || it.user;
   const sourceLabel = it.license === 'by' ? t('stock.credit_required_source') : it.license === 'cc0' ? t('stock.no_credit_required_source') : t('audio.original_source_and_licence');
   return <article className="stock-card">
-    <div className="stock-tile" title={[title,creator].filter(Boolean).join(' · ')} onDoubleClick={() => !busy && onAdd('main')}>
+    <div className="stock-tile" title={[title,creator].filter(Boolean).join(' · ')} onDoubleClick={onItemDoubleClick(() => !busy && onAdd('main'))}>
       <Thumb item={it} alt={title} />
       {it.kind === 'video' && <span className="asset-dur">{formatTime(it.duration).slice(0, 5)}</span>}
       <FavStar entry={favorite} className="tile-star" />
       {busy ? <span className="stock-busy"><Loader2 size={18} className="spin" /> {t('favorites.adding')}</span> : <span className="stock-actions">
-        <button onDoubleClick={e => e.stopPropagation()} onClick={() => onAdd('overlay')} aria-label={t('favorites.add_as_overlay')} title={t('favorites.add_as_overlay')}><Layers size={13} /></button>
-        <button onDoubleClick={e => e.stopPropagation()} onClick={() => onAdd('main')} aria-label={t('favorites.add_to_the_main_track')} title={t('stock.add_to_main_track')}><Plus size={14} /></button>
+        <button onClick={() => onAdd('overlay')} aria-label={t('favorites.add_as_overlay')} title={t('favorites.add_as_overlay')}><Layers size={13} /></button>
+        <button onClick={() => onAdd('main')} aria-label={t('favorites.add_to_the_main_track')} title={t('stock.add_to_main_track')}><Plus size={14} /></button>
       </span>}
     </div>
     <div className="stock-card-info"><b title={title}>{title}</b><span title={creator}>{creator}</span>
-      {it.sourceLinks ? <button className="stock-source" title={t('stock.license_view_original_source', { license: it.licenseName || it.license || '' })} onClick={() => window.api.mediaSourceLink(it)}>{sourceLabel} <ExternalLink size={11} /></button> : <span>{it.sourceName}</span>}
+      {it.sourceLinks ? <button className="stock-source" title={t('stock.license_view_original_source', { license: it.licenseName || it.license || '' })} onClick={async () => onError(await openMediaSource(it))}>{sourceLabel} <ExternalLink size={11} /></button> : <span>{it.sourceName}</span>}
     </div>
   </article>;
 }

@@ -4321,6 +4321,30 @@
   "plugins.preparing_close": "Préparation de la fermeture du projet…",
   "plugins.notifying_project_hooks": "Notifications du projet en cours…",
   "activity.not_applied_list": "Non appliqué : {items}",
+  "stock.source_offline": "Impossible de joindre {name}. Vérifiez votre connexion internet et réessayez.",
+  "stock.source_web_page": "{name} a envoyé une page web au lieu d’un résultat. Si ce réseau demande une connexion, ouvrez votre navigateur, connectez-vous, puis réessayez.",
+  "stock.source_stalled": "{name} n’envoie plus de données. Réessayez.",
+  "stock.source_stopped": "{name} s’est arrêté. Dans Paramètres → Plugins, sélectionnez {name} et choisissez « Approuver et activer ».",
+  "stock.source_disabled": "Cette source multimédia est désactivée ou a été supprimée. Activez-la dans Paramètres → Plugins.",
+  "stock.openverse_search_minutes": {
+    "one": "Les recherches Openverse gratuites de votre connexion sont épuisées. Vous pourrez chercher à nouveau dans environ {count} minute, ou utilisez une autre source. Vos recherches précédentes restent accessibles.",
+    "other": "Les recherches Openverse gratuites de votre connexion sont épuisées. Vous pourrez chercher à nouveau dans environ {count} minutes, ou utilisez une autre source. Vos recherches précédentes restent accessibles."
+  },
+  "stock.openverse_search_hours": {
+    "one": "Les recherches Openverse gratuites de votre connexion sont épuisées. Vous pourrez chercher à nouveau dans environ {count} heure, ou utilisez une autre source. Vos recherches précédentes restent accessibles.",
+    "other": "Les recherches Openverse gratuites de votre connexion sont épuisées. Vous pourrez chercher à nouveau dans environ {count} heures, ou utilisez une autre source. Vos recherches précédentes restent accessibles."
+  },
+  "stock.openverse_item_minutes": {
+    "one": "Openverse limite les requêtes de votre connexion. Réessayez dans environ {count} minute, ou utilisez une autre source.",
+    "other": "Openverse limite les requêtes de votre connexion. Réessayez dans environ {count} minutes, ou utilisez une autre source."
+  },
+  "stock.openverse_item_hours": {
+    "one": "Openverse limite les requêtes de votre connexion. Réessayez dans environ {count} heure, ou utilisez une autre source.",
+    "other": "Openverse limite les requêtes de votre connexion. Réessayez dans environ {count} heures, ou utilisez une autre source."
+  },
+  "stock.search_or_choose_category": "Lancez une recherche sur {source} ou choisissez une catégorie dans les filtres. Le nombre de recherches gratuites par jour est limité.",
+  "stock.search_to_see_results": "Lancez une recherche sur {source} pour voir des résultats. Le nombre de recherches gratuites par jour est limité.",
+  "stock.nothing_usable_on_this_page": "Rien d’utilisable ici sur cette page de {source}. La page suivante en contient peut-être davantage.",
   "plugins.save_step_failed": "« {name} » a rencontré un problème avant l’enregistrement.\nSon message : {reason}\nVous pouvez enregistrer sans cette extension. Votre projet n’est pas touché, mais ses propres modifications ne sont pas incluses.",
   "plugins.close_step_failed": "« {name} » a rencontré un problème avant la fermeture du projet.\nSon message : {reason}\nVous pouvez fermer sans cette extension. Votre projet n’est pas touché, mais ses propres modifications ne sont pas incluses.",
   "plugins.save_without_it": "Enregistrer sans elle",

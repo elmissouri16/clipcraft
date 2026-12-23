@@ -17,6 +17,10 @@ module.exports=async(win,app,dir)=>{
     await until('!!document.querySelector(".home-frame-card")');await q('document.querySelector(".home-frame-card").click()');await until('!!document.querySelector(".topbar")');await q('document.querySelector(".welcome-go")?.click()');
     await q(`window.__fve.load({name:'Openverse check',width:640,height:360,fps:30,media:[],videoClips:[],overlayClips:[],audioClips:[],textClips:[],effectClips:[]});window.__fve.tab('media')`);
     await wait(250);await click('Stock');await click('Photos');
+    await until('!!document.querySelector("[data-browser-start]")');await wait(400);
+    check('Opening Openverse waits for a search',await q('!document.querySelector(".stock-tile")&&!document.querySelector(".lib-error")&&document.querySelector("[data-browser-start]").textContent.includes("Openverse")'));
+    fs.writeFileSync(path.join(dir,'start-hint.png'),(await win.capturePage()).toPNG());
+    await q('document.querySelector(".browser-search").requestSubmit()');
     await until('document.querySelectorAll(".stock-tile").length===1');
     check('Openverse default without Pixabay key',await q(`document.querySelector('.browser-summary').textContent.includes('Openverse')`));
     check('CC0 default and acknowledgement',await q('document.body.textContent.includes("not endorsed or certified by Openverse") && document.querySelector(".browser-summary").textContent.includes("CC0")'));
@@ -62,7 +66,11 @@ module.exports=async(win,app,dir)=>{
     await click('Online');await click('Sound effects');
     await until('!!document.querySelector(\'input[aria-label="Search the library"]\')');
     check('Audio UI defaults to CC0',await q(`document.querySelector('.browser-summary').textContent.includes('No credit required')`));
+    await until('!!document.querySelector("[data-browser-start]")');await q('document.querySelector(".browser-search").requestSubmit()');await until('document.querySelectorAll(".lib-row").length===1');
     await select('Audio licences','attribution');await until('document.querySelectorAll(".lib-row").length===2');
+    const clips=await q('window.__fve.rawProject().audioClips.length'),twice=selector=>q(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`);
+    await twice('.lib-row .lib-play');await twice('.lib-row .lib-add');await wait(500);
+    check('Double-clicking Play or + does not add a second copy',await q('window.__fve.rawProject().audioClips.length')===clips);
     check('Audio UI offers optional CC BY',true);
     await q('document.querySelector(".browser-filter-toggle").click()');
     fs.writeFileSync(path.join(dir,'audio-online.png'),(await win.capturePage()).toPNG());
@@ -101,6 +109,17 @@ module.exports=async(win,app,dir)=>{
       await q('document.querySelector(".lib-more").click()');await until('!document.querySelector(".lib-more")&&!document.querySelector(".lib-loading")');
       check('Terminal meme page retains results and removes Load more',await q('document.querySelectorAll(".lib-row").length===2&&!document.querySelector(".lib-error")'));
       await click('Sound effects');await until('document.querySelector(".browser-summary")?.textContent.startsWith("Openverse")&&document.querySelectorAll(".lib-row").length===1');
+    await search('sparse');await until('!!document.querySelector(".browser-empty")&&!!document.querySelector(".lib-more")');
+    check('A fully filtered page still offers the next one',await q('!document.querySelector(".lib-row")'));
+    await q('document.querySelector(".lib-more").click()');await until('document.querySelectorAll(".lib-row").length===1&&!document.querySelector(".lib-more")');
+    const {shell}=require('electron'),openExternal=shell.openExternal;shell.openExternal=async()=>{throw Error('No browser is available');};
+    await q('document.querySelector(\'.lib-row [aria-label^="View source"]\').click()');await until('document.querySelector(".tab-content").textContent.includes("No browser is available")');
+    shell.openExternal=openExternal;check('A source link that cannot open says so',true);
+    await search('used up');await until('!!document.querySelector(".lib-error")');
+    check('A used-up Openverse allowance states the real wait',await q('/about 11 hours/.test(document.querySelector(".lib-error").textContent)'));
+    fs.writeFileSync(path.join(dir,'limit.png'),(await win.capturePage()).toPNG());
+    await search('onlycredited');await until('document.querySelectorAll(".lib-row").length===1&&!document.querySelector(".lib-error")');
+    check('Earlier results stay available while searches are limited',true);
     await click('Text to speech');await until('!!document.querySelector(".tts")');check('Speech generation stays reachable',true);
     await click('Credits');
     await until('!!document.querySelector(".lib-credits pre")');
@@ -114,12 +133,12 @@ module.exports=async(win,app,dir)=>{
     result.layouts=[];
     for(const [w,h] of [[1000,640],[1400,860],[1920,1080]]){
       win.setContentSize(w,h);await wait(150);
-      await q('window.__fve.tab("media")');await wait(150);
+      await q('window.__fve.tab("media")');await until('!!document.querySelector(".stock-tile")');await wait(150);
       await q('document.querySelector(".tab-content").scrollTop=0');
       const layout=await q(`(()=>{const p=document.querySelector('.tab-content'),b=p.getBoundingClientRect(),t=document.querySelector('.browser-toolbar').getBoundingClientRect(),r=document.querySelector('.stock-tile').getBoundingClientRect();return {width:innerWidth,height:innerHeight,overflow:p.scrollWidth>p.clientWidth+1,toolbarTop:t.top,firstResultTop:r.top,panelBottom:b.bottom}})()`);
       result.layouts.push(layout);check('Stock layout fits '+w,!layout.overflow&&layout.firstResultTop<layout.panelBottom);
       fs.writeFileSync(path.join(dir,'stock-'+w+'.png'),(await win.capturePage()).toPNG());
-      await q('window.__fve.tab("audio")');await wait(100);await click('Online');await wait(100);await q('document.querySelector(".tab-content").scrollTop=0');
+      await q('window.__fve.tab("audio")');await wait(100);await click('Online');await until('!!document.querySelector(".lib-row")');await wait(100);await q('document.querySelector(".tab-content").scrollTop=0');
       check('Audio layout fits '+w,await q('(()=>{const p=document.querySelector(".tab-content"),r=document.querySelector(".lib-row").getBoundingClientRect();return p.scrollWidth<=p.clientWidth+1&&r.top<p.getBoundingClientRect().bottom})()'));
       fs.writeFileSync(path.join(dir,'audio-'+w+'.png'),(await win.capturePage()).toPNG());
     }

@@ -8,6 +8,8 @@ const crypto = require('node:crypto');
 const KINDS = ['photo', 'video', 'music', 'sfx', 'trolls', 'model'];
 const short = value => typeof value === 'string' && value.length > 0 && value.length <= 240;
 const usable = entry => entry.kind === 'integration' && entry.point === 'media.sources';
+const CALL_MS = 300000;
+const CACHE_LIMIT = 512 * 1024 * 1024;
 const mediaType = kind => kind === 'photo' ? 'image' : kind === 'video' || kind === 'model' ? kind : 'audio';
 function description(entry, value) {
   if (!Array.isArray(value?.kinds) || !value.kinds.length || value.kinds.some(kind => !KINDS.includes(kind))) throw Error('Invalid media source kinds.');
@@ -19,7 +21,7 @@ function description(entry, value) {
   }
   return {id:entry.service, key:entry.key, name:entry.title, kinds:value.kinds, categories,
     configured:value.configured !== false, attribution:value.attribution === true, orientation:value.orientation === true,
-    licenseSummary:short(value.licenseSummary) ? value.licenseSummary : '', sourceLinks:value.sourceLinks === true, notice:short(value.notice) ? value.notice : ''};
+    licenseSummary:short(value.licenseSummary) ? value.licenseSummary : '', sourceLinks:value.sourceLinks === true, searchOnOpen:value.searchOnOpen !== false, notice:short(value.notice) ? value.notice : ''};
 }
 
 // Search results may carry vendor data back to the same service. Local file fields are host-only.
@@ -48,11 +50,92 @@ async function publishFile(source, destination) {
   } finally { await fsp.rm(temporary, {force:true}); }
 }
 
+// An error with a text the editor can translate. The message stays English for CraftAI and logs.
+const explained = (key, message, params) => Object.assign(Error(message), {text:{key, params}});
+const TEXT_KEY = /^[a-z]+\.[a-z0-9_]{1,80}$/;
+function readable(error, name) {
+  if (error?.name === 'AbortError' || error?.text) return error;
+  const message = String(error?.message || error);
+  if (error?.timedOut) return explained('stock.source_stalled', name + ' stopped sending data. Try again.', {name});
+  if (/^(TypeError: )?(fetch failed|terminated)$|\b(ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|ENETUNREACH|ETIMEDOUT)\b/.test(message)) {
+    return explained('stock.source_offline', 'Cannot reach ' + name + '. Check the internet connection and try again.', {name});
+  }
+  if (/^Unexpected token '<'/.test(message)) {
+    return explained('stock.source_web_page', name + ' sent a web page instead of a result. If this network needs a sign-in, open a browser and sign in, then try again.', {name});
+  }
+  return error;
+}
+function mediaSourceError(error) {
+  const {key, params} = error?.text || {}, result = {error:String(error?.message || error)};
+  if (typeof key !== 'string' || !TEXT_KEY.test(key)) return result;
+  const values = Object.entries(params && typeof params === 'object' ? params : {}).slice(0, 8).filter(([, value]) => typeof value === 'number' || short(value));
+  return {...result, errorKey:key, errorParams:Object.fromEntries(values)};
+}
+
+// Files a source keeps so it need not download them again. Imports are separate copies, so no
+// project refers to these.
+async function cachedFiles(directory) {
+  const files = [];
+  const visit = async folder => {
+    for (const entry of await fsp.readdir(folder, {withFileTypes:true}).catch(() => [])) {
+      const file = path.join(folder, entry.name);
+      if (entry.isDirectory()) await visit(file);
+      else if (entry.isFile()) {
+        const stat = await fsp.lstat(file).catch(() => null);
+        if (stat?.isFile()) files.push({file, size:stat.size, used:stat.mtimeMs});
+      }
+    }
+  };
+  // A linked cache folder would lead outside the source's own storage.
+  if ((await fsp.lstat(directory).catch(() => null))?.isDirectory()) await visit(directory);
+  return files.sort((a, b) => a.used - b.used);
+}
+
 class MediaSources {
-  constructor(manager, directory, probe) {
+  constructor(manager, directory, probe, {cacheLimit = CACHE_LIMIT, idleMs = 30000} = {}) {
     this.manager = manager;
     this.directory = directory;
     this.probe = probe;
+    this.cacheLimit = cacheLimit;
+    this.idleMs = idleMs;
+    this.running = new Map();
+    this.pruning = new Map();
+    this.shown = new Set();
+    this.playing = [];
+  }
+  // A media call may take as long as it keeps working. Silence ends the call, not the source.
+  async call(entry, method, input, {signal, timeoutMs = CALL_MS} = {}) {
+    const job = this.manager.extensions.services?.get(entry.service)?.job;
+    this.running.set(entry.service, (this.running.get(entry.service) || 0) + 1);
+    try { return await this.manager.extensions.callService(entry.service, method, input, {signal, timeoutMs, patient:true}); }
+    catch (error) { throw readable(error, entry.title); }
+    finally {
+      this.running.set(entry.service, this.running.get(entry.service) - 1);
+      if (job?.storage && ['preview', 'download'].includes(method)) this.pruneLater(entry.service, path.join(job.storage, 'media-cache'));
+    }
+  }
+  pruneLater(service, directory) {
+    clearTimeout(this.pruning.get(service));
+    const timer = setTimeout(() => {
+      this.pruning.delete(service);
+      this.prune(service, directory).catch(error => console.warn('[media sources] Cache cleanup:', error.message));
+    }, this.idleMs);
+    timer.unref?.();
+    this.pruning.set(service, timer);
+  }
+  // Remove the files unused for longest, but nothing on screen, playing or in use by a running call.
+  async prune(service, directory) {
+    const files = await cachedFiles(directory), root = await fsp.realpath(directory).catch(() => directory);
+    let total = files.reduce((sum, row) => sum + row.size, 0), removed = 0;
+    if (total <= this.cacheLimit) return 0;
+    for (const {file, size} of files) {
+      if (total <= this.cacheLimit * .8 || this.running.get(service)) break;
+      const real = path.join(root, path.relative(directory, file));
+      if (this.shown.has(real) || this.playing.includes(real)) continue;
+      // Synchronous, so a call that starts later finds the file missing and downloads it again.
+      try { fs.unlinkSync(file); total -= size; removed++; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    return removed;
   }
   async entries() {
     await this.manager.ready;
@@ -63,14 +146,19 @@ class MediaSources {
   async catalog() {
     const entries = await this.entries();
     const results = await Promise.allSettled(entries.map(async entry => description(entry,
-      await this.manager.extensions.callService(entry.service, 'describe', {}, {timeoutMs:10000}))));
+      await this.call(entry, 'describe', {}, {timeoutMs:10000}))));
     return results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
   }
   async entry(id) {
     if (!short(id)) throw Error('Choose an enabled media source.');
     const lookup = list => list.find(entry => usable(entry) && entry.service === id);
     const entry = lookup(this.manager.extensions.ui.list()) || lookup(await this.entries());
-    if (!entry) throw Error('This media source is unavailable. Enable its extension in Plugins.');
+    if (!entry) {
+      // Enabled but not running: it crashed or was stopped, so "enable it" would be the wrong advice.
+      const row = (await this.manager.list?.() || []).find(row => row.enabled && row.manifest?.main && id.startsWith(row.manifest.id + '.'));
+      if (row) throw explained('stock.source_stopped', row.manifest.name + ' has stopped. In Settings → Plugins, select ' + row.manifest.name + ' and choose Trust & activate.', {name:row.manifest.name});
+      throw explained('stock.source_disabled', 'This media source is unavailable. Enable its extension in Plugins.', {});
+    }
     return entry;
   }
   async search(input, signal) {
@@ -78,7 +166,7 @@ class MediaSources {
     let source;
     if (input.provider?.includes('.')) {
       const entry = await this.entry(input.provider);
-      const details = description(entry, await this.manager.extensions.callService(entry.service, 'describe', {}, {signal}));
+      const details = description(entry, await this.call(entry, 'describe', {}, {signal}));
       if (details.kinds.includes(input.kind)) source = details;
     } else {
       const matches = (await this.catalog()).filter(row => row.kinds.includes(input.kind));
@@ -88,7 +176,7 @@ class MediaSources {
     if (!source.configured) throw Error('Configure ' + source.name + ' in Settings → Plugins.');
     const entry = await this.entry(source.id);
     const {requestId,provider,...params} = input;
-    const value = await this.manager.extensions.callService(entry.service, 'search', params, {signal});
+    const value = await this.call(entry, 'search', params, {signal});
     if (!Array.isArray(value?.results) || value.results.length > 100 || ![value.page,value.pages,value.total].every(n => Number.isSafeInteger(n) && n >= 0)) throw Error('Invalid media search page.');
     return {page:value.page, pages:value.pages, total:value.total, results:value.results.map(item => ({...resultItem(item, entry, input.kind), sourceLinks:source.sourceLinks}))};
   }
@@ -97,16 +185,20 @@ class MediaSources {
     const runtime = this.manager.extensions;
     const job = runtime.services.get(entry.service)?.job;
     if (!job) throw Error('Media source is unavailable.');
-    const result = await runtime.callService(entry.service, 'preview', {item}, {signal});
+    const result = await this.call(entry, 'preview', {item}, {signal});
     const [file,cache] = await Promise.all([fsp.realpath(result.path), fsp.realpath(path.join(job.storage, 'media-cache'))]);
     const relative = path.relative(cache, file);
     if (relative.startsWith('..') || path.isAbsolute(relative) || !relative || !/\.(png|jpe?g|webp|gif|mp3|wav|ogg|flac|aac|m4a|opus)$/i.test(file) || !(await fsp.stat(file)).isFile()) throw Error('Invalid media source preview.');
     if (runtime.services.get(entry.service)?.job !== job) throw Error('Media source stopped.');
+    if (/\.(png|jpe?g|webp|gif)$/i.test(file)) this.shown.add(file);
+    else this.playing = [file, ...this.playing.filter(other => other !== file)].slice(0, 4);
+    const now = new Date();
+    await fsp.utimes(file, now, now).catch(() => {}); // The time of last use orders the cleanup.
     return {path:file};
   }
   async source(item) {
     const entry = await this.entry(item.sourceId);
-    const result = await this.manager.extensions.callService(entry.service, 'source', {item});
+    const result = await this.call(entry, 'source', {item});
     const url = new URL(result.url);
     if (url.protocol !== 'https:' || url.username || url.password) throw Error('Invalid media source link.');
     return url.href;
@@ -116,7 +208,7 @@ class MediaSources {
     const runtime = this.manager.extensions, media = this.manager.extensionMedia;
     const job = runtime.services.get(entry.service)?.job;
     if (!job) throw Error('Media source is unavailable.');
-    const {artifact,credit} = await runtime.callService(entry.service, 'download', {item}, {signal});
+    const {artifact,credit} = await this.call(entry, 'download', {item}, {signal});
     try {
       if (!credit || typeof credit !== 'object' || Array.isArray(credit) || JSON.stringify(credit).length > 16384 ||
         !Object.values(credit).every(value => typeof value === 'string' || typeof value === 'boolean')) throw Error('Invalid media credit.');
@@ -140,4 +232,4 @@ class MediaSources {
     }
   }
 }
-module.exports = {MediaSources};
+module.exports = {MediaSources, mediaSourceError};

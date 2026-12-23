@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-
+const {networkError, webPage} = require('./net.cjs');
 
 // Hosts files may come from (after redirects too).
 const FILE_HOSTS = ['myinstants.com'];
@@ -71,13 +71,16 @@ async function searchMyinstants(fetchImpl, { q, category, page = 1 }) {
   let res;
   try {
     res = await fetchImpl(url, { headers: { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 ClipCraft' } });
-  } catch {
-    throw new Error('No internet connection.');
+  } catch (error) {
+    throw networkError(error, 'MyInstants');
   }
   if (res.status === 404) return { results: [], total: 0, page: n, pages: n };
   if (res.status === 429) throw new Error('MyInstants is busy right now. Try again in a minute.');
   if (!res.ok) throw new Error(`MyInstants answered ${res.status}.`);
-  const { results, hasNext } = parseMyinstants(await res.text());
+  const html = await res.text();
+  const { results, hasNext } = parseMyinstants(html);
+  // This source reads web pages, so a network's sign-in page would otherwise look like "no matches".
+  if (!results.length && !/instant/i.test(html)) throw webPage('MyInstants');
   return { results, total: results.length, page: n, pages: hasNext && n < 50 ? n + 1 : n };
 }
 
@@ -89,7 +92,9 @@ async function download(fetchImpl, dir, item) {
   if (fs.existsSync(out)) return out;
   if (!hostOk(item.url)) throw new Error('This sound cannot be downloaded.');
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  const res = await fetchImpl(item.url, { headers: { 'User-Agent': 'ClipCraft' } });
+  let res;
+  try { res = await fetchImpl(item.url, { headers: { 'User-Agent': 'ClipCraft' } }); }
+  catch (error) { throw networkError(error, 'MyInstants'); }
   if (!res.ok) throw new Error(`Download failed (${res.status}).`);
   if (res.url && !hostOk(res.url)) throw new Error('The download was redirected to an unknown site.');
   const type = res.headers.get('content-type') || '';

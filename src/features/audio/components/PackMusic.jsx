@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { textMatcher } from '../../../../shared/searchText.mjs';
 import { Loader2, Pause, Play, Plus } from 'lucide-react';
+import { onItemDoubleClick } from '../../library/mediaErrors.js';
 import BrowserControls from '../../library/components/BrowserControls.jsx';
 import { useBrowserState } from '../../library/browserState.js';
 import { formatTime, toFileUrl } from "../../../state/store.js";
@@ -79,7 +80,7 @@ export default function PackMusic({ collection, onAddFile, group = 'Music', navi
         <>
           <div className="lib-list pack-list">
             {shown.map((item) => (
-              <div key={item.path} className={`lib-row ${playing === item.path ? 'on' : ''} ${item.missing ? 'missing' : ''}`} onDoubleClick={() => add(item)}>
+              <div key={item.path} className={`lib-row ${playing === item.path ? 'on' : ''} ${item.missing ? 'missing' : ''}`} onDoubleClick={onItemDoubleClick(() => add(item))}>
                 <button className="lib-play" onClick={() => toggle(item)} disabled={item.missing}
                   aria-label={playing === item.path ? t('audio.stop_item', { title: item.name }) : t('audio.play_item', { title: item.name })}>
                   {playing === item.path ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}

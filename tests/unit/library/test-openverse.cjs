@@ -30,11 +30,13 @@ const response = body => ({ ok: true, status: 200, json: async () => body });
   };
   assert.equal((await ov.search(musicSearch, { kind: 'music', q: 'music-license-policy' })).results.length, 0);
   assert.equal(musicCalls.length, 1, 'empty CC0 music never triggers a broader fallback');
-  assert.equal(musicCalls[0].searchParams.get('source'), 'jamendo'); assert.equal(musicCalls[0].searchParams.get('category'), 'music');
+  assert.equal(musicCalls[0].searchParams.get('source'), 'freesound,wikimedia_audio', 'CC0 music skips Jamendo, which has none');
+  assert.equal(musicCalls[0].searchParams.get('category'), null); assert.equal(musicCalls[0].searchParams.get('length'), 'short,medium');
   assert.equal(musicCalls[0].searchParams.get('license'), 'cc0');
   const creditedMusic = await ov.search(musicSearch, { kind: 'music', q: 'music-license-policy', licenses: 'attribution' });
   assert.deepEqual(creditedMusic.results.map(r => r.license), ['by']); assert.equal(musicCalls.length, 2);
-  assert.equal(musicCalls[1].searchParams.get('license'), 'cc0,by');
+  assert.equal(musicCalls[1].searchParams.get('license'), 'cc0,by'); assert.equal(musicCalls[1].searchParams.get('source'), 'jamendo');
+  await ov.search(musicSearch, { kind: 'music', q: 'happy' }); assert.equal(musicCalls[2].searchParams.get('q'), 'happy music');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clipcraft-openverse-unit-'));
   try {
     let downloads = 0;
@@ -59,8 +61,29 @@ const response = body => ({ ok: true, status: 200, json: async () => body });
     assert.deepEqual(projectCredits(normalizeProject(JSON.parse(JSON.stringify(project)))), ['Photo credit', 'Sound credit']);
     let requests = 0;
     const throttled = async () => { requests++; return { ok: false, status: 429, headers: new Map([['retry-after', '60']]) }; };
-    await assert.rejects(ov.search(throttled, { q: 'rate-limit' }), /busy/);
-    await assert.rejects(ov.search(throttled, { q: 'rate-limit-2' }), /busy/); assert.equal(requests, 1);
+    // Results are kept on disk, so a new process and a used-up allowance still show earlier searches.
+    const kept = path.join(dir, 'kept');
+    await ov.search(search, { kind: 'photo', q: 'kept' }, kept);
+    const fresh = () => { delete require.cache[require.resolve('../../../electron/bundled-media/openverse/dist/client.cjs')]; return require('../../../electron/bundled-media/openverse/dist/client.cjs'); };
+    let ov2 = fresh();
+    assert.equal((await ov2.search(throttled, { kind: 'photo', q: 'kept' }, kept)).results.length, 1); assert.equal(requests, 0);
+    const [saved] = fs.readdirSync(path.join(kept, 'searches')).map(name => path.join(kept, 'searches', name));
+    fs.writeFileSync(saved, JSON.stringify({ ...JSON.parse(fs.readFileSync(saved)), at: Date.now() - 30 * 86400000 }));
+    ov2 = fresh();
+    assert.equal((await ov2.search(throttled, { kind: 'photo', q: 'kept' }, kept)).results.length, 1, 'an old answer beats no answer'); assert.equal(requests, 1);
+    fs.writeFileSync(saved, '{'); ov2 = fresh();
+    await ov2.search(search, { kind: 'photo', q: 'kept' }, kept);
+
+    const day = async () => { requests++; return { ok: false, status: 429, headers: new Map([['retry-after', '86006']]) }; };
+    requests = 0;
+    await assert.rejects(ov.search(day, { q: 'rate-limit' }), e => /about 24 hours/.test(e.message) && e.messageKey === 'stock.openverse_search_hours' && e.messageParams.count === 24);
+    await assert.rejects(ov.search(day, { q: 'rate-limit-2' }), /used up/); assert.equal(requests, 1);
+    // The search allowance does not lock items: playing and adding go on.
+    const item = { ...a.results[0], id: 'openverse-abefa1df-a6f9-40fb-9ef9-c471fb21cb92', openverseId: 'abefa1df-a6f9-40fb-9ef9-c471fb21cb92' };
+    assert.equal((await ov.resolve(async () => response({ ...record, id: item.openverseId }), item)).title, 'Forest');
+    assert.equal((await ov.resolve(async () => { throw Error('unexpected request'); }, item, { known: true })).title, 'Forest', 'a preview reuses the received record');
+    assert.equal((await ov.resolve(throttled, item)).title, 'Forest', 'an import uses the received record only while lookups are refused');
+    await assert.rejects(ov.resolve(throttled, { ...item, openverseId: '11111111-1111-4111-8111-111111111111' }), e => /limiting requests/.test(e.message) && /about 1 minute,/.test(e.message));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   console.log('OPENVERSE OK: licence policy, search/cache, authoritative imports, redirects, formats, credits/persistence, rate limit');
 })().catch(e => { console.error(e); process.exitCode = 1; });

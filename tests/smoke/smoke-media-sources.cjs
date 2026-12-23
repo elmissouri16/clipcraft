@@ -44,6 +44,18 @@ module.exports=async(win,app,dir)=>{
       check('Previously saved Soundza credential moves to the plugin',soundza.apiKey?.saved&&!JSON.parse(fs.readFileSync(settingsFile)).services?.soundza);
       await q('document.querySelector(\'button[aria-label="Close settings"]\').click()');
       await until('!!document.querySelector(".stock-tile img")');
+      // The system can lose the key that protects saved secrets. The source must stay and accept a new one.
+      const {safeStorage}=require('electron'),decrypt=safeStorage.decryptString;safeStorage.decryptString=()=>{throw Error('Error while decrypting the ciphertext');};
+      const locked=(await q('window.api.mediaSources()')).find(row=>row.name==='Pixabay');
+      check('A source with an unreadable key stays listed and asks for a key',locked?.configured===false);
+      await q('window.__fve.tab("audio")');await q('window.__fve.tab("media")');await until('!!document.querySelector(".stock-key button")');await q('document.querySelector(".stock-key button").click()');
+      await until('!!document.querySelector(`input[aria-label="Pixabay API key"]`)');
+      await until('document.querySelector("[data-plugin-details]").textContent.includes("can no longer be read")');
+      check('Settings says the saved key must be entered again',true);await new Promise(resolve=>setTimeout(resolve,500));await win.capturePage();fs.writeFileSync(path.join(dir,'unreadable-key.png'),(await win.capturePage()).toPNG());
+      await q('window.api.pluginsExtensionSettingsUpdate("clipcraft.pixabay.connection","apiKey","fixture-pix")');safeStorage.decryptString=decrypt;
+      await q('document.querySelector(\'button[aria-label="Close settings"]\').click()');
+      await until('!!document.querySelector(".stock-tile img")');
+      check('A replacement key restores the source',(await q('window.api.mediaSources()')).find(row=>row.name==='Pixabay').configured===true);
       await q('document.querySelector(".stock-tile .tile-star").click();document.querySelector(\'.stock-tile [aria-label="Add to the main track"]\').click()');
       await until('window.__fve.rawProject().videoClips.length===1');
       const first=await q('window.__fve.rawProject().media[0]');

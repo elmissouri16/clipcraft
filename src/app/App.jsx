@@ -75,6 +75,7 @@ import TopBar from './components/TopBar.jsx';
 import SettingsDialog from './components/SettingsDialog.jsx';
 import { actionFor, setActiveKeymap, shortcutHint, WORKS_IN_FIELDS } from './keymap.js';
 import { showAlert, askConfirm } from './dialogs.js';
+import { mediaErrorText } from '../features/library/mediaErrors.js';
 import { AboutDialog } from './components/About.jsx';
 import ScreenRecordDialog from "../features/recording/components/ScreenRecordDialog.jsx";
 import { useScreenRecorder } from "../features/recording/useScreenRecorder.js";
@@ -822,7 +823,7 @@ export default function App() {
   const libraryAdd = async (item) => {
     const still = projectStamp();
     const res = await window.api.mediaSourceAdd(item);
-    if (res.error) return res;
+    if (res.error) return { error: mediaErrorText(res) };
     if (!still()) return { canceled: true };
     let m = projectRef.current.media.find((x) => x.path === res.path);
     if (!m) [m] = addItems([res]);
@@ -853,7 +854,7 @@ export default function App() {
   const stockAdd = async (item, where) => {
     const still = projectStamp();
     const res = await window.api.mediaSourceAdd(item);
-    if (res.error) return res;
+    if (res.error) return { error: mediaErrorText(res) };
     if (!still()) return { canceled: true };
     let m = projectRef.current.media.find((x) => x.path === res.path);
     if (!m) [m] = addItems([res]);

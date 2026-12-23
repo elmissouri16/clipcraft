@@ -1,5 +1,8 @@
 const path = require('node:path');
 const client = require('./client.cjs');
+const net = require('./net.cjs');
+
+const request = control => net.request('Soundza', control);
 
 const SOUNDZA_TAGS = [
   ['Whoosh', { q: 'whoosh' }], ['Transition', { goodFor: 'transition' }], ['UI clicks', { goodFor: 'ui_click' }],
@@ -19,16 +22,16 @@ exports.activate = async function activate(context) {
     async describe() {
       return {kinds:['sfx'], configured:!!await key(), notice:'audio.sounds_from_soundza_under_the_soundza_stan', categories:{sfx:SOUNDZA_TAGS.map(([id]) => id)}};
     },
-    async search(input, {signal}) {
+    async search(input, control) {
       const preset = SOUNDZA_TAGS.find(([id]) => id === input.categoryId)?.[1] || {};
-      return client.search(fetch, await key(), {...preset, ...input, q:input.q || preset.q || ''}, signal);
+      return client.search(request(control), await key(), {...preset, ...input, q:input.q || preset.q || ''}, control.signal);
     },
-    async preview({item}, {signal}) {
-      const file = item.previewUrl ? await client.preview(fetch, cache, item, signal) : await client.download(fetch, cache, item, await key(), signal);
+    async preview({item}, control) {
+      const file = item.previewUrl ? await client.preview(request(control), cache, item, control.signal) : await client.download(request(control), cache, item, await key(), control.signal);
       return {path:file};
     },
-    async download({item}, {signal}) {
-      const file = await client.download(fetch, cache, item, await key(), signal);
+    async download({item}, control) {
+      const file = await client.download(request(control), cache, item, await key(), control.signal);
       const artifact = await context.media.import({path:file, name:item.title + path.extname(file)});
       return {artifact, credit:{title:item.title, creator:item.creator, license:item.license, licenseName:item.licenseName, licenseUrl:item.licenseUrl, landing:item.landing, providerName:'Soundza', line:client.creditLine(item)}};
     },

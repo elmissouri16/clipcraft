@@ -1,5 +1,8 @@
 const path = require('node:path');
 const client = require('./client.cjs');
+const net = require('./net.cjs');
+
+const request = control => net.request('Pixabay', control);
 
 const CHIPS = {
   video: [
@@ -27,16 +30,16 @@ exports.activate = async function activate(context) {
     async describe() {
       return {kinds:['photo','video'], configured:!!await key(), orientation:true, categories:Object.fromEntries(Object.entries(CHIPS).map(([kind,rows]) => [kind, rows.map(([id]) => id)])), notice:'stock.from_pixabay_under_the_pixabay_content_lic'};
     },
-    async search(input, {signal}) {
+    async search(input, control) {
       const preset = CHIPS[input.kind]?.find(([id]) => id === input.categoryId)?.[1] || {};
-      const found = await client.search(request(signal), await key(), {...input, ...preset, q:[input.q, preset.q].filter(Boolean).join(' ')});
+      const found = await client.search(request(control), await key(), {...input, ...preset, q:[input.q, preset.q].filter(Boolean).join(' ')});
       return {...found, results:found.results.map(item => ({...item, license:'pixabay', licenseName:'Pixabay'}))};
     },
-    async preview({item}, {signal}) {
-      return {path:await client.thumbnail(request(signal), cache, item.thumb)};
+    async preview({item}, control) {
+      return {path:await client.thumbnail(request(control), cache, item.thumb)};
     },
-    async download({item}, {signal}) {
-      const file = await client.download(request(signal), cache, item);
+    async download({item}, control) {
+      const file = await client.download(request(control), cache, item);
       const name = ((item.tags || 'Pixabay').split(',')[0].trim() || 'Pixabay') + ' ' + item.id + path.extname(file);
       const artifact = await context.media.import({path:file, name});
       return {artifact, credit:{license:'pixabay', providerName:'Pixabay', creator:item.user, landing:item.pageURL, line:client.creditLine(item)}};
@@ -44,7 +47,3 @@ exports.activate = async function activate(context) {
   });
   await context.ui.registerIntegration({id:'media', title:'Pixabay', point:'media.sources', service:'catalog', order:20});
 };
-
-function request(signal) {
-  return (url, options = {}) => fetch(url, {...options, signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal});
-}

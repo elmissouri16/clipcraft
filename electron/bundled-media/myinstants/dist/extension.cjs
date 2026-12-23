@@ -1,5 +1,8 @@
 const path = require('node:path');
 const client = require('./client.cjs');
+const net = require('./net.cjs');
+
+const request = control => net.request('MyInstants', control);
 
 const TROLL_TAGS = [
   ['Trending', '', 'trending'], ['Best of all time', '', 'best'], ['Bruh', 'bruh'], ['Vine boom', 'vine boom'], ['Laugh', 'laugh'],
@@ -13,22 +16,18 @@ exports.activate = async function activate(context) {
     async describe() {
       return {kinds:['trolls'], configured:true, licenseSummary:'audio.licence_unknown', notice:'audio.meme_sounds_from_myinstants_their_rights_a', categories:{trolls:TROLL_TAGS.map(([id]) => id)}};
     },
-    async search(input, {signal}) {
+    async search(input, control) {
       const preset = TROLL_TAGS.find(([id]) => id === input.categoryId);
-      return client.search(request(signal), {...input, q:[input.q, preset?.[1]].filter(Boolean).join(' '), category:preset?.[2] || input.category});
+      return client.search(request(control), {...input, q:[input.q, preset?.[1]].filter(Boolean).join(' '), category:preset?.[2] || input.category});
     },
-    async preview({item}, {signal}) {
-      return {path:await client.download(request(signal), cache, item)};
+    async preview({item}, control) {
+      return {path:await client.download(request(control), cache, item)};
     },
-    async download({item}, {signal}) {
-      const file = await client.download(request(signal), cache, item);
+    async download({item}, control) {
+      const file = await client.download(request(control), cache, item);
       const artifact = await context.media.import({path:file, name:item.title + path.extname(file)});
       return {artifact, credit:{title:item.title, creator:item.creator, license:'unknown', licenseName:item.licenseName, landing:item.landing, providerName:'MyInstants', line:client.creditLine(item)}};
     },
   });
   await context.ui.registerIntegration({id:'media', title:'MyInstants', point:'media.sources', service:'catalog', order:40});
 };
-
-function request(signal) {
-  return (url, options = {}) => fetch(url, {...options, signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal});
-}
