@@ -319,7 +319,7 @@ input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--primary)
 .stage { position: relative; overflow: hidden; flex: none; border-radius: var(--r-xs); box-shadow: 0 0 0 1px var(--border); }
 .stage-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
-  color: var(--text-3); background: radial-gradient(circle at 50% 40%, #171a24, #0b0c10);
+  padding-inline: 12px; text-align: center; color: var(--text-3); background: radial-gradient(circle at 50% 40%, #171a24, #0b0c10);
 }
 .stage-empty img { width: 72px; height: 72px; opacity: 0.35; filter: grayscale(0.4); }
 .slot, .slot .main-picture { position: absolute; inset: 0; }
@@ -1511,7 +1511,7 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; user-sel
   display: flex; align-items: center; justify-content: space-between; padding: 8px 11px; cursor: default;
   background: #181826; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: var(--r-md); color: var(--text); font-size: 12.5px; font-weight: 550;
 }
-.proj-qrow small { color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.proj-qrow small { color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; text-align: end; }
 .proj-qrow:hover { border-color: rgba(130, 92, 251, 0.55); }
 .proj-qrow.on { border-color: #825cfb; background: rgba(130, 92, 251, 0.13); box-shadow: 0 0 0 1px #825cfb; }
 /* Export quality: Custom controls + the effective-settings line (Project Settings). */
@@ -1856,11 +1856,13 @@ button.save-state.error:hover { background: var(--hover); }
 /* ---------- Audio effects (export) ---------- */
 .afx { margin-top: 10px; border-top: 1px solid var(--border, #2b2b3d); padding-top: 8px; }
 .afx-note { font-size: 11px; opacity: 0.75; margin-bottom: 6px; }
-.afx-row { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.afx-note.on { opacity: 1; padding-inline-start: 8px; border-inline-start: 2px solid var(--primary); }
+/* In a narrow inspector the slider moves under its label instead of shrinking to nothing. */
+.afx-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 2px 0; }
 .afx-label { width: 104px; flex: none; font-size: 12px; }
-.afx-ctl { flex: 1; display: flex; align-items: center; gap: 8px; }
+.afx-ctl { flex: 1 1 130px; min-width: 0; display: flex; align-items: center; gap: 8px; }
 .afx-ctl input[type="range"] { flex: 1; min-width: 0; }
-.afx-val { width: 52px; flex: none; font-size: 11px; opacity: 0.85; }
+.afx-val { min-width: 52px; flex: none; font-size: 11px; opacity: 0.85; }
 .afx-presets { display: flex; flex-wrap: wrap; gap: 5px; margin: 2px 0 10px; }
 .afx-chip {
   height: var(--control-h-sm); padding: 0 9px; border-radius: var(--r-sm); border: 1px solid transparent; cursor: default;
@@ -2077,11 +2079,6 @@ button.save-state.error:hover { background: var(--hover); }
 /* Assets tab (folder-backed pack) + pack rows. Rows are cheap: closed groups render
    nothing, posters lazy-load, and content-visibility keeps long lists scroll-smooth. */
 .asset-group { margin-top: 6px; }
-.assets-empty { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 6px 2px; font-size: 12.5px; }
-.assets-empty p { margin: 0; line-height: 1.55; }
-.assets-tab .assets-empty { align-items: center; text-align: center; padding: 48px 14px 0; }
-.assets-tab .assets-empty svg { opacity: 0.55; margin-bottom: 4px; }
-.assets-empty .path { word-break: break-all; font-size: 11.5px; background: var(--surface-2); border-radius: var(--r-s); padding: 6px 8px; align-self: stretch; }
 .pack-list .lib-row { content-visibility: auto; contain-intrinsic-size: auto 46px; }
 /* Image subs (Characters, Frames…) render as a thumbnail grid instead of rows.
    Own class: this rule previously reused .asset-grid and silently overrode the Media
@@ -2808,7 +2805,7 @@ input[type='range']::-moz-range-thumb { width: 15px; height: 15px; border: 0; bo
 .home-format-text { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .home-format-text b { font-size: 14px; font-weight: 650; }
 .home-format-text span { font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.home-format-size { font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.home-format-use { min-width: 0; font-size: 11.5px; line-height: 1.35; color: var(--text-3); }
 
 .home-tools { display: flex; align-items: center; gap: 8px; }
 .home-search-wrap { position: relative; display: flex; align-items: center; }

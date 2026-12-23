@@ -50,7 +50,7 @@ If ClipCraft closed unexpectedly, Home offers **Recover a previous session** wit
 | Area | What's in it |
 | --- | --- |
 | **Top bar** | The **Project** menu (Projects, Open, Save, Save as, Save as Template), the save state, the **Edit / Agent** workspace switch, the **Plugins** menu, **Settings** and **Export**. |
-| **Left rail** | Libraries: **Media**, **Audio**, **Assets**, **Text**, **Effects**, **Transitions**, **Captions**, **Filters** and **Adjust**. |
+| **Left rail** | Libraries: **Media**, **Audio**, **Text**, **Effects**, **Transitions**, **Captions**, **Filters** and **Adjust**. |
 | **Player** | The composed frame. It has transport controls, a preview speed control (1× to 2×), playback quality, zoom, full screen and **Annotate frame**. You can move, scale, rotate and crop the selected clip directly on the picture. |
 | **Inspector** | Settings for whatever is selected. With nothing selected it shows the project's aspect ratio, resolution, frame rate and export quality. |
 | **Timeline** | Tracks from top to bottom: Effects (when used), **Text**, **Overlay**, **Main** and **Audio**, with a toolbar for tools, snapping, markers, voice-over and zoom. [Timeline editing](timeline.md) |

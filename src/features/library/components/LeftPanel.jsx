@@ -7,9 +7,8 @@ import {packTextTemplates,useCreativePacks,preferredPackLuts,preferredPackColors
 import { useEffect, useRef, useState } from 'react';
 import {
   Blend, Captions as CaptionsIcon, Contrast, Film, FolderOpen, ImagePlus, Music, Plus, SlidersHorizontal,
-  Sparkles, Trash2, Type, Upload, WandSparkles, X, Layers, ChevronDown, ChevronRight, ChevronUp, MonitorUp, LayoutTemplate, Mic, List,
+  Sparkles, Trash2, Type, Upload, WandSparkles, X, Layers, ChevronDown, ChevronRight, ChevronUp, MonitorUp, Mic, List,
 } from 'lucide-react';
-import AssetsTab from './AssetsPanel.jsx';
 import { useAssets } from '../useAssets.js';
 import { mediaTreeCounts, mediaTreeFilter } from '../assetsLib.js';
 import GradePanel from "../../effects/components/GradePanel.jsx";
@@ -40,7 +39,6 @@ import { catalogLabel, catalogName, filterLabel } from '../../../i18n/catalog.js
 export const TABS = [
   { id: 'media', icon: Film, name: t('app.media') },
   { id: 'audio', icon: Music, name: t('edit-plan-card.audio') },
-  { id: 'assets', icon: LayoutTemplate, name: t('assets-panel.assets') },
   { id: 'text', icon: Type, name: t('tts.text') },
   { id: 'effects', icon: WandSparkles, name: t('library.effects') },
   { id: 'transitions', icon: Blend, name: t('library.transitions') },
@@ -110,7 +108,6 @@ export default function LeftPanel(props) {
         {extension&&<ExtensionViewSurface entry={extension} onClose={()=>setTab('media')}/>}
         {activeTab === 'media' && <MediaTab {...p} />}
         {activeTab === 'audio' && <AudioTab {...p} />}
-        {activeTab === 'assets' && <TabFrame><AssetsTab {...p} /></TabFrame>}
         {activeTab === 'text' && <TextTab {...p} />}
         {activeTab === 'effects' && <TabFrame><EffectsTab {...p} /></TabFrame>}
         {activeTab === 'transitions' && <TabFrame><TransitionsTab {...p} /></TabFrame>}
@@ -323,7 +320,7 @@ function AudioTab(props) {
   };
   useEffect(() => {
     if (!lib) return;
-    if (sub === 'auto') { navigate(packSubs.length ? `music:pack:${packSubs[0]}` : 'music:All'); return; }
+    if (sub === 'auto') { navigate(packSubs.length ? `music:pack:${packSubs[0]}` : 'yours'); return; }
     // Navigation can precede the async catalog. Keep the selected collection
     // aligned with the options shown once the catalog arrives or changes.
     if (pack) {

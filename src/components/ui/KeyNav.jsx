@@ -31,7 +31,7 @@ export default function KeyNav({ clip, props, lt, getLt = () => lt, start, fps, 
       )}
       <button type="button" className={`kf-btn ${on ? 'on' : ''}`} disabled={!inside} aria-pressed={on}
         aria-label={on ? t('key-nav.remove_label_keyframe', { label }) : t('key-nav.add_label_keyframe', { label })}
-        title={inside ? (on ? t('key-nav.remove_keyframe') : t('key-nav.add_keyframe')) : t('key-nav.move_the_playhead_over_the_clip')}
+        title={inside ? (on ? t('key-nav.remove_keyframe') : `${t('key-nav.add_keyframe')}\n${t('key-nav.keyframe_help')}`) : t('key-nav.move_the_playhead_over_the_clip')}
         onClick={toggle}>
         <Diamond size={12} fill={on ? 'currentColor' : 'none'} />
       </button>

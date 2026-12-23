@@ -11,7 +11,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, CircleAlert, CircleCheck, Clapperboard, FolderOpen, ImagePlus, Play, X } from 'lucide-react';
 import {
   VIDEO_FORMATS, AUDIO_RATES, CUSTOM_DEFAULTS, ENCODER_PRESETS, EXPORT_PRESETS, EXPORT_PRESET_ORDER, FPS_CHOICES,
-  estimateExport, settingsPatch, storedExportSettings, summaryRows, pluginPresetPatch,
+  estimateExport, exportFrameSize, settingsPatch, storedExportSettings, summaryRows, pluginPresetPatch,
 } from '../exportQuality.js';
 import { exportDuration, toFileUrl } from "../../../state/store.js";
 import { coverTargetFor, posterSourceFor, spriteFrameStyle } from "../../../app/recents.js";
@@ -79,8 +79,8 @@ function Cover({ project, fps, coverT, setCoverT, choosing, setChoosing, onPoste
   );
 }
 
-function Row({ label, children }) {
-  return <div className="x-row"><span className="x-row-label">{label}</span><div className="x-row-ctl">{children}</div></div>;
+function Row({ label, children, help }) {
+  return <div className="x-row" title={help}><span className="x-row-label">{label}</span><div className="x-row-ctl">{children}</div></div>;
 }
 
 export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen, onOpenLicenses, onStart, onPickTarget, onOutput, onRename, onSettings, onResolution, onPosterAt, onPosterImage, onTail, onExtensionActionResult }) {
@@ -239,6 +239,8 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
   const destination = state.bundle ? state.bundleParent : state.target?.file;
   const longest = Math.max(project.width, project.height);
   const capsList = [2160, 1440, 1080, 720, 480];
+  // The cap is on the longest side, so "1080p" would promise more than a landscape video gets: show the real size.
+  const sizeLabel = (cap) => { const { outW, outH } = exportFrameSize(project, cap); return `${outW}×${outH}`; };
   return (
     <div ref={dialog} onKeyDown={dialogKeys} tabIndex={-1} className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="export-title">
       <div className="modal export-modal export-ready">
@@ -268,14 +270,14 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
               <Dropdown value={eff.resCap} ariaLabel={t('export.resolution')} onChange={(v) => onResolution(v)}
                 options={[
                   { value: 0, label: t('export.native_size', { width: project.width, height: project.height }) },
-                  ...capsList.map((c) => ({ value: c, label: c >= longest ? t('export.p_above_project_size', { height: c }) : `${c}p`, disabled: c >= longest })),
+                  ...capsList.map((c) => ({ value: c, label: c >= longest ? t('export.p_above_project_size', { height: c }) : sizeLabel(c), disabled: c >= longest })),
                 ]} />
             </Row>
             <Row label={t('export.quality')}>
               <Dropdown value={stored.pluginPreset ? `plugin:${stored.pluginPreset.digest}/${stored.pluginPreset.contributionId}` : eff.preset} ariaLabel={t('export.quality')}
                 onChange={(v) => { const preset=pluginPresets.find(p=>`plugin:${p.digest}/${p.contributionId}`===v); onSettings(preset ? pluginPresetPatch(project,preset) : settingsPatch(project, {preset:v,custom})); }}
                 options={[
-                  ...EXPORT_PRESET_ORDER.map(id=>({value:id,label:id==='custom'?t('curve-editor.custom'):EXPORT_PRESETS[id].name})),
+                  ...EXPORT_PRESET_ORDER.map(id=>({value:id,label:id==='custom'?t('curve-editor.custom'):`${EXPORT_PRESETS[id].name} · ${EXPORT_PRESETS[id].blurb}`})),
                   ...pluginPresets.map(p=>({value:`plugin:${p.digest}/${p.contributionId}`,label:`${p.name} · ${p.pluginName}`})),
                   ...(stored.pluginPreset && !pluginPresets.some(p=>p.digest===stored.pluginPreset.digest&&p.contributionId===stored.pluginPreset.contributionId) ? [{value:`plugin:${stored.pluginPreset.digest}/${stored.pluginPreset.contributionId}`,label:t('plugins.saved_preset',{name:stored.pluginPreset.name})}] : []),
                 ]} />
@@ -283,26 +285,26 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
             </Row>
             {eff.preset === 'custom' && (
               <div className="x-custom">
-                <Row label={t('export.mode')}>
+                <Row label={t('export.mode')} help={t('export.mode_help')}>
                   <div className="seg-tabs x-seg" role="tablist" aria-label={t('export.quality_mode')}>
                     <button type="button" role="tab" aria-selected={custom.mode === 'crf'} className={custom.mode === 'crf' ? 'on' : ''} onClick={() => setCustom({ mode: 'crf' })}>{t('export.crf')}</button>
                     <button type="button" role="tab" aria-selected={custom.mode === 'bitrate'} className={custom.mode === 'bitrate' ? 'on' : ''} onClick={() => setCustom({ mode: 'bitrate' })}>{t('export.bitrate')}</button>
                   </div>
                 </Row>
                 {custom.mode === 'crf' ? (
-                  <Row label={t('export.crf')}>
+                  <Row label={t('export.crf')} help={t('export.crf_help')}>
                     <input type="range" min="0" max={eff.codecFamily==='vp9'?63:51} step="1" value={Math.min(custom.crf,eff.codecFamily==='vp9'?63:51)} aria-label={t('export.crf')}
                       onChange={(e) => setCustom({ crf: Number(e.target.value) })} />
                     <span className="x-num">{eff.crf}</span>
                   </Row>
                 ) : (
-                  <Row label={t('export.bitrate')}>
+                  <Row label={t('export.bitrate')} help={t('export.bitrate_help')}>
                     <input type="number" min="0.5" max="100" step="0.5" value={custom.bitrateMbps} aria-label={t('export.bitrate_in_megabits_per_second')}
                       onChange={(e) => setCustom({ bitrateMbps: Number(e.target.value) })} />
                     <span className="x-num">{t('export.mbps')}</span>
                   </Row>
                 )}
-                <Row label={t('export.codec')}>
+                <Row label={t('export.codec')} help={t('export.codec_help')}>
                   <Dropdown value={eff.codecFamily} onChange={(v) => setCustom({ codec: v })} ariaLabel={t('export.codec')}
                     options={[
                       ...(eff.format==='webm'?[]:[{ value: 'h264', label: 'H.264' },
@@ -314,7 +316,7 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
                   <Dropdown value={custom.fps} onChange={(v) => setCustom({ fps: v })} ariaLabel={t('home.frame_rate')}
                     options={FPS_CHOICES.map((f) => ({ value: f, label: f === 0 ? t('export.project_fps', { fps: project.fps }) : `${f} fps` }))} />
                 </Row>
-                <Row label={t('export.encoder')}>
+                <Row label={t('export.encoder')} help={t('export.encoder_help')}>
                   <Dropdown value={custom.encoderPreset} onChange={(v) => setCustom({ encoderPreset: v })} ariaLabel={t('inspector.encoder_preset')}
                     options={ENCODER_PRESETS.map((p) => ({ value: p, label: p }))} />
                 </Row>
@@ -325,8 +327,7 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
               </div>
             )}
             <Row label={t('home.format')}><Dropdown value={eff.format||'mp4'} ariaLabel={t('export.output_format')} options={Object.values(VIDEO_FORMATS).map(format=>({value:format.id,label:format.name,disabled:format.id==='webm'&&state.caps?.vp9===false}))} onChange={format=>onSettings(settingsPatch(project,{...stored,format}))}/></Row>
-            <Row label={t('export.est_bitrate')}><span className="x-static">{est.exact ? t('export.mbps_value', { mbps: est.videoMbps }) : t('export.approx_mbps', { mbps: est.videoMbps.toFixed(1) })}</span></Row>
-            {state.tail && <label className="export-dialog-note">
+            {state.tail && <label className="export-dialog-note" title={t('export.include_timeline_tail_help')}>
               <input type="checkbox" checked={!!state.includeTail} onChange={e => onTail(e.target.checked)} />{' '}
               {t('export.include_timeline_tail')}
             </label>}
@@ -335,7 +336,7 @@ export default function ExportDialog({ state, onCancel, onClose, onShow, onOpen,
             </button>
             {details && (
               <div className="export-summary">
-                {summaryRows(eff, project).map(([k, v]) => (
+                {[...summaryRows(eff, project), [t('export.est_bitrate'), est.exact ? t('export.mbps_value', { mbps: est.videoMbps }) : t('export.approx_mbps', { mbps: est.videoMbps.toFixed(1) })]].map(([k, v]) => (
                   <div key={k} className="export-summary-row"><span>{k}</span><b>{v}</b></div>
                 ))}
                 {eff.notes.map((n) => <p key={n} className="export-dialog-note">{n}</p>)}

@@ -66,7 +66,7 @@ function LutSection({ lut, onChange, dispatch }) {
   return (
     <section className="grade-group">
       <div className="grade-title">LUT</div>
-      <div className="lut-row">
+      <div className="lut-row" title={t('grade.lut_help')}>
         <select value={current} aria-label="LUT" onChange={(e) => choose(e.target.value)}>
           <option value="">{t('grade.none')}</option>
           <optgroup label="slay">

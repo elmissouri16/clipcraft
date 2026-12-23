@@ -5,8 +5,8 @@ import React from 'react';
 import { AUDIO_PRESETS, activePreset } from "../../effects/audioPresets.js";
 import { t } from '../../../i18n/index.js';
 
-const Row = ({ label, children }) => (
-  <div className="afx-row">
+const Row = ({ label, children, hint }) => (
+  <div className="afx-row" title={hint}>
     <span className="afx-label">{label}</span>
     <span className="afx-ctl">{children}</span>
   </div>
@@ -19,11 +19,15 @@ const Range = ({ value, min, max, step = 1, fmt, onChange, aria }) => (
   </>
 );
 const Toggle = ({ label, checked, onChange, hint }) => (
-  <Row label={label}>
-    <input type="checkbox" checked={checked} aria-label={label} title={hint}
+  <Row label={label} hint={hint}>
+    <input type="checkbox" checked={checked} aria-label={label}
       onChange={(e) => onChange(e.target.checked)} />
   </Row>
 );
+
+// Whether anything here changes the exported sound, which is when the note about the preview matters.
+const hasActiveFx = (f) => !!(f.highpass || f.lowpass || f.pitch || f.comp || f.limit || f.denoise || f.loudnorm || f.echo
+  || Object.values(f.eq || {}).some(Boolean));
 
 export default function AudioFxControls({ fx, onChange }) {
   const f = fx || {};
@@ -34,7 +38,8 @@ export default function AudioFxControls({ fx, onChange }) {
   const active = activePreset(f);
   return (
     <div className="afx">
-      <div className="afx-note">{t('audio-fx.audio_effects_apply_on_export_the_preview')}</div>
+      <div className={`afx-note ${hasActiveFx(f) ? 'on' : ''}`}>{t('audio-fx.audio_effects_apply_on_export_the_preview')}
+        {hasActiveFx(f) && <> {t('audio-fx.hear_the_result_now')}</>}</div>
       <div className="afx-presets" role="group" aria-label={t('audio-fx.audio_presets')}>
         {AUDIO_PRESETS.map((p) => (
           <button key={p.id} type="button" className={`afx-chip ${active?.id === p.id ? 'on' : ''}`}
@@ -44,13 +49,13 @@ export default function AudioFxControls({ fx, onChange }) {
       </div>
       <div className="afx-group">
         <div className="afx-group-title">{t('audio-fx.filters')}</div>
-        <Row label={t('audio-fx.high_pass')}>
+        <Row label={t('audio-fx.high_pass')} hint={t('audio-fx.high_pass_help')}>
           <Range value={f.highpass || 0} min={0} max={400} step={5} aria="High-pass filter cutoff"
-            fmt={(v) => (v < 20 ? 'Off' : `${v} Hz`)} onChange={(v) => set({ highpass: v })} />
+            fmt={(v) => (v < 20 ? t('app.off') : `${v} Hz`)} onChange={(v) => set({ highpass: v })} />
         </Row>
-        <Row label={t('audio-fx.low_pass')}>
+        <Row label={t('audio-fx.low_pass')} hint={t('audio-fx.low_pass_help')}>
           <Range value={f.lowpass || 20000} min={4000} max={20000} step={500} aria="Low-pass filter cutoff"
-            fmt={(v) => (v >= 20000 ? 'Off' : `${(v / 1000).toFixed(1).replace(/\.0$/, '')} kHz`)}
+            fmt={(v) => (v >= 20000 ? t('app.off') : `${(v / 1000).toFixed(1).replace(/\.0$/, '')} kHz`)}
             onChange={(v) => set({ lowpass: v >= 20000 ? 0 : v })} />
         </Row>
       </div>
@@ -71,11 +76,11 @@ export default function AudioFxControls({ fx, onChange }) {
       </div>
       <div className="afx-group">
         <div className="afx-group-title">{t('audio-fx.dynamics_cleanup')}</div>
-        <Toggle label={t('audio-fx.compressor')} checked={!!f.comp} onChange={(v) => set({ comp: v })} />
-        <Toggle label={t('audio-fx.limiter')} checked={!!f.limit} onChange={(v) => set({ limit: v })} />
-        <Toggle label={t('audio-fx.noise_reduction')} checked={!!f.denoise} onChange={(v) => set({ denoise: v })} />
+        <Toggle label={t('audio-fx.compressor')} checked={!!f.comp} hint={t('audio-fx.compressor_help')} onChange={(v) => set({ comp: v })} />
+        <Toggle label={t('audio-fx.limiter')} checked={!!f.limit} hint={t('audio-fx.limiter_help')} onChange={(v) => set({ limit: v })} />
+        <Toggle label={t('audio-fx.noise_reduction')} checked={!!f.denoise} hint={t('audio-fx.noise_reduction_help')} onChange={(v) => set({ denoise: v })} />
         <Toggle label={t('audio-fx.loudness_normalize')} checked={!!f.loudnorm} onChange={(v) => set({ loudnorm: v })}
-          hint="Normalize loudness to −14 LUFS on export (loudnorm)" />
+          hint={t('audio-fx.loudness_normalize_help')} />
         <Row label={t('audio-fx.echo')}>
           <input type="checkbox" checked={!!f.echo} aria-label={t('audio-fx.echo')}
             onChange={(e) => set({ echo: e.target.checked ? { delay: 180, decay: 0.3 } : null })} />

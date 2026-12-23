@@ -52,10 +52,10 @@ function ProjectDetails({ project, dispatch, duration }) {
   const custom = stored.custom;
   const audioCodec=eff.audioCodec==='opus'?'Opus':'AAC';
   const QROWS = [
-    { id: 'low', small: `CRF 28 · ≤720 · ${audioCodec} 96k` },
-    { id: 'medium', small: `CRF 23 · ≤1080 · ${audioCodec} 128k` },
-    { id: 'high', small: t('inspector.crf_18_full_size_aac_192k').replace('AAC',audioCodec) },
-    { id: 'ultra', small: t('inspector.crf_14_full_size_aac_320k').replace('AAC',audioCodec) },
+    { id: 'low', title: `CRF 28 · ≤720 · ${audioCodec} 96k` },
+    { id: 'medium', title: `CRF 23 · ≤1080 · ${audioCodec} 128k` },
+    { id: 'high', title: t('inspector.crf_18_full_size_aac_192k').replace('AAC',audioCodec) },
+    { id: 'ultra', title: t('inspector.crf_14_full_size_aac_320k').replace('AAC',audioCodec) },
     { id: 'custom', small: t('inspector.your_own_settings') },
   ];
   return (
@@ -95,9 +95,9 @@ function ProjectDetails({ project, dispatch, duration }) {
         <span className="proj-label">{t('inspector.export_quality')}</span>
         <div className="proj-quality" role="radiogroup" aria-label={t('inspector.export_quality')}>
           {QROWS.map((o) => (
-            <button key={o.id} type="button" role="radio" aria-checked={stored.preset === o.id}
+            <button key={o.id} type="button" role="radio" aria-checked={stored.preset === o.id} title={o.title}
               className={`proj-qrow ${stored.preset === o.id ? 'on' : ''}`} onClick={() => setPreset(o.id)}>
-              <span>{o.id === 'custom' ? t('curve-editor.custom') : EXPORT_PRESETS[o.id].name}</span><small>{o.small}</small>
+              <span>{o.id === 'custom' ? t('curve-editor.custom') : EXPORT_PRESETS[o.id].name}</span><small>{o.small || EXPORT_PRESETS[o.id].blurb}</small>
             </button>
           ))}
         </div>
@@ -110,13 +110,13 @@ function ProjectDetails({ project, dispatch, duration }) {
               ))}
             </div>
             {custom.mode === 'crf' ? (
-              <label className="field">
+              <label className="field" title={t('export.crf_help')}>
                 <span>{t('inspector.crf_value', { value: eff.crf })}</span>
                 <input type="range" min="0" max={eff.codecFamily==='vp9'?63:51} step="1" value={Math.min(custom.crf,eff.codecFamily==='vp9'?63:51)} aria-label={t('inspector.custom_crf')}
                   onChange={(e) => setCustom({ crf: Number(e.target.value) })} />
               </label>
             ) : (
-              <label className="field">
+              <label className="field" title={t('export.bitrate_help')}>
                 <span>{t('inspector.video_bitrate_mbps', { value: custom.bitrateMbps })}</span>
                 <input type="range" min="1" max="60" step="1" value={custom.bitrateMbps} aria-label={t('inspector.custom_bitrate')}
                   onChange={(e) => setCustom({ bitrateMbps: Number(e.target.value) })} />
@@ -140,7 +140,7 @@ function ProjectDetails({ project, dispatch, duration }) {
                 ))}
               </div>
             </div>
-            <div className="export-custom-row">
+            <div className="export-custom-row" title={t('export.codec_help')}>
               <span className="export-custom-label">{t('export.codec')}</span>
               <div className="proj-seg" role="radiogroup" aria-label={t('export.codec')}>
                 {(eff.format==='webm'?[['vp9','VP9']]:eff.format==='mkv'?[['h264','H.264'],['h265','H.265'],['vp9','VP9']]:[['h264', 'H.264'], ['h265', 'H.265']]).map(([id, name]) => (

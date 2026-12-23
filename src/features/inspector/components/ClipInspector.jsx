@@ -282,8 +282,8 @@ export default function ClipInspector({ clip, media, project, set, dispatch, tra
       {tab === 'video' && (
         <>
           <div className="seg-tabs small" role="tablist">
-            {[['basic', t('clip.basic')], ['key', t('clip.chroma_brush')], ['mask', t('clip.mask')]].map(([id, name]) => (
-              <button key={id} role="tab" aria-selected={sub === id} className={sub === id ? 'on' : ''} onClick={() => setSub(id)}>{name}</button>
+            {[['basic', t('clip.basic')], ['key', t('clip.chroma_brush'), t('clip.chroma_brush_help')], ['mask', t('clip.mask'), t('clip.mask_help')]].map(([id, name, help]) => (
+              <button key={id} role="tab" aria-selected={sub === id} title={help} className={sub === id ? 'on' : ''} onClick={() => setSub(id)}>{name}</button>
             ))}
           </div>
 
@@ -524,7 +524,7 @@ export default function ClipInspector({ clip, media, project, set, dispatch, tra
               ))}
             </div>
           </label>
-          <div className="numrow">
+          <div className="numrow" title={t('clip.source_help')}>
             <span className="numrow-label">{t('clip.source')}</span>
             <NumBox label={t('clip.in')} step={0.1} value={clip.in} onChange={(v) => set({ in: Math.max(0, Math.min(v, clip.out - 0.1)) })} />
             <NumBox label={t('clip.out')} step={0.1} value={clip.out} onChange={(v) => set({ out: Math.max(clip.in + 0.1, Math.min(v, media?.duration ?? v)) })} />

@@ -215,13 +215,13 @@ export default function HomeScreen({ recents, templates = [], onUseTemplate, onR
           </div>
           <div className="home-formats">
             {PRESETS.map((p) => (
-              <button key={p.ratio} type="button" className="home-frame-card" onClick={() => onNew(p, fps)} aria-label={t('home.new_ratio_project', { ratio: p.ratio })} title={`${p.label} · ${p.use}`}>
+              <button key={p.ratio} type="button" className="home-frame-card" onClick={() => onNew(p, fps)} aria-label={t('home.new_ratio_project', { ratio: p.ratio })} title={`${p.label} · ${p.size}`}>
                 <FormatShape ratio={p.ratio} />
                 <span className="home-format-text">
                   <b>{p.ratio}</b>
                   <span>{p.label}</span>
                 </span>
-                <span className="home-format-size">{p.size}</span>
+                <span className="home-format-use">{p.use}</span>
               </button>
             ))}
           </div>
