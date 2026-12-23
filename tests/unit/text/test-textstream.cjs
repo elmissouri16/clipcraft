@@ -75,6 +75,20 @@ const frame = (x, a = 200) => {
   bad.kill();
   await bad.done.then(() => { throw new Error('killed stream finished'); }, () => {});
 
+  // Canceling stops FFmpeg at any moment, also while it starts or waits for the next frame.
+  const stopped = await Promise.all(Array.from({ length: 24 }, async (_, i) => {
+    const sub = path.join(dir, `cancel-${i}`);
+    fs.mkdirSync(sub);
+    const c = new TextStream(ffmpegPath, sub, W, H, 30);
+    c.add(a).catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, i * 10));
+    c.kill();
+    const ended = await Promise.race([c.done.then(() => true, () => true), new Promise((resolve) => setTimeout(resolve, 5000, false).unref())]);
+    if (!ended) c.proc.kill('SIGKILL');
+    return ended;
+  }));
+  assert(stopped.every(Boolean), `${stopped.filter((ended) => !ended).length} of ${stopped.length} canceled streams left FFmpeg running`);
+
   fs.rmSync(dir, { recursive: true, force: true });
   console.log('TEXT STREAM OK');
 })().catch((e) => { console.error(e); process.exit(1); });

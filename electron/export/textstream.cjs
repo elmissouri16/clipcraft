@@ -122,7 +122,8 @@ class TextStream {
 
   kill() {
     this.pipe?.close();
-    if (this.proc.exitCode === null) this.proc.kill();
+    // A gentle stop can be missed while FFmpeg waits for its next frame, and it would then never exit.
+    if (this.proc.exitCode === null) this.proc.kill('SIGKILL');
   }
 }
 
