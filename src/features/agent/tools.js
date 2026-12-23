@@ -15,6 +15,7 @@ import { SEQUENCE_TOOLS, runTimelineEdits, timelineEditDeclaration, unknownArgum
 import { validateToolCall } from '../../../shared/toolArguments.mjs';
 import { framesAtCuts, inspectTimeline, round6, timelineChanges } from './timelineInspection.js';
 import { projectRevision, audioRevision } from './context.js';
+import { followedContent } from './followMain.js';
 import { prepareCaptionSegments } from "../text/subtitles.js";
 import { newValidationIssues, validateAgentProject, verifyActionResults } from './validation.js';
 import { projectScenes, filterScenes, findObservedActions, storyboardSamples } from './sceneMap.js';
@@ -574,7 +575,9 @@ export function createToolRunner(ctx) {
     return result;
   };
   const dispatch = (action, { coverExport = true } = {}) => {
-    if (coverExport) action = { ...action, coverExport: true };
+    // followMain: captions, sound, overlays and effects stay with the pictures an edit of Main moves.
+    // A batch (a frame hold, a linked move) times its own pieces.
+    action = { ...action, ...(action.type === 'batch' ? {} : { followMain: true }), ...(coverExport ? { coverExport: true } : {}) };
     if (ctx.isCanceled?.()) throw new Error('Editing stopped.');
     if (ctx.editActive && !ctx.editActive()) throw new Error('The project changed outside this request. Refresh before editing again.');
     if (operation && !operation.wrote && projectRevision(ctx.getProject()) !== operation.revision) throw new Error('The project changed while this operation was running. Its stale result was not applied.');
@@ -588,7 +591,7 @@ export function createToolRunner(ctx) {
     if (issues.length) throw new Error(`Edit validation failed: ${issues.join(' ')}`);
     ctx.authorizeWrite?.();
     operation?.actions.push(action);
-    if (operation) operation.wrote = true;
+    if (operation) { operation.wrote = true; operation.followed = followedContent(before, candidate, action, operation.followed); }
     ctx.dispatch(planned.action);
   };
   const addProbed = result => {
@@ -602,7 +605,8 @@ export function createToolRunner(ctx) {
   const project = () => ctx.getProject();
   const after = async (extra = {}) => {
     await ctx.settle();
-    return { ok: true, duration_sec: round6(exportDuration(project())), timeline_extent_sec: round6(projectDuration(project())), revision: projectRevision(project()), ...extra };
+    return { ok: true, duration_sec: round6(exportDuration(project())), timeline_extent_sec: round6(projectDuration(project())), revision: projectRevision(project()),
+      ...(operation?.followed ? { followed_main: operation.followed } : {}), ...extra };
   };
   // The audio clip that plays a picture clip's sound: its Detach-audio partner, or an extracted copy
   // (same media, its source window and timeline span overlapping the picture's). null when none.
@@ -1857,8 +1861,9 @@ export function createToolRunner(ctx) {
         case 'mute':
         case 'unmute':
           if (f.track !== 'video' && f.track !== 'overlay') return { error: 'mute / unmute is for main-track and overlay videos; use set_volume for the audio track.' };
-          dispatch({ type: 'update', track: f.track, id: clip_id, patch: { muted: action === 'mute' } });
-          return after();
+          // A clip silenced with volume 0 must be heard again after unmute.
+          dispatch({ type: 'update', track: f.track, id: clip_id, patch: { muted: action === 'mute', ...(action === 'unmute' && f.clip.volume === 0 ? { volume: 1 } : {}) } });
+          return after(action === 'unmute' && f.clip.volume === 0 ? { volume: 1 } : {});
         default:
           return { error: 'action must be duplicate, extract_audio, to_overlay, to_main, mute or unmute.' };
       }

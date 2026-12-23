@@ -263,7 +263,9 @@ ok(await run('trim_clip', { clip_id: 'b', start_sec: 2 }), 'trim the start of th
 let b = p().videoClips.find((c) => c.id === 'b');
 assert.deepEqual([b.in, b.out], [12, 20]);
 err(await run('trim_clip', { clip_id: 'b', end_sec: 100 }), /source runs out/, 'cannot extend past the source');
-ok(await run('trim_clip', { clip_id: tid, end_sec: 5 }), 'trim a text');
+const movedText = p().textClips.find((c) => c.id === tid).start;
+assert.ok(movedText > 1, 'the title moved with its shot when Main was reordered');
+ok(await run('trim_clip', { clip_id: tid, end_sec: movedText + 4 }), 'trim a text');
 assert.equal(p().textClips.find((c) => c.id === tid).duration, 4);
 r = await run('clip_tools', { clip_id: 'a', action: 'extract_audio' });
 ok(r, 'extract_audio');

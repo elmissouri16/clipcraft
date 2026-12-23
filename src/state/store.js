@@ -1333,11 +1333,24 @@ function ripplesMain(action) {
   if (['delete', 'trimClip', 'trimAtPlayhead', 'setMagnet', 'paste'].includes(action.type)) {
     return action.track === 'video' || action.type === 'trimAtPlayhead' && action.track === 'audio';
   }
-  return ['addToTimeline', 'pasteSelection', 'duplicate', 'moveToMain', 'moveToOverlay', 'removeMedia'].includes(action.type);
+  return ['addToTimeline', 'pasteSelection', 'duplicate', 'moveToMain', 'moveToOverlay', 'removeMedia'].includes(action.type)
+    || !!action.followMain && action.type === 'moveVideo';
 }
 
+// The part of a caption still spoken after its shot was trimmed: { clip }, or null when none of it is.
+function cropCaption(clip, from, to) {
+  if (to - from < 0.1) return null;
+  if (from < 1e-7 && to > clip.duration - 1e-7) return clip;
+  const next = { ...clip, duration: to - from, ...cropWordTiming(clip, from, to) };
+  return clip.words?.length && !next.words.length ? null : next;
+}
+
+// followMain (agent edits): every unlocked free layer follows its picture, whatever its Ripple switch says.
+// Captions of footage the edit removed go with it, a caption that is partly cut keeps the part still
+// spoken, and content that filled the old length (a music bed) ends with the new one.
 function rippleWithMain(before, after, action) {
-  if (before.videoClips === after.videoClips || !Object.values(before.layerState || {}).some(state => state?.ripple)) return null;
+  const follow = !!action.followMain, removes = action.followMain === true; // 'shift': move only
+  if (before.videoClips === after.videoClips || !follow && !Object.values(before.layerState || {}).some(state => state?.ripple)) return null;
   // Filling automatic coverage keeps the time of every existing picture and
   // free-track clip. The synthetic tail's new start is not a sync anchor.
   if (action.type === 'addToTimeline' && action.index == null && trailingCoverage(before)) return null;
@@ -1354,16 +1367,38 @@ function rippleWithMain(before, after, action) {
     }
   }
   const oldEnd = previous.at(-1).end;
-  const endShift = (layout.at(-1)?.end ?? 0) - oldEnd;
-  const shiftAt = time => {
-    if (time >= oldEnd - 1e-7) return endShift;
+  const newEnd = layout.at(-1)?.end ?? 0, endShift = newEnd - oldEnd;
+  if (follow && action.type === 'moveToOverlay') {
+    // The picture itself moved: what was timed to it moves along.
+    const lifted = after.overlayClips.find(c => c.id === action.id);
+    if (lifted) current.set(lifted.id, { clip: lifted, start: lifted.start });
+  }
+  const rowAt = time => {
     let low = 0, high = previous.length;
     while (low < high) {
       const mid = (low + high) >>> 1;
       if (previous[mid].start <= time + 1e-7) low = mid + 1;
       else high = mid;
     }
-    const row = previous[low - 1];
+    return previous[low - 1];
+  };
+  // A caption belongs to the words of its shot: what is left of it, or null when the edit removed them.
+  const spokenPart = clip => {
+    const row = clip.start < oldEnd - 1e-7 ? rowAt(clip.start) : null;
+    if (!row || row.clip.gap) return clip;
+    const kept = current.get(row.clip.id);
+    if (!kept) return endShift < -1e-7 ? null : clip;
+    if (kept.clip.gap || kept.clip.mediaId !== row.clip.mediaId) return clip;
+    const speed = row.clip.speed || 1, head = (kept.clip.in - row.clip.in) / speed, tail = (kept.clip.out - row.clip.in) / speed;
+    const at = clip.start - row.start, end = at + clip.duration;
+    if (head < 1e-7 && tail > row.end - row.start - 1e-7) return clip; // the shot kept its whole range
+    const from = Math.max(0, head - at), to = end > row.end - row.start + 1e-7 && tail > at + 0.1 ? clip.duration - Math.max(0, row.end - row.start - tail) : Math.min(end, tail) - at;
+    const part = cropCaption(clip, from, to);
+    return part && from > 1e-7 ? { ...part, start: clip.start + from } : part;
+  };
+  const shiftAt = time => {
+    if (time >= oldEnd - 1e-7) return endShift;
+    const row = rowAt(time);
     const retained = row && current.get(row.clip.id);
     if (!retained) return 0;
     if (row.clip.gap || retained.clip.gap || row.clip.mediaId !== retained.clip.mediaId) return retained.start - row.start;
@@ -1373,24 +1408,41 @@ function rippleWithMain(before, after, action) {
     if (sourceTime < retained.clip.in - 1e-7 || sourceTime >= retained.clip.out) return 0;
     return retained.start + (sourceTime - retained.clip.in) / (retained.clip.speed || 1) - time;
   };
+  // Automatic coverage is sized from this content, so it never cuts it.
+  const endsWithMain = removes && endShift < -1e-7 && trailingCoverage(before) === null;
   let next = after;
   const moved = [];
   for (const track of FREE_TRACKS) {
     const key = TRACKS[track], old = new Map((before[key] || []).map(c => [c.id, c]));
     const linked = pictureLinked(after, track);
-    const count = moved.length;
-    const clips = (after[key] || []).map(clip => {
+    let changed = false;
+    const clips = (after[key] || []).flatMap(clip => {
       const state = layerStateOf(after, track, clipLayer(track, clip));
-      if (!state.ripple || state.locked || linked(clip) || old.get(clip.id)?.start !== clip.start) return clip;
-      const delta = shiftAt(clip.start);
-      if (Math.abs(delta) < 1e-7) return clip;
-      const shifted = { ...clip, start: clip.start + delta };
-      moved.push({ track, clip: shifted });
-      return shifted;
+      if (!follow && !state.ripple || state.locked || linked(clip) || old.get(clip.id)?.start !== clip.start) return [clip];
+      let base = clip;
+      if (removes && track === 'text' && clip.caption) {
+        base = spokenPart(clip);
+        if (!base) { changed = true; return []; }
+      }
+      const delta = shiftAt(base.start);
+      let placed = Math.abs(delta) < 1e-7 ? base : { ...base, start: base.start + delta };
+      // What played inside the old length and now passes the new end stops there with it.
+      const length = freeLen(track, placed), overrun = placed.start + length - newEnd;
+      if (endsWithMain && track !== 'custom' && overrun > 1e-6 && clip.start + freeLen(track, clip) <= oldEnd + 1e-6) {
+        const kept = length - overrun;
+        if (kept < 0.1) { changed = true; return []; }
+        if (track === 'text' || track === 'effect') placed = placed.caption ? cropCaption(placed, 0, kept) : { ...placed, duration: kept };
+        else { const out = placed.in + kept * (placed.speed || 1); placed = { ...placed, out, ...trimmedTiming(placed, { ...placed, out }) }; }
+        if (!placed) { changed = true; return []; }
+      }
+      if (placed === clip) return [clip];
+      changed = true;
+      moved.push({ track, clip: placed });
+      return [placed];
     });
-    if (moved.length > count) next = { ...next, [key]: clips };
+    if (changed) next = { ...next, [key]: clips };
   }
-  return moved.length ? { project: next, moved } : null;
+  return next === after ? null : { project: next, moved };
 }
 
 // A handle can uncover a previously discarded edge, even after saving the project.
@@ -2636,7 +2688,8 @@ export function planMediaImport(base) {
       if (!['addMedia', 'addToTimeline', 'addOverlayClip', 'update'].includes(action.type)) throw Error('Invalid media import action.');
       if (actionLocked(project, action)) throw Error('The requested edit is blocked by a locked layer. Unlock it first.');
       const before = project;
-      project = prepareProjectAction(project, { ...action, coverExport: true }).project;
+      // Placed whole and then cut to its range: what follows Main moves twice and ends where it belongs.
+      project = prepareProjectAction(project, { ...action, coverExport: true, followMain: 'shift' }).project;
       if (before === project && action.type !== 'update') throw Error('Could not import this selection onto the requested layers.');
       actions.push(action);
     },
@@ -3689,7 +3742,7 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     const isTrim = a.type === 'trimClip' || (a.type === 'update' && a.trimWindow);
     const synced = a.type === 'load' ? reduced : syncLinked(linkBase, reduced, preserved, isTrim);
     if (ripple?.moved.some(({ track, clip }) => clip.start < -1e-6 ||
-      LAYERED[track] && !layerFree(synced, track, layerOf(clip), clip.start, freeLen(track, clip), clip.id))) return state;
+      !a.followMain && LAYERED[track] && !layerFree(synced, track, layerOf(clip), clip.start, freeLen(track, clip), clip.id))) return state;
     next = placeLayers(synced, a.type === 'load' ? undefined : state.present);
     if (!a.coverExport && !state.gestureStart && a.type !== 'load') next = resizeAutomaticCoverage(state.present, next);
   }
