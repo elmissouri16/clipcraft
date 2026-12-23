@@ -392,7 +392,8 @@ export default function App() {
         const rec = await slotRecord(p, file, force);if (!rec) return;
         // A failed write marks nothing as written: the next change writes the whole slot again.
         if (!await window.api.slotWrite(rec)) { a.slotDocDirty = true; return; }
-        refreshSlots();
+        // Only Home shows the list, and it reads a new one when it opens.
+        if (screenRef.current === 'home') refreshSlots();
         a.slotDocId = p.id;
         if (rec.chatJson !== undefined && a.project.craftAI === p.craftAI) a.slotChat = p.craftAI;
       });
