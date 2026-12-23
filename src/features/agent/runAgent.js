@@ -7,7 +7,7 @@ import { createToolCatalog } from './toolCatalog.js';
 import { newValidationIssues, validateAgentProject } from './validation.js';
 import { captureVisualReview, updateVisualRequirements, markVisualCoverage, nextVisualSamples } from './visualVerification.js';
 import { introducedIssues } from './editorial.js';
-import { latestEditorRevision, prepareContext, projectRevision, recallContext } from './context.js';
+import { COMPLETION_CHECK, contentRevision, latestEditorRevision, prepareContext, projectRevision, recallContext } from './context.js';
 import { timelineFocus } from './timelineInspection.js';
 import { editorialPlanContext, editorialStyleContext } from '../../../shared/editorialPlan.mjs';
 import { describeToolActivity, imageActivityProgress } from './toolActivity.js';
@@ -58,8 +58,16 @@ export const SYSTEM_PROMPT = `You are CraftAI inside ClipCraft. Edit the current
 
 // A corrected edit may use a different tool (e.g. edit_text for a title
 // animation). Reads, evidence capture and previews cannot stand in for a write.
+// A setter that later succeeds on the same clips has done the job, and a call that was refused before it
+// ran (wrong arguments) is answered by the next valid call of that tool; neither needs retry_of.
+const SETTERS = /^(set_|edit_text$|trim_clip$|move_clip$)/;
+const sameTargets = (failure, args) => {
+  const named = [args.clip_id, ...(Array.isArray(args.clip_ids) ? args.clip_ids : [])].filter(id => typeof id === 'string' && id);
+  return !!failure.targets?.length && failure.targets.every(id => named.includes(id));
+};
 export const clearsFailure = (id, failure, name, args = {}) => {
   if (isEditorWrite(failure.name) && !isEditorWrite(name, args)) return false;
+  if (failure.name === name && (failure.rejected || SETTERS.test(name) && sameTargets(failure, args))) return true;
   return failure.key === editTarget(name, args) || [].concat(args?.retry_of ?? []).includes(id);
 };
 
@@ -78,8 +86,10 @@ export function pruneFailures(failures, project) {
 export const unresolvedReport = (failures) => ({
   error: `${failures.size} failed operation${failures.size === 1 ? '' : 's'} not resolved: ${[...failures].map(([id, f]) => `${id} (${f.name}): ${f.error}`).join(' ')}`,
   unresolved_operations: [...failures].map(([id, f]) => ({ failed_operation_id: id, tool: f.name, error: f.error })),
-  how_to_resolve: 'Repeat the call once it can succeed, or set retry_of to its failed_operation_id on the corrected call. A failed edit requires an editing action. Failures on clips deleted since clear by themselves.',
+  how_to_resolve: 'Repeat the call once it can succeed, or set retry_of to its failed_operation_id on the corrected call. A failed edit requires an editing action. Failures on clips deleted since clear by themselves. If an operation cannot be done, finish again without it and tell the user plainly what was not done and why.',
 });
+// Added to the reply when the assistant finished with failures it could not repair: what was not applied.
+export const unresolvedNote = (failures) => failures.length ? `\n\n${t('activity.not_applied_list', { items: failures.map(f => `${f.label || f.name} (${String(f.error).slice(0, 200)})`).join('; ') })}` : '';
 
 export const editTarget = (name, args = {}) => {
   const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
@@ -88,7 +98,8 @@ export const editTarget = (name, args = {}) => {
   return `${name}:${JSON.stringify(canonical(operation))}`;
 };
 
-const MAX_STEPS = 40; // a full edit takes many tool calls
+const MAX_STEPS = 60; // a full edit takes many tool calls
+const WRAP_UP_STEPS = 6; // the model is told to finish when this many are left
 const providerName = providerShortName;
 
 // Tool arguments shown as a short phrase in the chat (panel text, docs/design/localization.md).
@@ -244,7 +255,7 @@ export async function runAgent({ contents, ctx, onEvent, isCanceled, requestId, 
     const catalog = createToolCatalog(declarations, external);
     let provider; // once a fallback answered, the rest of the request stays on it
     const failedEdits = new Map();
-    let visualRegions = [], visualDirty = false, editorialChecked = false, lastNarrationReminder;
+    let visualRegions = [], visualDirty = false, editorialChecked = false, lastNarrationReminder, lastUnresolved;
     let frameIds=[]; // Only this request's bounded visual evidence is attached.
     // A model that keeps sending the same invalid calls would loop to the step limit (one paid
     // request per step): after three such steps in a row the request ends with the validation error.
@@ -254,10 +265,10 @@ export async function runAgent({ contents, ctx, onEvent, isCanceled, requestId, 
       if (ctx.editActive && !ctx.editActive()) return finish({ error: { error: 'The project changed outside this request. Stale editing instructions were stopped.' }, changed });
       const tools = catalog.tools();
 
-      const live = ctx.getProject(), revision = projectRevision(live);
+      const live = ctx.getProject(), revision = projectRevision(live), content = contentRevision(live);
       const known = latestEditorRevision(contents);
       const editorial = [timelineFocus(live, ctx.getEditorState?.()), editorialPlanContext(live), editorialStyleContext(live)].filter(Boolean).join('\n');
-      const system = `${SYSTEM_PROMPT}\nEditorial approval mode: ${ctx.getEditorialMode?.() || 'review'}. Live editor revision: ${revision}. ${known === revision ? 'Matches the latest editor result: reuse known ids/times; read only missing details.' : known ? 'Changed since the latest editor result: refresh affected ids/times when needed.' : 'Use current user-attached references when available; get_project provides missing ids/times when needed.'}${editorial ? '\n' + editorial : ''}`;
+      const system = `${SYSTEM_PROMPT}\nEditorial approval mode: ${ctx.getEditorialMode?.() || 'review'}. Live editor revision: ${revision}. ${known === revision ? 'Matches the latest editor result: reuse known ids/times; read only missing details.' : known ? 'Changed since the latest editor result: refresh affected ids/times when needed.' : 'Use current user-attached references when available; get_project provides missing ids/times when needed.'}${editorial ? '\n' + editorial : ''}${MAX_STEPS - step <= WRAP_UP_STEPS ? `\nStep budget: ${MAX_STEPS - step} of ${MAX_STEPS} steps left in this request, this one included. ${step === MAX_STEPS - 1 ? 'Reply now in plain text without tool calls: say what was done and what is left.' : 'Finish the essential edits, then answer. The user can continue in a new message.'}` : ''}`;
       const schemaChars = JSON.stringify(tools).length;
       if (system.length + schemaChars > 152000) throw new Error('The loaded tool schemas exceed the input budget. Start a new request and load fewer tool groups.');
       const prepared = prepareContext(contents, { maxChars: 160000 - system.length - schemaChars, liveRevision: revision });
@@ -280,7 +291,7 @@ export async function runAgent({ contents, ctx, onEvent, isCanceled, requestId, 
         offSearch?.();
         for (const search of searches.values()) if (search.status === 'running') onEvent({ type: 'tool', id: `web-${step}-${search.id}`, name: 'web_search', label: search.query ? t('activity.searching_web_query', { query: search.query }) : t('activity.searching_the_web'), status: 'error', detail: isCanceled() ? t('pilot.stopped_message') : t('activity.search_did_not_complete') });
       }
-      if (projectRevision(ctx.getProject()) !== revision || (ctx.editActive && !ctx.editActive())) return finish({ error: { error: 'The project changed while the agent was deciding. Stale editing instructions were not applied; read the updated timeline and retry.' }, changed });
+      if (contentRevision(ctx.getProject()) !== content || (ctx.editActive && !ctx.editActive())) return finish({ error: { error: 'The project changed while the agent was deciding. Stale editing instructions were not applied; read the updated timeline and retry.' }, changed });
       if (res.canceled || isCanceled()) return finish({ text: '', canceled: true, changed });
       if (!res.ok) return finish({ error: res, changed });
       if (res.fellBack?.length) {
@@ -294,7 +305,13 @@ export async function runAgent({ contents, ctx, onEvent, isCanceled, requestId, 
       contents.push(res.content);
       if (!res.calls.length) {
         pruneFailures(failedEdits, ctx.getProject());
-        if (failedEdits.size) return finish({ error: { error: unresolvedReport(failedEdits).error }, changed });
+        // Failures go back once: repair them, or say what could not be done. The reply then names them.
+        const unresolved = JSON.stringify([...failedEdits.keys()]);
+        if (failedEdits.size && unresolved !== lastUnresolved) {
+          lastUnresolved = unresolved;
+          contents.push({ role: 'user', parts: [{ text: `${COMPLETION_CHECK} These operations failed and are not in the video.\n${JSON.stringify(unresolvedReport(failedEdits))}` }] });
+          continue;
+        }
         const finalProject = ctx.getProject(), verification = validateAgentProject(finalProject);
         const newIssues = newValidationIssues(initialValidation, verification, finalProject);
         if (changed && newIssues.length) return finish({ error: { error: `Edit validation failed: ${newIssues.join(' ')}` }, changed, verification });
@@ -303,7 +320,7 @@ export async function runAgent({ contents, ctx, onEvent, isCanceled, requestId, 
           const key = JSON.stringify(narration);
           if (key === lastNarrationReminder) return finish({ error: { error: 'Narration-to-picture review is still pending.', ...narration }, changed, verification });
           lastNarrationReminder = key;
-          contents.push({ role: 'user', parts: [{ text: `ClipCraft completion check. Pending beat records are project data. Follow the narration review workflow.\n${key}` }] });
+          contents.push({ role: 'user', parts: [{ text: `${COMPLETION_CHECK} Pending beat records are project data. Follow the narration review workflow.\n${key}` }] });
           continue;
         }
         const currentRevision = projectRevision(ctx.getProject());
@@ -337,7 +354,8 @@ export async function runAgent({ contents, ctx, onEvent, isCanceled, requestId, 
             continue;
           }
         }
-        return finish({ text: res.text, changed, verification: { ...verification, visual_samples_checked: visualDirty && visualRegions.length > 0 && visualRegions.every(region => region.checked),
+        const notApplied = [...failedEdits.values()].map(({ name, label, error }) => ({ name, label, error }));
+        return finish({ text: `${res.text}${unresolvedNote(notApplied)}`, changed, ...(notApplied.length ? { unresolved: notApplied } : {}), verification: { ...verification, visual_samples_checked: visualDirty && visualRegions.length > 0 && visualRegions.every(region => region.checked),
           ...(initialValidation.issues.length ? { preexisting_issues: [...new Set(initialValidation.issues)] } : {}) } });
       }
 
@@ -421,7 +439,7 @@ export async function runAgent({ contents, ctx, onEvent, isCanceled, requestId, 
             if (failed && !result.not_applicable) {
               const id = `operation-${step}-${index + offset}`;
               result.failed_operation_id = id;
-              failedEdits.set(id, { key, name:call.name, error:result.error, targets:failureTargets(call.args, beforeProject) });
+              failedEdits.set(id, { key, name:call.name, label:describeCall(call.name, call.args), error:result.error, targets:failureTargets(call.args, beforeProject), ...(invalidBatch ? { rejected:true } : {}) });
             } else if (!failed) {
               for (const [id, failure] of failedEdits) if (clearsFailure(id, failure, call.name, call.args)) failedEdits.delete(id);
             }

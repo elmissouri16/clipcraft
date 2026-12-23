@@ -17,7 +17,8 @@ import { t } from '../../i18n/index.js';
 export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, tools, catalog, completionPolicy }) {
   let initial = ctx.getProject(), initialRevision = projectRevision(initial);
   let initialValidation = validateAgentProject(initial);
-  const failures = new Map(), operations = [];
+  const failures = new Map(), operations = [], unresolved = [];
+  let reportedFailures = null;
   let editorialReviewed = null, staleError = null, interruption = null, stopError = null, stopped = false, finalized = null, visual = [], changed = false, index = 0;
   const canceled = () => stopped || isCanceled();
   let imageEvent, activeEvent, activeProject;
@@ -33,13 +34,13 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
   const settled = () => (completionPolicy?.ready() ?? true) && !failures.size && !runner.pendingNarrationReview() &&
     (finalized === projectRevision(ctx.getProject()) || (!changed && projectRevision(ctx.getProject()) === initialRevision));
   const validOwner = () => { if (canceled()) throw new Error(stopError?.error || 'Editing stopped.'); if (ctx.editActive && !ctx.editActive()) { staleError = 'The project changed during this request. Completed edits were kept. Continue from the current timeline.'; const cause = ctx.editInterruption?.();interruption = cause?.token === requestId ? cause : null;ctx.api.agentCancel?.(requestId).catch(()=>{});throw new Error(staleError); } };
-  const remember = (name, args, result, id, before = ctx.getProject()) => {
+  const remember = (name, args, result, id, before = ctx.getProject(), rejected = false) => {
     result.operation_id = id;
     // A user refusal ends plugin execution for this request. Do not require a
     // later retry of earlier plugin failures in order to finish the edit.
     if(name==='run_plugin_command'&&result.permission_denied)for(const [key,failure] of failures)if(failure.name==='run_plugin_command')failures.delete(key);
     if (result.error && !result.not_applicable && runner.requiresSuccess(name, args)) {
-      result.failed_operation_id = id; failures.set(id, { name, key: editTarget(name, args), error: result.error, targets: failureTargets(args, before) });
+      result.failed_operation_id = id; failures.set(id, { name, label: describeCall(name, args), key: editTarget(name, args), error: result.error, targets: failureTargets(args, before), ...(rejected ? { rejected } : {}) });
     } else if (!result.error && runner.requiresSuccess(name, args)) for (const [key, failure] of failures) {
       if (clearsFailure(key, failure, name, args)) failures.delete(key);
     }
@@ -50,7 +51,12 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
     const prerequisite = completionPolicy?.verify(args);
     if (prerequisite) return prerequisite;
     pruneFailures(failures, ctx.getProject());
-    if (failures.size) return { ...unresolvedReport(failures), ready:false };
+    // Reported once. Calling complete_edit again with the same failures accepts that they cannot be
+    // done; they are then named in the reply the user sees.
+    const reported = JSON.stringify([...failures.keys()]);
+    if (failures.size && reported !== reportedFailures) { reportedFailures = reported; return { ...unresolvedReport(failures), ready:false }; }
+    for (const { name, label, error } of failures.values()) unresolved.push({ name, label, error });
+    failures.clear();
     const narration = runner.pendingNarrationReview();
     if (narration) return { ...narration, ready: false };
     const finalProject = ctx.getProject(), validation = validateAgentProject(finalProject);
@@ -100,10 +106,10 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
     activeEvent=event;activeProject=beforeProject;
     imageEvent = ['generate_image','generate_images'].includes(call.name) ? event : null;
     onEvent(event);
-    let result, actions = [];
+    let result, actions = [], rejected = false;
     try {
       const error = validateEditorCall(call, tools);
-      if (error) result = { error };
+      if (error) { result = { error }; rejected = true; }
       else if (call.name === 'complete_edit') result = await verify(call.args);
       else if (call.name === 'delegate_video_analysis') result = await ctx.delegateAnalysis(call.args);
       else if (call.name === 'load_tools') result = catalog.load(call.args.groups);
@@ -136,7 +142,7 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
       visual = updateVisualRequirements(initial, beforeProject, afterProject, visual);
     }
     if (['inspect_frames','get_storyboard','review_section','review_chapter_join','export_video'].includes(call.name) && result.revision === after && !result.error) markVisualCoverage(visual, result.frames);
-    if (!['complete_edit','generate_images'].includes(call.name)) remember(call.name, call.args || {}, result, `${requestId}:${id}`, beforeProject);
+    if (!['complete_edit','generate_images'].includes(call.name)) remember(call.name, call.args || {}, result, `${requestId}:${id}`, beforeProject, rejected);
     contents.push({ role:'model', parts:[{ functionCall:{ name:call.name, args:call.args } }] }, { role:'user', parts:[{ functionResponse:{ name:call.name, response:{ result } } }] });
     onEvent({ type:'tool', id, name:call.name, label:call.name === 'complete_edit'
       ? result.review_required ? t('activity.checking_the_edit_regions_reviewed', { checked: result.checked_regions, total: result.total_regions }) : t('activity.validating_the_completed_edit')
@@ -151,7 +157,7 @@ export function createToolHost({ ctx, contents, onEvent, isCanceled, requestId, 
   let queue = Promise.resolve();
   const enqueue = (call) => { const task = queue.then(() => execute(call)); queue = task.catch(() => {}); return task; };
   return {
-    enqueue, settled, get initialRevision() { return initialRevision; }, operations,
+    unresolved, enqueue, settled, get initialRevision() { return initialRevision; }, operations,
     // Throws when the request was stopped or the user changed the project (sets staleError).
     check: validOwner,
     idle: () => queue,

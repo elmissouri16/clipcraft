@@ -14,7 +14,7 @@ import { defaultSpeech, engineVoices, extensionEnginesOf, resolveSpeechEngine, e
 import { SEQUENCE_TOOLS, runTimelineEdits, timelineEditDeclaration, unknownArgument } from './timelineEdits.js';
 import { validateToolCall } from '../../../shared/toolArguments.mjs';
 import { framesAtCuts, inspectTimeline, round6, timelineChanges } from './timelineInspection.js';
-import { projectRevision, audioRevision } from './context.js';
+import { contentRevision, projectRevision, audioRevision } from './context.js';
 import { followedContent } from './followMain.js';
 import { prepareCaptionSegments } from "../text/subtitles.js";
 import { newValidationIssues, validateAgentProject, verifyActionResults } from './validation.js';
@@ -580,7 +580,7 @@ export function createToolRunner(ctx) {
     action = { ...action, ...(action.type === 'batch' ? {} : { followMain: true }), ...(coverExport ? { coverExport: true } : {}) };
     if (ctx.isCanceled?.()) throw new Error('Editing stopped.');
     if (ctx.editActive && !ctx.editActive()) throw new Error('The project changed outside this request. Refresh before editing again.');
-    if (operation && !operation.wrote && projectRevision(ctx.getProject()) !== operation.revision) throw new Error('The project changed while this operation was running. Its stale result was not applied.');
+    if (operation && !operation.wrote && contentRevision(ctx.getProject()) !== operation.content) throw new Error('The project changed while this operation was running. Its stale result was not applied.');
     if (actionLocked(ctx.getProject(), action)) throw new Error('The requested edit is blocked by a locked layer. Unlock it first.');
     // Simulate the same reducer before writing. Invalid mutations must never be
     // reported as applied, or leave the timeline broken until completion checks.
@@ -596,7 +596,7 @@ export function createToolRunner(ctx) {
   };
   const addProbed = result => {
     if (ctx.isCanceled?.()) throw new Error('Editing stopped.');
-    if (operation && !operation.wrote && projectRevision(ctx.getProject()) !== operation.revision) throw new Error('The project changed while media was being prepared. Its stale result was not applied.');
+    if (operation && !operation.wrote && contentRevision(ctx.getProject()) !== operation.content) throw new Error('The project changed while media was being prepared. Its stale result was not applied.');
     if (ctx.editActive && !ctx.editActive()) throw new Error('The editor request no longer owns this edit.');
     ctx.authorizeWrite?.();
     if (operation) operation.wrote = true;
@@ -758,7 +758,7 @@ export function createToolRunner(ctx) {
     const blocked = planApprovalBlock();
     if (blocked) return scenes.map(() => ({ ...blocked }));
     ctx.markCall?.(); // where this batch's steps begin, for undo (as run() marks every other edit)
-    let expectedRevision = projectRevision(project()), stale = false;
+    let expectedRevision = projectRevision(project()), expectedContent = contentRevision(project()), stale = false;
     const prepared = scenes.map(args => {
       try { return prepareImageScene(args || {}); } catch (e) { return { error: e.message }; }
     });
@@ -773,11 +773,11 @@ export function createToolRunner(ctx) {
     };
     const insert = async (scene, image) => {
       if (ctx.isCanceled?.()) return { error:'Image generation stopped.', changed:false };
-      if (stale || projectRevision(project()) !== expectedRevision || (ctx.editActive && !ctx.editActive())) {
+      if (stale || contentRevision(project()) !== expectedContent || (ctx.editActive && !ctx.editActive())) {
         stale = true;
         return { error:'The project changed while images were generating. Stale scene insertions were not applied.', changed:false };
       }
-      const before = project(), active = { revision: projectRevision(before), actions: [], wrote: false, validation: new WeakMap() };
+      const before = project(), active = { revision: projectRevision(before), content: contentRevision(before), actions: [], wrote: false, validation: new WeakMap() };
       operation = active;
       let result;
       try { result = await insertImageScene(scene, image); await ctx.settle(); }
@@ -786,7 +786,7 @@ export function createToolRunner(ctx) {
       const errors = verifyActionResults(project(), active.actions, before);
       if (errors.length && !result.error) result = { ...result, error: errors.join(' ') };
       const changed = active.wrote && projectRevision(project()) !== active.revision;
-      expectedRevision = projectRevision(project());
+      expectedRevision = projectRevision(project()); expectedContent = contentRevision(project());
       if (ctx.editActive && !ctx.editActive()) stale = true;
       return { ...result, ok: !result.error, changed, status: result.error ? 'blocked' : changed ? 'applied' : 'unchanged', revision: expectedRevision };
     };
@@ -2015,7 +2015,7 @@ export function createToolRunner(ctx) {
       }
       const blocked = (edits || name === 'create_project_from_template') && planApprovalBlock();
       if (blocked) { lastActions = []; return blocked; }
-      const active = { revision, actions: [], wrote: false, validation: new WeakMap() };
+      const active = { revision, content: contentRevision(before), actions: [], wrote: false, validation: new WeakMap() };
       operation = edits ? active : null;
       if (edits && name !== 'undo') ctx.markCall?.(); // where this call's steps begin, for undo
       lastActions = active.actions;

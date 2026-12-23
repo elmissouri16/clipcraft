@@ -125,14 +125,15 @@ console.log('agent runner ok (shared tool results, provider continuity, Undo, pa
   let stage=0;
   const f=makeContext(()=>{const calls=stage++===0?[{name:'load_tools',args:{groups:['audio']}}]:stage===2?[{name:'set_volume',args:{clip_id:'missing',volume:0}},{name:'set_volume',args:{clip_id:'a',volume:0}}]:[];return {ok:true,calls,text:'Muted both clips.',content:{role:'model',parts:calls.map(functionCall=>({functionCall}))}};});
   f.state().present.media=[{id:'m',type:'audio',duration:1}];f.state().present.audioClips=[{id:'a',mediaId:'m',start:0,in:0,out:1,volume:1}];
-  const r=await runAgent({contents:[],ctx:f.ctx,onEvent:()=>{},isCanceled:()=>false});assert.ok(r.error,'unrelated target success cannot erase a failed operation');assert.equal(r.changed,true);
+  const r=await runAgent({contents:[],ctx:f.ctx,onEvent:()=>{},isCanceled:()=>false});assert.deepEqual(r.unresolved.map(f=>f.name),['set_volume'],'unrelated target success cannot erase a failed operation');assert.equal(r.changed,true);
+  assert.equal(stage,4,'the failure goes back to the model once before the request ends');assert.match(r.text,/^Muted both clips\.\n\nNot applied: .*Clip "missing"/,'a claim the model repeats is corrected in the reply');
 }
 
 {
   let stage=0;
   const f=makeContext(()=>{const calls=stage++===0?[{name:'load_tools',args:{groups:['timeline']}}]:stage===2?[{name:'split_at',args:{time_sec:1000}},{name:'split_at',args:{time_sec:2}}]:[];return {ok:true,calls,text:'Split both moments.',content:{role:'model',parts:calls.map(functionCall=>({functionCall}))}};});
   f.state().present.media=[{id:'m',type:'video',duration:10}];f.state().present.videoClips=[{id:'v',mediaId:'m',in:0,out:10,speed:1}];
-  const r=await runAgent({contents:[],ctx:f.ctx,onEvent:()=>{},isCanceled:()=>false});assert.ok(r.error,'different split timestamp cannot resolve a failed split');
+  const r=await runAgent({contents:[],ctx:f.ctx,onEvent:()=>{},isCanceled:()=>false});assert.deepEqual(r.unresolved.map(f=>f.name),['split_at'],'different split timestamp cannot resolve a failed split');assert.match(r.text,/Not applied:/);
 }
 {
   let stage=0;

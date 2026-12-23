@@ -4,6 +4,7 @@ const snapshots = new WeakMap();
 export function markProjectSnapshot(project) {
   if (project && !snapshots.has(project)) snapshots.set(project, {});
 }
+export const isProjectSnapshot = project => snapshots.has(project);
 export function snapshotRevision(project, compute) {
   const record = snapshots.get(project);
   if (!record) return compute();

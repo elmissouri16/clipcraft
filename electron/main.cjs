@@ -2079,7 +2079,7 @@ ipcMain.handle('agent:runNative', async (event, req) => {
   const key = agentRequestKey(event, req?.requestId);
   if (nativeRuns.has(key) || agentRequests.has(key)) return { ok:false, error:'This assistant request is already running.' };
   if (externalHolder()) return { ok:false, error:externalHolder() };
-  if (!localAgents.isProvider(req?.provider) || typeof req.requestId !== 'string' || !req.requestId || typeof req.sessionKey !== 'string' || !req.sessionKey || !Array.isArray(req.tools) || req.tools.length > 120) return { ok:false, error:'Invalid native editor request.' };
+  if (!localAgents.isProvider(req?.provider) || typeof req.requestId !== 'string' || !req.requestId || typeof req.sessionKey !== 'string' || !req.sessionKey || !Array.isArray(req.tools) || req.tools.length > 512) return { ok:false, error:'Invalid native editor request.' };
   const job = { controller:new AbortController(), pending:new Map(), calls:0 };
   nativeRuns.set(key, job);
   const stop = () => job.controller.abort();

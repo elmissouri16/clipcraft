@@ -1,6 +1,6 @@
 // Keep the saved conversation intact. Only the request copy abbreviates bulky
 // tool output; stable references allow the model to fetch the original on demand.
-import { snapshotRevision } from '../../state/projectIdentity.js';
+import { isProjectSnapshot, snapshotRevision } from '../../state/projectIdentity.js';
 export function projectRevision(project) {
   return snapshotRevision(project, () => {
   const { craftAI, editorialPlan, posterImage, posterImageAt, ...editor } = project;
@@ -12,6 +12,21 @@ export function projectRevision(project) {
   return `${project.id || 'project'}:${(hash >>> 0).toString(16)}`;
   });
 }
+
+// The revision a running request is checked against. Muting, hiding or soloing a layer, and facts the
+// importer fills in later, change what is shown or heard while the user watches, not the edit itself.
+const contentRevisions = new WeakMap();
+export function contentRevision(project) {
+  const { layerState, ...rest } = project;
+  const plain = () => projectRevision({ ...rest, media: (project.media || []).map(({ vcodec, acodec, pixFmt, hdr, profile, colorSpace, channels, container, audioStreamStamp, ...media }) => media) });
+  if (!isProjectSnapshot(project)) return plain(); // callers may mutate their own objects
+  if (!contentRevisions.has(project)) contentRevisions.set(project, plain());
+  return contentRevisions.get(project);
+}
+
+// Opens the messages ClipCraft itself adds to a running request; never the user's instruction.
+export const COMPLETION_CHECK = 'ClipCraft completion check.';
+const hostTurn = turn => turn.parts?.some(part => part.text?.startsWith(COMPLETION_CHECK));
 
 // A cheap renderer cache identity for legacy/injected caption APIs. The main
 // process independently fingerprints source files before using its durable cache.
@@ -149,7 +164,7 @@ export function prepareContext(contents, { toolBudget = 18000, itemBudget = 5000
 function checkpointContext(original, turns, maxChars) {
   let retainedChars = JSON.stringify(turns).length;
   if (retainedChars <= maxChars) return { contents: turns, archivedTurns: 0 };
-  const latestInstruction = turns.findLastIndex(turn => turn.role === 'user' && turn.parts?.some(part => part.text) && !turn.parts?.some(part => part.functionResponse));
+  const latestInstruction = turns.findLastIndex(turn => turn.role === 'user' && !hostTurn(turn) && turn.parts?.some(part => part.text) && !turn.parts?.some(part => part.functionResponse));
   const units = [];
   for (let i = 0; i < turns.length; i++) {
     const indexes = [i];

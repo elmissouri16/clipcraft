@@ -4319,5 +4319,6 @@
   "export.output_format": "Format de sortie",
   "export.vp9_unavailable": "L’exportation VP9 et Opus est indisponible dans cette version.",
   "plugins.preparing_close": "Préparation de la fermeture du projet…",
-  "plugins.notifying_project_hooks": "Notifications du projet en cours…"
+  "plugins.notifying_project_hooks": "Notifications du projet en cours…",
+  "activity.not_applied_list": "Non appliqué : {items}"
 }

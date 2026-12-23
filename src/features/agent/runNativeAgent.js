@@ -2,7 +2,7 @@
 // callbacks and keeps all editor writes inside the existing validated runner (toolHost.js).
 import { TOOL_DECLARATIONS } from './tools.js';
 import { TOOL_GROUPS, createToolCatalog } from './toolCatalog.js';
-import { SYSTEM_PROMPT } from './runAgent.js';
+import { SYSTEM_PROMPT, unresolvedNote } from './runAgent.js';
 import { prepareContext, projectRevision } from './context.js';
 import { createToolHost } from './toolHost.js';
 import { createAnalysisHost } from './analysisHost.js';
@@ -94,6 +94,7 @@ export async function runNativeAgent({ contents, ctx, onEvent, isCanceled, reque
     let text = response.text || 'Done.';
     if (analysis.skipReason && !text.includes(analysis.skipReason)) text += `\n\n${t('subagents.not_used_reason', { reason: analysis.skipReason })}`;
     if (analysis.visualOnlyReason && !text.includes(analysis.visualOnlyReason)) text += `\n\n${t('subagents.visual_only_notice', { reason: analysis.visualOnlyReason })}`;
+    text += unresolvedNote(host.unresolved);
     contents.push({ role:'model', parts:[{ text }] });
     return finish({ text, ...(response.tokenUsage ? { tokenUsage:response.tokenUsage } : {}) });
   } catch (error) { if (host?.staleError) return finish(interrupted()); if(host?.stopError)return finish({error:host.stopError}); return finish(host?.canceled() || isCanceled() ? { canceled:true, text:'' } : { error:{ error:error.message } }); }

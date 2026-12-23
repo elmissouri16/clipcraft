@@ -461,13 +461,13 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
       // starts from a valid conversation while any completed edits remain undoable.
       const plan = proposedPlan();
       contents.current.splice(conversationStart);
-      if (result.operations?.length || contextPart || item.images?.length || plan) contents.current.push({ role: 'user', parts: [{ text: `Host recovery checkpoint for interrupted request ${requestId}. Original request: ${msg}${plan}\n${contextPart ? contextPart + '\n' : ''}Completed/failed operations: ${JSON.stringify(result.operations)}\nCompleted edits remain in the live project. Read current project state before continuing; do not repeat completed operations blindly.` }, ...imageMessageParts(item.images)] });
+      contents.current.push({ role: 'user', parts: [{ text: `Host recovery checkpoint for interrupted request ${requestId}. Original request: ${msg}${plan}\n${contextPart ? contextPart + '\n' : ''}Completed/failed operations: ${JSON.stringify(result.operations)}\nCompleted edits remain in the live project. Read current project state before continuing; do not repeat completed operations blindly.` }, ...imageMessageParts(item.images)] });
       updateLast((last) => ({ ...last, pending: false, steps: last.steps.map(step => step.status === 'running' ? { ...step, status: 'error', detail: result.error.error } : step), error: result.error, changed: !!ownsUndo, undoRevision }), contents.current);
     } else {
       if (result.canceled) {
         const plan = proposedPlan();
         contents.current.splice(conversationStart);
-        if (result.operations?.length || contextPart || item.images?.length || plan) contents.current.push({ role: 'user', parts: [{ text: `Host recovery checkpoint: request stopped. Original request: ${msg}${plan}\n${contextPart ? contextPart + '\n' : ''}Operation outcomes: ${JSON.stringify(result.operations)}\nCompleted edits remain. Read live project state before continuing.` }, ...imageMessageParts(item.images)] });
+        contents.current.push({ role: 'user', parts: [{ text: `Host recovery checkpoint: request stopped. Original request: ${msg}${plan}\n${contextPart ? contextPart + '\n' : ''}Operation outcomes: ${JSON.stringify(result.operations)}\nCompleted edits remain. Read live project state before continuing.` }, ...imageMessageParts(item.images)] });
       }
       updateLast((last) => ({ ...last, pending: false, steps: last.steps.map(step => step.status === 'running' ? { ...step, status: 'error', detail: result.canceled ? t('pilot.stopped_message') : t('pilot.finished') } : step), text: result.canceled ? t('pilot.stopped_message') : result.text || t('pilot.done'), stopped: !!result.canceled, changed: !!ownsUndo, undoRevision, ...(result.tokenUsage ? { tokenUsage: result.tokenUsage } : {}) }), contents.current);
     }
