@@ -67,6 +67,6 @@ fi
 # PKG-1 (2026-11-01): normalize the packager-written files the afterPack hook cannot reach,
 # so the menu entry, icon and docs are readable by every user, not just root.
 chmod 644 '/usr/share/applications/${productFilename}.desktop' || true
-chmod 644 '/usr/share/icons/hicolor/512x512/apps/${executable}.png' || true
+chmod 644 /usr/share/icons/hicolor/*/apps/'${executable}.png' || true
 chmod 644 '/usr/share/doc/${executable}/changelog.gz' || true
 chmod 644 '/opt/${sanitizedProductName}/resources/apparmor-profile' || true

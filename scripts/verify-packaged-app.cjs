@@ -150,6 +150,11 @@ async function stopped(child) {
   if (installer) receipt.installer = { name: path.basename(installer), bytes: fs.statSync(installer).size, sha256: sha256(installer) };
   let child, page, main;
   try {
+    if (installer?.endsWith('.deb')) {
+      const listing = execFileSync('dpkg-deb', ['-c', installer], { encoding: 'utf8', maxBuffer: 1 << 26 });
+      receipt.icons = [...listing.matchAll(/hicolor\/(\d+)x\1\/apps\/clipcraft\.png/g)].map((match) => Number(match[1])).sort((a, b) => a - b);
+      check([32, 48, 128, 256].every((size) => receipt.icons.includes(size)), 'the installer carries the logo in the sizes menus and panels use', receipt.icons);
+    }
     let executable, tools;
     if (unpackaged) {
       receipt.packaged = false;

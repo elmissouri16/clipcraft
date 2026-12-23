@@ -116,6 +116,7 @@
   },
   "build": {
     "appId": "com.clipcraft.app",
+    "beforePack": "build/before-pack.cjs",
     "afterPack": "build/after-pack.cjs",
     "productName": "ClipCraft",
     "directories": {
@@ -162,7 +163,7 @@
       "category": "AudioVideo",
       "maintainer": "Hamza Abika",
       "description": "ClipCraft - free desktop video editor by Hamza Abika",
-      "icon": "assets/icon.png",
+      "icon": ".pkg-tmp/linux-icons",
       "syncDesktopName": true,
       "files": [
         "@(dist|electron|shared|assets)/**/*",
