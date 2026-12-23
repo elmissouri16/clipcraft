@@ -74,8 +74,8 @@ export function srtSegments(input, makeId) {
 }
 
 // Re-group caption segments so none carries more than `n` words: a longer segment is
-// split into consecutive chunks of at most n words, each chunk timed by its word share
-// of the original span (chunk i covers words [i, i+n) of the segment's [start, end]).
+// split into consecutive chunks of at most n words where the text breaks best (captionLengths),
+// each chunk timed by its measured words, or else by its word share of the original [start, end].
 // Word count and order are preserved exactly; multi-line text is re-joined with single
 // spaces. Text in a script written without spaces (Chinese, Japanese, Thai, ...) counts the words inside
 // it (Intl.Segmenter word boundaries) and is re-joined without adding spaces. n < 1 (or unset) returns the segments untouched — the historical behaviour.
@@ -92,6 +92,45 @@ function captionTokens(text) {
   return out;
 }
 
+// Short words that belong to the word after them (articles, prepositions, conjunctions, auxiliaries) in the
+// languages of the interface and Hebrew: a caption that ends on one reads as cut off.
+const LEADS_ON = new Set(`a an the of to in on at by for from with into and or but so if because as than is are was were be been
+ my your his her its our their this that these those i you we they he she it who which when where not no very
+ le la les un une des du de au aux et ou mais que qui en dans sur pour par avec sans ce cette ces mon ma mes ton ta tes
+ son sa ses notre votre leur est sont ne pas je tu il elle nous vous ils
+ el los las unos unas del al y o pero con por para sin su sus mi mis tus es se lo como muy
+ في من إلى الى على عن أن ان إن أو او ثم مع كل بعد قبل هذا هذه ذلك التي الذي ما لا لم لن هو هي و يا
+ של את על אל עם זה זו או כי גם לא אם הוא היא`.split(/\s+/));
+const SENTENCE_END = /[.!?…؟。！？]["'”’»)\]]*$/, CLAUSE_END = /[,;:،؛—–]["'”’»)\]]*$/;
+const bareWord = (text) => text.toLocaleLowerCase().replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, '');
+
+// Where to split words into captions of at most `limit` words: at the ends of sentences and clauses and at
+// pauses in the speech, not after a word that leads on to the next, and without leaving one word alone.
+// Returns the length of every caption. `timings` are measured word times, when known.
+export function captionLengths(words, limit, timings) {
+  const count = words.length, best = [0], from = [0];
+  const breakCost = (i) => { // after word i
+    if (i === count - 1) return 0;
+    const pause = timings ? timings[i + 1].start - timings[i].end : 0;
+    return (SENTENCE_END.test(words[i]) ? -3 : LEADS_ON.has(bareWord(words[i])) ? (CLAUSE_END.test(words[i]) ? 0 : 1.4) : CLAUSE_END.test(words[i]) ? -1.6 : 0)
+      - (pause >= 0.6 ? 1.6 : pause >= 0.25 ? 0.8 : 0);
+  };
+  const costs = words.map((_, i) => breakCost(i));
+  for (let end = 1; end <= count; end++) {
+    best[end] = Infinity;
+    for (let start = Math.max(0, end - limit); start < end; start++) {
+      const size = end - start;
+      // A sentence of one word ("Yes.") stands on its own; a leftover word does not.
+      const whole = (start === 0 || SENTENCE_END.test(words[start - 1])) && SENTENCE_END.test(words[end - 1]);
+      const cost = best[start] + 1 + ((limit - size) / limit) ** 2 * 1.5 + (size === 1 && limit > 2 && !whole ? 2.5 : 0) + costs[end - 1];
+      if (cost < best[end] - 1e-9) { best[end] = cost; from[end] = start; }
+    }
+  }
+  const lengths = [];
+  for (let end = count; end > 0; end = from[end]) lengths.unshift(end - from[end]);
+  return lengths;
+}
+
 export function regroupSegments(segments, n) {
   const limit = Math.floor(Number(n) || 0);
   if (limit < 1) return segments;
@@ -106,10 +145,15 @@ export function regroupSegments(segments, n) {
       && validWordTiming(originalWords, s.end - s.start, s.start)
       && originalWords.every((w, i) => wordIdentity(w.text) === wordIdentity(words[i]));
     const span = Math.max(0, (Number(s.end) || 0) - (Number(s.start) || 0));
-    for (let i = 0; i < words.length; i += limit) {
-      const chunk = words.slice(i, i + limit);
-      const chunkText = tokens.slice(i, i + limit).map((t, k) => (k && t.space ? ' ' : '') + t.text).join('');
-      const timings = measured ? originalWords.slice(i, i + limit).map((word, k) => ({ ...word, text: chunk[k] })) : null;
+    // Text written without spaces has no such words to go by: it fills each caption in turn.
+    const spaced = tokens.every((t) => t.space);
+    const lengths = spaced ? captionLengths(words, limit, measured ? originalWords : null)
+      : Array.from({ length: Math.ceil(words.length / limit) }, (_, k) => Math.min(limit, words.length - k * limit));
+    let i = 0;
+    for (const size of lengths) {
+      const chunk = words.slice(i, i + size);
+      const chunkText = tokens.slice(i, i + size).map((t, k) => (k && t.space ? ' ' : '') + t.text).join('');
+      const timings = measured ? originalWords.slice(i, i + size).map((word, k) => ({ ...word, text: chunk[k] })) : null;
       out.push({
         ...base,
         start: timings ? timings[0].start : (Number(s.start) || 0) + (span * i) / words.length,
@@ -117,6 +161,7 @@ export function regroupSegments(segments, n) {
         text: chunkText,
         ...(timings ? { words: timings } : { word_timing: 'estimated' }),
       });
+      i += size;
     }
   }
   return out;

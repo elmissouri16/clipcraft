@@ -139,6 +139,23 @@ const visual = (calls) => {
   assert.equal(groups.map((g) => g.text).join(''), ja, 'no character lost or space added');
   assert.ok(groups.every((g, i) => !i || g.start >= groups[i - 1].end - 1e-9), 'chunks stay in time order');
   assert.ok(wordSegments('ね、散歩').every((p) => !/^、/.test(p)), 'punctuation is glued to the word before it');
+  // Captions break where the sentence does: never one leftover word, never after "the" or "to", at punctuation and pauses.
+  const split = (text, n, words) => regroupSegments([{ start: 0, end: 10, text, words }], n).map((s) => s.text);
+  assert.deepEqual(split('Because um, they open with a long, uh, introduction instead of the point.', 6),
+    ['Because um,', 'they open with a long,', 'uh, introduction instead of the point.']);
+  assert.deepEqual(split("So here's the fix, start with your strongest line, cut every pause and add captions.", 6),
+    ["So here's the fix,", 'start with your strongest line,', 'cut every pause and add captions.']);
+  assert.deepEqual(split('Yes. That is exactly what I mean.', 5)[0], 'Yes.', 'a sentence of one word stands alone');
+  assert.deepEqual(split('أهم شيء هو الإضاءة، ولا تصور عكس الشمس أبدا في الصيف.', 4)[0], 'أهم شيء هو الإضاءة،');
+  const spoken = 'one two three four five six'.split(' ').map((text, i) => ({ text, start: i + (i > 1 ? 2 : 0), end: i + (i > 1 ? 2 : 0) + 0.9 }));
+  assert.deepEqual(split('one two three four five six', 4, spoken), ['one two', 'three four five six'], 'a pause in the speech');
+  for (let n = 1; n <= 12; n++) {
+    const text = 'The biggest mistake most people make is a slow start, and the fix for it is to open on the line that matters to you';
+    const parts = split(text, n);
+    assert.equal(parts.join(' '), text); assert.ok(parts.every((x) => x.split(' ').length <= n));
+    if (n > 2) assert.ok(parts.every((x) => x.includes(' ')));
+    if (n > 4) assert.ok(parts.every((x) => !/ (the|to|a|is|and)$/.test(x)), `${n}: ${parts.join(' | ')}`);
+  }
   const mixed = regroupSegments([{ start: 0, end: 4, text: 'one two three four five six' }], 3);
   assert.deepEqual(mixed.map((g) => g.text), ['one two three', 'four five six'], 'spaced text regroups as before');
 }

@@ -94,7 +94,7 @@ try {
     api: { runCaptions: async () => { staleState = { ...staleState, audioClips: [{ ...staleState.audioClips[0], speed: 2 }] }; return { ok: true, segments }; } } });
   assert.match((await stale.run('add_captions', {})).error, /audible timeline changed/); checks.push('stale asynchronous transcription is rejected');
   const grouped = regroupSegments([{ start: 0, end: 10, text: 'one two three', words: [
-    { text: 'one', start: .1, end: .3 }, { text: 'two', start: 4, end: 4.5 }, { text: 'three', start: 9, end: 9.5 } ] }], 2);
+    { text: 'one', start: .1, end: .3 }, { text: 'two', start: .4, end: 4.5 }, { text: 'three', start: 9, end: 9.5 } ] }], 2);
   check('caption regrouping uses actual uneven word boundaries', () => { assert.equal(grouped[0].end, 4.5); assert.equal(grouped[1].start, 9); assert.equal(grouped[1].words.length, 1); });
   const tokens = whisper.readSegments({ transcription: [{ offsets: { from: 0, to: 1000 }, text: 'one two', tokens: [
     { text: ' one', offsets: { from: 100, to: 200 } }, { text: ' two', offsets: { from: 800, to: 900 } } ] }] });
