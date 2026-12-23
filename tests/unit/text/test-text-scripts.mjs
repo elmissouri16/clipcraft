@@ -99,6 +99,28 @@ const visual = (calls) => {
   assert.deepEqual(pureEn, ['Hello', 'and', 'welcome', 'back'], 'a purely English line is unchanged');
 }
 
+// --- Bidi inside words: numbers, punctuation and brackets take their side from the text around them. The
+// expected orders were read from Chromium's own layout of the same paragraphs (left to right on screen).
+{
+  const { bidiLevels, visualOrder } = await import('../../../src/features/text/bidi.js');
+  const screen = (text) => {
+    const levels = bidiLevels(text); let at = 0;
+    return visualOrder([...text].map((ch) => { const level = levels[at]; at += ch.length; return { ch, level }; })).map((c) => c.ch).join('');
+  };
+  const flip = (s) => [...s].reverse().join('');
+  assert.equal(screen('أحب ClipCraft.'), `.ClipCraft ${flip('أحب')}`, 'the full stop of an Arabic sentence ends it on the left');
+  assert.equal(screen('و2024 عام'), `${flip('عام')} 2024${flip('و')}`, 'digits keep their order after an Arabic prefix');
+  assert.equal(screen('خصم 50% اليوم'), `${flip('اليوم')} 50% ${flip('خصم')}`.replace('50%', '%50'), 'a percent sign follows an Arabic-context number');
+  assert.equal(screen('שלום 50% off'), `off 50% ${flip('שלום')}`, 'Hebrew paragraph with a Latin run');
+  assert.equal(screen('I said "مرحبا" ok'), `I said "${flip('مرحبا')}" ok`, 'quotes stay with the Latin sentence');
+  assert.equal(screen('Hello, world (v2.0)!'), 'Hello, world (v2.0)!', 'plain Latin text is untouched');
+  const parts = paint({ text: 'أحب ClipCraft.', size: 24 });
+  const dot = parts.find((c) => c.s === '.'), name = parts.find((c) => c.s === 'ClipCraft');
+  assert.ok(dot && name && dot.x < name.x, `the renderer paints the full stop left of the name: ${JSON.stringify(parts)}`);
+  assert.equal(name.x - dot.x, 24, 'with no gap between them');
+  assert.equal(paint({ text: 'أنا أحب الموسيقى', size: 24 }).length, 3, 'a word that reads one way is painted whole');
+}
+
 // --- Subtitles: markup is not burned in, missing blank lines still split cues, round trip keeps text.
 {
   const tags = parseSRT('1\r\n00:00:01,000 --> 00:00:02,000\r\n<i>Hello</i> <font color="#ff0">there</font>\r\n{\\an8}Top <b>line</b>\r\n');

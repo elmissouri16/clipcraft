@@ -3,6 +3,7 @@
 import { cssFont } from "./fonts.js";
 import { INHERENT_UNIT_ANIMS, effectiveUnit, unitProgress } from './units.js';
 import { RTL_CHARS, SHAPED_CHARS, graphemes, strongDir, wordSegments } from './scripts.js';
+import { bidiLevels, visualOrder } from './bidi.js';
 import { pinOffsetAt } from "../timeline/track.js";
 import { activeCaptionWord, captionPlayback } from './timing.js';
 
@@ -35,6 +36,38 @@ export function rgba(hex, a = 1) {
 
 // ---------- Layout ----------
 
+// Places the words of a line that holds right-to-left text. A word whose characters read both ways (an
+// Arabic prefix on a number, a Latin name followed by the sentence's full stop) is painted as several
+// parts; the parts of one word that stay side by side share its box (bx, bw), so its highlight, scale
+// and motion still treat it as one word.
+function orderLine(line, space, measure) {
+  const items = [];
+  line.words.forEach((wd, k) => {
+    if (k) items.push({ space: true, w: space, level: line.levels[wd.at - 1] ?? (line.rtl ? 1 : 0) });
+    const parts = [];
+    for (let i = 0; i < wd.text.length; i++) {
+      const level = line.levels[wd.at + i];
+      if (parts.length && parts[parts.length - 1].level === level) parts[parts.length - 1].text += wd.text[i];
+      else parts.push({ text: wd.text[i], level });
+    }
+    for (const part of parts) items.push({ ...wd, ...part, word: wd, w: parts.length === 1 ? wd.w : measure(part.text), rtl: part.level % 2 === 1 });
+  });
+  const placed = visualOrder(items);
+  let x = line.rtl ? line.x + line.width - placed.reduce((sum, item) => sum + item.w, 0) : line.x;
+  for (const item of placed) { item.x = x; x += item.w; }
+  for (let i = 0; i < placed.length; i++) {
+    if (placed[i].space) continue;
+    let j = i; while (placed[j + 1]?.word === placed[i].word) j++;
+    if (j > i) {
+      const bx = placed[i].x, bw = placed[j].x + placed[j].w - bx, wordRtl = strongDir(placed[i].word.text) ? strongDir(placed[i].word.text) === 'rtl' : line.rtl;
+      for (let k = i; k <= j; k++) Object.assign(placed[k], { bx, bw, wordRtl });
+    }
+    i = j;
+  }
+  // Painted in reading order, so animations that stagger by word and overlapping shadows stay as before.
+  line.words = items.filter((item) => !item.space);
+}
+
 function layout(ctx, st, text, W) {
   ctx.font = cssFont(st.font, st.size, st.bold, st.italic);
   ctx.letterSpacing = `${st.letterSpacing || 0}px`;
@@ -45,31 +78,25 @@ function layout(ctx, st, text, W) {
   const measure = (s) => ctx.measureText(s).width;
   for (const para of text.split('\n')) {
     const words = para.split(/\s+/).filter(Boolean);
-    // Bidi: the paragraph reads in the direction of its first strong character; each word takes its own
-    // strong direction, and a word without one (digits, punctuation, emoji) joins the run around it.
+    // Bidi (bidi.js): the paragraph reads in the direction of its first strong character; levels say how
+    // each character of it reads. Text without a right-to-left character needs none of this.
     const paraRtl = strongDir(para) === 'rtl';
-    const own = words.map(strongDir);
-    const dirs = own.map((d, j) => {
-      if (d) return d;
-      let p = null, n = null;
-      for (let k = j - 1; k >= 0 && !p; k--) p = own[k];
-      for (let k = j + 1; k < own.length && !n; k++) n = own[k];
-      if (p === 'ltr' && /\d/.test(words[j])) return 'ltr';
-      return p && p === n ? p : paraRtl ? 'rtl' : 'ltr';
-    });
+    const levels = RTL_CHARS.test(para) ? bidiLevels(words.join(' '), paraRtl ? 1 : 0) : null;
+    let from = 0; // where the current word starts in the paragraph
     let cur = [];
     let w = 0;
-    const newLine = () => { lines.push({ words: cur, width: w, rtl: paraRtl }); cur = []; w = 0; };
+    const newLine = () => { lines.push({ words: cur, width: w, rtl: paraRtl, levels }); cur = []; w = 0; };
     const place = (pc) => {
       if (cur.length && w + space + pc.w > maxW) newLine();
       w += cur.length ? space + pc.w : pc.w;
       cur.push(pc);
     };
-    words.forEach((word, j) => {
+    words.forEach((word) => {
       const i = idx++;
-      const rtl = dirs[j] === 'rtl';
+      const start = from;
+      from += word.length + 1;
       const ww = measure(word);
-      if (ww <= maxW) { place({ text: word, w: ww, i, c0: 0, rtl }); return; }
+      if (ww <= maxW) { place({ text: word, w: ww, i, c0: 0, at: start }); return; }
       // A word wider than the line (a caption in a script written without spaces, a long URL or hashtag):
       // break it at word boundaries inside it, then at grapheme boundaries, into pieces that fit. Pieces
       // keep the word's index (timing, highlight) and their first character's offset inside the word.
@@ -78,37 +105,26 @@ function layout(ctx, st, text, W) {
         if (measure(seg) <= maxW) units.push(seg);
         else units.push(...graphemes(seg));
       }
-      let piece = '', c0 = 0, n = 0;
+      let piece = '', c0 = 0, n = 0, at = start;
       for (const u of units) {
         const room = cur.length ? maxW - w - space : maxW;
         if (measure(piece + u) <= room || (!piece && !cur.length)) { piece += u; n += graphemes(u).length; continue; }
-        if (piece) { place({ text: piece, w: measure(piece), i, c0, rtl }); c0 += n; }
+        if (piece) { place({ text: piece, w: measure(piece), i, c0, at }); c0 += n; at += piece.length; }
         newLine();
         piece = u; n = graphemes(u).length;
       }
-      if (piece) place({ text: piece, w: measure(piece), i, c0, rtl });
+      if (piece) place({ text: piece, w: measure(piece), i, c0, at });
     });
     newLine();
   }
   const lineH = st.size * st.lineHeight;
   const width = Math.max(0, ...lines.map((l) => l.width));
   const height = lines.length * lineH;
-  // Visual order per line: same-direction runs keep their reading order (an RTL run is painted from its
-  // right end), and a right-to-left paragraph lays its runs out from the right.
   lines.forEach((l, li) => {
     l.y = -height / 2 + lineH * (li + 0.5);
-    const x0 = st.align === 'left' ? -width / 2 : st.align === 'right' ? width / 2 - l.width : -l.width / 2;
-    l.x = x0;
-    const runs = [];
-    for (const wd of l.words) {
-      if (runs.length && runs[runs.length - 1].rtl === wd.rtl) runs[runs.length - 1].words.push(wd);
-      else runs.push({ rtl: wd.rtl, words: [wd] });
-    }
-    let x = x0;
-    (l.rtl ? runs.reverse() : runs).flatMap((r) => (r.rtl ? r.words.reverse() : r.words)).forEach((wd) => {
-      wd.x = x;
-      x += wd.w + space;
-    });
+    l.x = st.align === 'left' ? -width / 2 : st.align === 'right' ? width / 2 - l.width : -l.width / 2;
+    if (l.levels) orderLine(l, space, measure);
+    else { let x = l.x; for (const wd of l.words) { wd.x = x; x += wd.w + space; } }
   });
   // Joined or shaped scripts are never split into letters for animation.
   return { lines, width, height, lineH, count: idx, joined: RTL_CHARS.test(text) || SHAPED_CHARS.test(text) };
@@ -509,6 +525,7 @@ export function drawTextClip(ctx, clip, lt, W, H, pinOff = null, fps = 30) {
     return parts.join(' ');
   };
 
+  let boxed = null; // the word whose highlight box is already painted (its other parts share it)
   for (const line of L.lines) {
     for (const wd of line.words) {
       const i = wd.i + indexOffset;
@@ -565,22 +582,24 @@ export function drawTextClip(ctx, clip, lt, W, H, pinOff = null, fps = 30) {
       }
 
       ctx.save();
-      ctx.translate(wd.x + wd.w / 2 + wAcc.dx, line.y + dy + wAcc.dy);
+      const bx = wd.bx ?? wd.x, bw = wd.bw ?? wd.w; // the whole word, when it is painted in parts
+      ctx.translate(bx + bw / 2 + wAcc.dx, line.y + dy + wAcc.dy);
       if (wAcc.rot) ctx.rotate(wAcc.rot);
       ctx.scale(scale * wAcc.sx, scale * wAcc.sy);
       ctx.globalAlpha *= alpha;
       ctx.direction = wd.rtl ? 'rtl' : 'ltr';
       if (wAcc.blur > 0.3) ctx.filter = unitFilter(wAcc.blur);
-      const x0 = -wd.w / 2;
-      if (isActive && (hl.mode === 'box' || hl.mode === 'marker')) {
+      const x0 = wd.x - bx - bw / 2, b0 = -bw / 2;
+      if (isActive && (hl.mode === 'box' || hl.mode === 'marker') && !(wd.bw && boxed === wd.word)) {
+        boxed = wd.word;
         ctx.save();
         ctx.fillStyle = hl.bg;
         const pad = st.size * 0.14;
-        if (hl.mode === 'box') roundRect(ctx, x0 - pad, -L.lineH * 0.48, wd.w + pad * 2, L.lineH * 0.96, st.size * 0.16);
+        if (hl.mode === 'box') roundRect(ctx, b0 - pad, -L.lineH * 0.48, bw + pad * 2, L.lineH * 0.96, st.size * 0.16);
         else {
           ctx.beginPath();
-          ctx.moveTo(x0 - pad, -st.size * 0.12); ctx.lineTo(x0 + wd.w + pad, -st.size * 0.2);
-          ctx.lineTo(x0 + wd.w + pad * 0.6, st.size * 0.45); ctx.lineTo(x0 - pad * 0.6, st.size * 0.5); ctx.closePath();
+          ctx.moveTo(b0 - pad, -st.size * 0.12); ctx.lineTo(b0 + bw + pad, -st.size * 0.2);
+          ctx.lineTo(b0 + bw + pad * 0.6, st.size * 0.45); ctx.lineTo(b0 - pad * 0.6, st.size * 0.5); ctx.closePath();
         }
         ctx.fill();
         ctx.restore();
@@ -660,8 +679,8 @@ export function drawTextClip(ctx, clip, lt, W, H, pinOff = null, fps = 30) {
         ctx.save();
         ctx.beginPath();
         // The color sweeps the way the word reads: from the right for Arabic and Hebrew.
-        if (wd.rtl) ctx.rect(x0 + wd.w * (1 - prog), -L.lineH, wd.w * prog + st.size * 0.3, L.lineH * 2);
-        else ctx.rect(x0 - st.size * 0.3, -L.lineH, st.size * 0.3 + wd.w * prog, L.lineH * 2);
+        if (wd.wordRtl ?? wd.rtl) ctx.rect(b0 + bw * (1 - prog), -L.lineH, bw * prog + st.size * 0.3, L.lineH * 2);
+        else ctx.rect(b0 - st.size * 0.3, -L.lineH, st.size * 0.3 + bw * prog, L.lineH * 2);
         ctx.clip();
         paintText(ctx, { ...st, shadow: { ...st.shadow, on: false } }, wd.text, x0, 0, hl.color, 0);
         ctx.restore();

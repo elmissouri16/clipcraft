@@ -35,7 +35,7 @@ const project = (paths, n, len = 0.6, step = 0.9, extra = {}) => ({
     // cut-heavy export of 200 clips on one input ran 7x slower than one input per clip. No input feeds more than
     // 8 clips, nor more than 60 source seconds, while the command line stays bounded (above).
     const cuts = project([long], 200, 1.1, 1.5);
-    const uses = (graph, kind) => { const count = new Map(); for (const m of graph.matchAll(new RegExp(`\\[(\\d+):${kind}\\]`, 'g'))) count.set(m[1], (count.get(m[1]) || 0) + 1); return count; };
+    const uses = (graph, kind) => { const count = new Map(); for (const m of graph.matchAll(new RegExp(`\\[(\\d+):${kind}(?::\\d+)?\\]`, 'g'))) count.set(m[1], (count.get(m[1]) || 0) + 1); return count; };
     const graphOf = (args) => args[args.indexOf('-filter_complex') + 1];
     const seeks = (args) => args.flatMap((a, k) => (a === '-ss' ? [Number(args[k + 1])] : []));
     const cutArgs = { video: ff.buildExportArgs(cuts, 'x.mp4', { encoder: 'libx264' }).args, timelineAudio: ff.buildTimelineAudioArgs(cuts, 'x.wav', 'all'), audioExport: ff.buildAudioExportArgs(cuts, 'x.mp3', 'mp3') };
