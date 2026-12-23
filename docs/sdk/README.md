@@ -3,7 +3,7 @@
 Extend ClipCraft with a **creative pack** (content only, no code) or a **Node extension** (TypeScript that drives the editor through a typed API). Both are built, checked and packaged with the `clipcraft-plugin` CLI from `@clipcraft/plugin-sdk`.
 
 > [!IMPORTANT]
-> The extension API is pre-alpha. This checkout pairs ClipCraft 2.0.1 with SDK 0.8.0 and host API 1. Build the SDK from the same checkout as the app you test against. [Compatibility and stored data](reference/compatibility.md)
+> The extension API is pre-alpha. This checkout pairs ClipCraft 2.1.0 with SDK 0.8.0 and host API 1. Build the SDK from the same checkout as the app you test against. [Compatibility and stored data](reference/compatibility.md)
 
 ## Start here
 

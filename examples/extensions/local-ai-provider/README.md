@@ -32,4 +32,4 @@ This also applies after restart.
 The ID/version match the old declarative example; remove that installed package
 before installing the replacement's different immutable bytes. Select this new
 service explicitly in Assistant settings. Old keys/settings are not deleted or
-silently transferred. App 2.0.1, SDK 0.8.0, host API 1 and example 1.0.0 are unchanged.
+silently transferred. App 2.1.0, SDK 0.8.0, host API 1 and example 1.0.0 are unchanged.

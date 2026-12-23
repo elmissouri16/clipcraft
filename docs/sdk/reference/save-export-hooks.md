@@ -4,7 +4,7 @@ Explicit Save, Save as and native video export support validation and preparatio
 by trusted Node extensions. This includes explicit saves/exports requested by an
 agent. Recovery autosaves and background cache writes do not run save/export
 hooks. Document transitions have the separate lifecycle hooks described below.
-App 2.0.1, SDK 0.8.0 and host API 1 remain unchanged.
+App 2.1.0, SDK 0.8.0 and host API 1 remain unchanged.
 
 ## Registration and order
 

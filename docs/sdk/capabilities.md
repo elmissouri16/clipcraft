@@ -1,6 +1,6 @@
 # Plugin SDK and authoring tools
 
-This checkout pairs ClipCraft 2.0.1, SDK 0.8.0 and host API 1. The extension API
+This checkout pairs ClipCraft 2.1.0, SDK 0.8.0 and host API 1. The extension API
 is pre-alpha. Use the SDK from the same checkout as the app you are testing.
 A package's own version and minimum app version are separate manifest fields.
 [Compatibility and stored data](reference/compatibility.md)

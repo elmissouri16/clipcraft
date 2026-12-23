@@ -5,7 +5,7 @@ extension's topic. `handler(value, event)` keeps the original value as its first
 argument; the second argument supplies typed provenance, delivery metadata and an
 AbortSignal. `subscription.ready` confirms host registration. `dispose()` removes
 the listener and, after the last local listener is removed, its host subscription.
-Subscriptions are also disposed on Stop. App 2.0.1, SDK 0.8.0 and host API 1 are
+Subscriptions are also disposed on Stop. App 2.1.0, SDK 0.8.0 and host API 1 are
 unchanged.
 
 ```ts

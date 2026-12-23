@@ -1,6 +1,6 @@
 # General SDK contracts and debugging
 
-App 2.0.1, SDK 0.8.0 and host API 1 remain unchanged. These additions preserve
+App 2.1.0, SDK 0.8.0 and host API 1 remain unchanged. These additions preserve
 existing untyped services and global configuration calls.
 
 ## Capability discovery

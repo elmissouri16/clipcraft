@@ -1,7 +1,7 @@
 # Trusted extension host — implementation status
 
 The accepted direction replaces fixed executable recipes with long-lived trusted
-Node extensions. Application 2.0.1, SDK 0.8.0 and host API 1 remain unchanged.
+Node extensions. Application 2.1.0, SDK 0.8.0 and host API 1 remain unchanged.
 This document records the implemented contract and remaining release acceptance.
 ClipCraft is pre-alpha; API compatibility and migration guarantees are not
 development requirements. Use the [API guide](../api.md) and

@@ -1,7 +1,7 @@
 # General document edits, file pickers and host tools
 
 These APIs support ordinary Node extensions and their commands/services/views.
-They do not add specialized integration or executable extension types. App 2.0.1,
+They do not add specialized integration or executable extension types. App 2.1.0,
 SDK 0.8.0 and host API 1 remain unchanged.
 
 ## Marker transactions

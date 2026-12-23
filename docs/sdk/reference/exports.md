@@ -11,7 +11,7 @@ export extent, including in private preparation drafts.
 `context.exports.render(input?, {signal?, onProgress?})` renders the current open
 project through ClipCraft's native video pipeline. It uses the same text, effects,
 LUT, audio, cover, encoder, quality and atomic file-publication behavior as native
-export. No specialized executable extension type is required. App 2.0.1, SDK
+export. No specialized executable extension type is required. App 2.1.0, SDK
 0.8.0 and host API 1 remain unchanged.
 
 ```ts

@@ -1,7 +1,7 @@
 {
   "name": "clipcraft",
   "productName": "ClipCraft",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "homepage": "https://github.com/elmissouri16/clipcraft",
   "description": "ClipCraft - free, open-source desktop video editor (Electron + React + FFmpeg)",
   "main": "electron/main.cjs",
