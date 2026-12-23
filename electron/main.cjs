@@ -7,6 +7,9 @@ protocol.registerSchemesAsPrivileged([require('./plugins/extensionViewProtocol.c
 
 const { scopedFetch, checkAbort, activityTimeout } = require("./system/cancel.cjs");
 app.setName('ClipCraft');
+// UI tests keep Chromium's own files (caches, cookies, local storage) in their test folder. Two test
+// windows sharing the real profile make Chromium delete and recreate its local storage database.
+if (process.env.FVE_SMOKE && !app.getPath('userData').startsWith(process.env.FVE_SMOKE)) app.setPath('userData', require('node:path').join(process.env.FVE_SMOKE, 'profile'));
 // One ClipCraft at a time: a second launch would share the user-data folder and the media cache, and
 // its autosaves and partial files would overwrite the first one's. It brings the running window
 // forward instead. The UI test harness (FVE_SMOKE) runs several instances on purpose, each with its
