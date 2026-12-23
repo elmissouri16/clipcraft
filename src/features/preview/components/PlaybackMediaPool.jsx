@@ -39,7 +39,7 @@ export default function PlaybackMediaPool({ project, mediaById, layout, overlayI
           <video ref={refFor('overlay',clip.id,'v')} preload="auto" playsInline onSeeked={redraw} onLoadedData={redraw} style={{display:media?.type==='video'?'block':'none'}} />
           <img ref={refFor('overlay',clip.id,'img')} alt="" onLoad={redraw} style={{display:media?.type==='image'?'block':'none'}} />
           <canvas ref={refFor('overlay',clip.id,'gif')} className="gif-frame" width={1} height={1} />
-          {clip.graphicDraft && media?.graphic && <LiveGraphicFrame project={project} clip={clip} media={media} time={time} clockRef={clockRef}
+          {clip.graphicDraft && media?.graphic && <LiveGraphicFrame project={project} clip={clip} media={media} time={time} clockRef={clockRef} playing={playing}
             imageRef={refFor('overlay',clip.id,'live')} redraw={redraw} />}
           <canvas ref={refFor('overlay',clip.id,'cv')} className="keyed" />
         </div>

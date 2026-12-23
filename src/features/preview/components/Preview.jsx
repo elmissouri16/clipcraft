@@ -12,7 +12,7 @@ import { Check, ChevronLeft, ChevronRight, ChevronUp, Gauge, LoaderCircle, Maxim
 import { clipCss } from "../../effects/effects.js";
 import { drawTextLayer } from "../../text/render.js";
 import { createTextFrameState } from '../../text/frameState.js';
-import { applyElementVolume, resumeAudioGraph, retireElement, wireElement } from "../../audio/audioTap.js";
+import { applyElementVolume, holdAudioGraph, retireElement, wireElement } from "../../audio/audioTap.js";
 import { fontsReady, onFontsChanged } from "../../text/fonts.js";
 import { isInternal, readPayload } from "../../timeline/dnd.js";
 import { applyChromaKey, blendOf, chromaOf, chromaParams, cropOf, customMaskCanvas, decoStyle, hasCrop, hasCustomMask, layerStyle, transformOf } from '../visual.js';
@@ -24,6 +24,9 @@ import PreviewVolume from "../../audio/components/PreviewVolume.jsx";
 import { fxTransition } from "../../effects/catalog.js";
 import { easeValue } from "../../effects/easing.js";
 import { fxGL } from "../../effects/gl.js";
+import { onLutLoaded } from '../../effects/lut.js';
+import { subscribePluginEffects } from '../../plugins/effectRegistry.js';
+import { createDrawMemo } from '../drawMemo.js';
 import { classicViaShader, drawOverlayPasses, pixelPasses, overlayRanges } from "../../effects/apply.js";
 import { anchorCorrection, interpolateTime } from '../playbackClock.js';
 import { gifSourceTime, isTimelineAnimatedImage, releaseGif, syncGif } from '../gifFrame.js';
@@ -88,6 +91,7 @@ export function RegionOverlay({ region, write, dispatch }) {
   );
 }
 
+const drawn = createDrawMemo();
 const maskCv = typeof document !== 'undefined' ? document.createElement('canvas') : null;
 const croppedPhotos = new WeakMap();
 const staticPhoto = (media) => !media.customInput && (/\.(?:jpe?g|bmp)$/i.test(media.path)
@@ -116,7 +120,7 @@ function drawKeyed(cv, src, w, h, chroma, passes = [], opts = {}) {
     cv.height = ch;
   }
   const ctx = cv.getContext('2d');
-  cv.dataset.renderError='';
+  if (cv.dataset.renderError) cv.dataset.renderError='';
   try {
     // Crop-only photos can be sampled directly at preview size. The shader upload
     // would transfer every source pixel on each playback frame or scrub update.
@@ -124,6 +128,7 @@ function drawKeyed(cv, src, w, h, chroma, passes = [], opts = {}) {
       const key = `${src.currentSrc}|${w}|${h}|${crop.l}|${crop.t}|${sw}|${sh}`;
       if (croppedPhotos.get(cv) === key) return;
       croppedPhotos.delete(cv);
+      drawn.forget(cv);
       ctx.clearRect(0, 0, cw, ch);
       ctx.drawImage(src, crop.l * w, crop.t * h, sw, sh, 0, 0, cw, ch);
       croppedPhotos.set(cv, key);
@@ -131,6 +136,12 @@ function drawKeyed(cv, src, w, h, chroma, passes = [], opts = {}) {
     }
     croppedPhotos.delete(cv);
     const color = parseInt(chroma.color.slice(1), 16), params = chromaParams(chroma);
+    // The display refreshes more often than the source has frames: the same frame with the same
+    // look is already on the canvas. Paused, every draw is asked for, so it always runs.
+    const inputs = drawn.inputs(src, [w, h, cw, ch, chroma.on, chroma.color, params.similarity, params.blend, params.spill,
+      crop?.l, crop?.t, crop?.r, crop?.b, custom], passes);
+    if (opts.playing && drawn.same(cv, inputs)) return;
+    drawn.forget(cv); // until this draw succeeds
     const key = cpu || crop ? { key: { on: chroma.on, color: [(color >> 16)&255, (color >> 8)&255, color&255],
       params: [params.similarity, params.blend, params.spill], custom,
       crop: crop ? [crop.l, crop.t, 1-crop.l-crop.r, 1-crop.t-crop.b] : [0,0,1,1] } } : null;
@@ -140,7 +151,9 @@ function drawKeyed(cv, src, w, h, chroma, passes = [], opts = {}) {
     const rw = beforeCrop ? Math.max(2, Math.round(w * Math.min(1, cap / w))) : cw;
     const rh = beforeCrop ? Math.max(2, Math.round(h * Math.min(1, cap / w))) : ch;
     const out = fxGL().effects(src, rw, rh, key ? [...passes, key] : passes);
-    ctx.clearRect(0, 0, cw, ch);ctx.drawImage(out, 0, 0, cw, ch);return;
+    ctx.clearRect(0, 0, cw, ch);ctx.drawImage(out, 0, 0, cw, ch);
+    drawn.keep(cv, inputs);
+    return;
   } catch(error) { if(passes.length)cv.dataset.renderError='Could not render an effect: '+error.message; /* Keep normal preview fallback. */ }
   // The sub-rectangle of a source-geometry painted mask that survives the crop,
   // in that companion's own pixels.
@@ -300,7 +313,7 @@ export default function Preview({
     main.forEach(wireElement);
     return () => main.forEach(retireElement);
   }, []);
-  useEffect(() => { if (playing) resumeAudioGraph(); }, [playing]);
+  useEffect(() => { if (playing) return holdAudioGraph(); }, [playing]);
   useEffect(() => {
     const on = () => setFull(document.fullscreenElement === playerRef.current);
     document.addEventListener('fullscreenchange', on);
@@ -474,15 +487,15 @@ export default function Preview({
       src.style.visibility = processed ? 'hidden' : ''; // '' inherits: 'visible' would show through a hidden slot
       if (processed) {
         cv.style.transform = flip;
-        if (animated) { if (gif.dataset.frameReady === 'true') drawKeyed(cv, gif, gif.width, gif.height, chroma, pfx, { crop, custom }); }
-        else if (m.type === 'image') { if (img.complete) drawKeyed(cv, img, m.customInput?m.width:img.naturalWidth, m.customInput?m.height:img.naturalHeight, chroma, pfx, { crop, custom, staticPhoto: staticPhoto(m) }); }
-        else if (v.readyState >= 2) drawKeyed(cv, v, v.videoWidth, v.videoHeight, chroma, pfx, { crop, custom });
+        if (animated) { if (gif.dataset.frameReady === 'true') drawKeyed(cv, gif, gif.width, gif.height, chroma, pfx, { crop, custom, playing: isPlaying }); }
+        else if (m.type === 'image') { if (img.complete) drawKeyed(cv, img, m.customInput?m.width:img.naturalWidth, m.customInput?m.height:img.naturalHeight, chroma, pfx, { crop, custom, playing: isPlaying, staticPhoto: staticPhoto(m) }); }
+        else if (v.readyState >= 2) drawKeyed(cv, v, v.videoWidth, v.videoHeight, chroma, pfx, { crop, custom, playing: isPlaying });
       }
     });
 
     // Animated transitions: both clips are drawn into small frames and mixed by the same expression the export uses.
     const tc = trCanvas.current;
-    if(!fxTr)tc.dataset.renderError='';
+    if(!fxTr&&tc.dataset.renderError)tc.dataset.renderError='';
     if (fxTr) {
       const outgoing = active[0];
       const pw = Math.min(960, project.width);
@@ -586,9 +599,9 @@ export default function Preview({
       src.style.visibility = processed ? 'hidden' : ''; // '' inherits: 'visible' would show through a hidden slot
       if (processed) {
         el.cv.style.transform = flip;
-        if (animated) { if (src.dataset.frameReady === 'true') drawKeyed(el.cv, src, src.width, src.height, chroma, pfx, { crop, custom }); }
-        else if (live || m.type === 'image') { if (src.complete) drawKeyed(el.cv, src, m.customInput?m.width:src.naturalWidth, m.customInput?m.height:src.naturalHeight, chroma, pfx, { crop, custom, staticPhoto: !live && staticPhoto(m) }); }
-        else if (el.v.readyState >= 2) drawKeyed(el.cv, el.v, el.v.videoWidth, el.v.videoHeight, chroma, pfx, { crop, custom });
+        if (animated) { if (src.dataset.frameReady === 'true') drawKeyed(el.cv, src, src.width, src.height, chroma, pfx, { crop, custom, playing: isPlaying }); }
+        else if (live || m.type === 'image') { if (src.complete) drawKeyed(el.cv, src, m.customInput?m.width:src.naturalWidth, m.customInput?m.height:src.naturalHeight, chroma, pfx, { crop, custom, playing: isPlaying, staticPhoto: !live && staticPhoto(m) }); }
+        else if (el.v.readyState >= 2) drawKeyed(el.cv, el.v, el.v.videoWidth, el.v.videoHeight, chroma, pfx, { crop, custom, playing: isPlaying });
       }
     });
 
@@ -628,7 +641,16 @@ export default function Preview({
     if (!lastApply.current.playing) apply(lastApply.current.t, false);
   };
 
-  // Paused: show the frame at `time`.
+  // LUT files and plugin definitions load after the project that uses them: draw again when they arrive.
+  const [looks, setLooks] = useState(0);
+  useEffect(() => {
+    const changed = () => setLooks(n => n + 1);
+    const offLuts = onLutLoaded(changed), offPlugins = subscribePluginEffects(changed);
+    return () => { offLuts(); offPlugins(); };
+  }, []);
+
+  // Paused: show the frame at `time`. The list names everything apply() reads, so App renders that
+  // change none of it (panels, chat, saves) do not redraw the picture.
   useEffect(() => {
     if (!playing) {
       const at = clockRef?.current.playing ? clockRef.current.time : time;
@@ -636,7 +658,8 @@ export default function Preview({
       if (clockRef) clockRef.current = { ...clockRef.current, time: at, stamp: performance.now(), playing: false, rate: 1 };
       if (at !== time) onTime(at);
     }
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, time, seekVer, project, mediaUrl, quality, previewSpeed, cropEdit, looks, window.devicePixelRatio]);
 
   // Read live edits without canceling the next playback frame. Chat persistence
   // also replaces the project object, often several times between two frames.

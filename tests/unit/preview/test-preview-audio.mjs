@@ -93,3 +93,36 @@ stopFollowing();
 fallback.setPreviewAudio({ volume: 0.2, muted: false });
 assert.deepEqual(audition, { volume: 0.5, muted: true }, 'retired previews unsubscribe');
 console.log('preview audio ok (monitor routing, meter isolation, clip gain, preference restore, native fallback)');
+
+// The audio device is open only while a player holds the graph, and for the meter's fall after it.
+const timers = new Map(); let timerId = 0;
+const realSet = globalThis.setTimeout, realClear = globalThis.clearTimeout;
+globalThis.setTimeout = (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; };
+globalThis.clearTimeout = id => timers.delete(id);
+const elapse = () => { const due = [...timers.values()]; timers.clear(); due.forEach(timer => timer.fn()); return due; };
+try {
+  const calls = [];
+  globalThis.AudioContext = class {
+    destination = new Node(); state = 'running';
+    createGain() { return new Node(); }
+    createAnalyser() { return new Node(); }
+    createChannelSplitter() { return new Node(); }
+    suspend() { calls.push('suspend'); return Promise.resolve(); } // the state changes later, as in Chromium
+    resume() { calls.push('resume'); return Promise.resolve(); }
+  };
+  const power = await import('../../../src/features/audio/audioTap.js?rest-test');
+  power.ensureAudioGraph();
+  assert.ok(elapse()[0].ms >= 1000 && calls.join() === 'suspend', 'an unused graph rests');
+  const timeline = power.holdAudioGraph();
+  assert.equal(calls.join(), 'suspend,resume', 'playback resumes it even while the suspend is still on its way');
+  const peek = power.holdAudioGraph();
+  peek(); peek();
+  assert.equal(timers.size, 0, 'another player keeps it running, and a release counts once');
+  timeline();
+  const again = power.holdAudioGraph();
+  assert.equal(timers.size, 0, 'playing again soon cancels the rest');
+  assert.equal(calls.join(), 'suspend,resume', 'and needs no resume');
+  again();
+  elapse();
+  assert.equal(calls.join(), 'suspend,resume,suspend');
+} finally { globalThis.setTimeout = realSet; globalThis.clearTimeout = realClear; }

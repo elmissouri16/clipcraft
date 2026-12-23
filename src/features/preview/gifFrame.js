@@ -94,6 +94,9 @@ export const isTimelineAnimatedImage = media => isTimelineGif(media) || media?.t
   media.vcodec === 'apng' || media.container === 'apng' || (media.animationFrames > 1 && /\.a?png$/i.test(media.path)));
 const players = new WeakMap();
 
+// Which frame an animated image's canvas holds, undefined for anything else.
+export const shownGifFrame = canvas => players.get(canvas)?.shown;
+
 export function releaseGif(canvas) {
   const state = players.get(canvas);
   if (!state) return;

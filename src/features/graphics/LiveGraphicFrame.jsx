@@ -6,9 +6,10 @@ import { graphicImageRefs } from './graphicImages.js';
 import { SCENE3D_MODE, sceneModelIds, graphicModelRefs, scene3dFrameCount } from '../../../shared/scene3d.mjs';
 import { graphicEdits, graphicSourceDuration } from './graphicEdits.js';
 
-export default function LiveGraphicFrame({ project, clip, media, time, clockRef, imageRef, redraw }) {
+export default function LiveGraphicFrame({ project, clip, media, time, clockRef, playing, imageRef, redraw }) {
   const latest = useRef();
-  latest.current = { project, clip, time, clockRef, redraw };
+  latest.current = { project, clip, time, clockRef, playing, redraw };
+  const wake = useRef(null);
   const img = useRef(null);
   const attach = useCallback(node => { img.current = node; imageRef(node); }, [imageRef]);
   // The pictures a graphic uses are part of its sandbox session: choosing another one reopens it.
@@ -19,7 +20,11 @@ export default function LiveGraphicFrame({ project, clip, media, time, clockRef,
   useEffect(() => {
     let stopped = false, raf, side = 960, lastKey = '', slow = 0, failedInputs;
     const owner = `live-${clip.id}-${crypto.randomUUID()}`, api = window.api;
-    const finish = () => { stopped = true; cancelAnimationFrame(raf); api.closeLiveGraphic?.(owner); };
+    // The loop runs while playing and until the newest value is drawn. Paused, the next render (a seek, an
+    // edited control, playback) starts it again.
+    let looping = false;
+    const next = () => { looping = true; raf = requestAnimationFrame(tick); };
+    const finish = () => { stopped = true; wake.current = null; cancelAnimationFrame(raf); api.closeLiveGraphic?.(owner); };
     const paint = async () => {
       if (stopped) return;
       const { project: p, clip: c, time: paused, clockRef: clock } = latest.current;
@@ -32,7 +37,7 @@ export default function LiveGraphicFrame({ project, clip, media, time, clockRef,
         const started = performance.now(), draft = c.graphicDraft;
         const out = await api.drawLiveGraphic({ owner, frame, frames, inputs: draft.inputs, side });
         if (stopped) return;
-        if (out.error) { graphicEdits.previewError(c.id, out.error); failedInputs = inputsKey; raf = requestAnimationFrame(tick); return; }
+        if (out.error) { graphicEdits.previewError(c.id, out.error); failedInputs = inputsKey; next(); return; }
         // Do not display a stale control value that finished after a newer edit.
         if (latest.current.clip.graphicDraft === draft && img.current) {
           lastKey = key;
@@ -46,8 +51,8 @@ export default function LiveGraphicFrame({ project, clip, media, time, clockRef,
         const latency = performance.now() - started;
         slow = latency > 50 ? slow + 1 : Math.max(0, slow - 1);
         if (slow >= 3) { side = Math.max(320, Math.round(side * .75)); slow = 0; }
-      }
-      if (!stopped) raf = requestAnimationFrame(tick);
+      } else if (!latest.current.playing) { looping = false; return; }
+      if (!stopped) next();
     };
     const tick = () => paint().catch(error => { if (!stopped) graphicEdits.previewError(clip.id, error.message); });
     (async () => {
@@ -62,11 +67,13 @@ export default function LiveGraphicFrame({ project, clip, media, time, clockRef,
           width: project.width, height: project.height, fps: project.fps || 30, duration_sec: Math.max(.2, graphicSourceDuration(clip, media)) });
         if (stopped) { api.closeLiveGraphic(owner); return; }
         if (out.error) throw Error(out.error);
-        raf = requestAnimationFrame(tick);
+        wake.current = () => { if (!looping) next(); };
+        next();
       } catch (error) { if (!stopped) graphicEdits.previewError(clip.id, error.message); }
     })();
     return finish;
   }, [clip.id, media.id, project.width, project.height, project.fps, pictureKey]);
+  useEffect(() => { wake.current?.(); });
   return <img ref={attach} alt="" data-live-graphic={clip.id} style={{ display: 'none' }}
     onLoad={() => { if (img.current) img.current.dataset.ready = 'true'; latest.current.redraw(); }} />;
 }

@@ -4,6 +4,7 @@
 // Sampling runs on a small 96x54 copy at ~4 fps while the panel is open.
 import React, { useEffect, useRef, useState } from 'react';
 import { t } from '../../../i18n/index.js';
+import { pictureOf } from '../../preview/drawMemo.js';
 
 const MODES = [
   { id: 'hist', name: t('grade.histogram') },
@@ -87,13 +88,19 @@ export default function Scopes() {
       c.width = SW; c.height = SH;
       scratchRef.current = c;
     }
+    let shown = [];
     const tick = () => {
       const canvas = canvasRef.current;
       if (!canvas) return;
       const ctx = canvas.getContext('2d');
       const video = document.querySelector('.stage video');
       let data = null;
-      if (video && video.readyState >= 2 && video.videoWidth > 0) {
+      const readable = !!video && video.readyState >= 2 && video.videoWidth > 0;
+      // A paused player keeps its frame: nothing to measure again.
+      const next = [modeRef.current, video, readable && pictureOf(video)];
+      if (next.every((value, i) => value === shown[i])) return;
+      shown = next;
+      if (readable) {
         try {
           const sctx = scratchRef.current.getContext('2d', { willReadFrequently: true });
           sctx.drawImage(video, 0, 0, SW, SH);

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Music, Pause, Play, Plus, X } from 'lucide-react';
 import { formatTime, previewPath, toFileUrl } from "../../../state/store.js";
-import { applyElementVolume, resumeAudioGraph, retireElement, subscribePreviewAudio, wireElement } from "../../audio/audioTap.js";
+import { applyElementVolume, holdAudioGraph, retireElement, subscribePreviewAudio, wireElement } from "../../audio/audioTap.js";
 import PreviewVolume from "../../audio/components/PreviewVolume.jsx";
 import { t } from '../../../i18n/index.js';
 
@@ -29,8 +29,10 @@ export default function MediaPeek({ m, fps = 30, onClose, onAdd, autoplay = true
     if (!v || still) return;
     wireElement(v);
     applyElementVolume(v, 1);
-    if (playing) { resumeAudioGraph(); v.play().catch(() => setPlaying(false)); }
-    else v.pause();
+    if (!playing) { v.pause(); return; }
+    const release = holdAudioGraph();
+    v.play().catch(() => setPlaying(false));
+    return release;
   }, [playing, m.id]);
   useEffect(() => subscribePreviewAudio(() => applyElementVolume(el.current, 1)), []);
 

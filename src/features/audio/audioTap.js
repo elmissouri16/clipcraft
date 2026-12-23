@@ -89,6 +89,7 @@ export function ensureAudioGraph() {
     splitter.connect(left, 0);
     splitter.connect(right, 1);
     graph = { ctx, master, monitor, left, right };
+    restAudioGraph();
   } catch {
     graph = null; // no WebAudio (or a second context refused) — the meter rests at floor
   }
@@ -144,9 +145,27 @@ export function applyElementVolume(el, volume) {
   if (node) node.gain.value = g > 1 ? g : 1;
 }
 
-export function resumeAudioGraph() {
+// A running context mixes silence and keeps the audio device open for as long as the editor is
+// open, so it only runs while a player holds it. The hold spans the whole playback, gaps between
+// clips included: waking the device at a clip boundary would delay that clip. The rest is delayed
+// until the meter has fallen to its floor. A suspended graph does not pull its media elements, so
+// playback waits for the resume instead of losing its first moment.
+const REST_DELAY_MS = 1500;
+let holds = 0, restTimer = null;
+function restAudioGraph() {
+  clearTimeout(restTimer);
+  restTimer = holds || !graph ? null : setTimeout(() => { graph.resting = true; graph.ctx.suspend?.().catch(() => {}); }, REST_DELAY_MS);
+}
+// Keeps the graph running until the returned release is called.
+export function holdAudioGraph() {
   const g = ensureAudioGraph();
-  if (g && g.ctx.state === 'suspended') g.ctx.resume().catch(() => {});
+  holds++;
+  clearTimeout(restTimer);
+  // The state still reads "running" while a suspend is on its way, so the request is remembered too.
+  if (g && (g.resting || g.ctx.state === 'suspended')) g.ctx.resume().catch(() => {});
+  if (g) g.resting = false;
+  let held = true;
+  return () => { if (!held) return; held = false; holds--; restAudioGraph(); };
 }
 
 // The stereo analysers on the master, or null before the graph exists. The meter reads peaks
