@@ -6,6 +6,7 @@ const { probe } = require('./ffmpeg.cjs');
 const { scanChunk, encodePreview, abortError } = require('./sourceSignals.cjs');
 const { candidates, ranges, hash, overlap } = require('./sourceMoments.cjs');
 const evidence = require('./sourceEvidence.cjs');
+const { textMatcher } = require('../../shared/searchText.mjs');
 const { VERSION, isId: id, read } = evidence;
 const stop = signal => { if (signal?.aborted) throw abortError(); };
 function write(file, value) { const tmp = `${file}.${randomUUID()}.tmp`;try { fs.writeFileSync(tmp, JSON.stringify(value));fs.renameSync(tmp, file); } finally { fs.rmSync(tmp, { force: true }); } }
@@ -58,8 +59,8 @@ class SourceIndex {
     const index = this.load(media, indexId);end_sec ??= index.duration_sec;
     if (!Number.isFinite(start_sec) || !Number.isFinite(end_sec) || start_sec < 0 || end_sec <= start_sec || end_sec > index.duration_sec
       || !Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 80 || typeof query !== 'string' || query.length > 200) throw Error('Use a valid source range, offset >= 0, limit 1–80 and a short literal query.');
-    const sliced = evidence.sliceTranscript(index.source_transcript.segments, start_sec, end_sec), q = query.trim().toLocaleLowerCase();
-    const segments = sliced.segments.filter(s => !q || s.text.toLocaleLowerCase().includes(q)), page = segments.slice(offset, offset + limit);
+    const sliced = evidence.sliceTranscript(index.source_transcript.segments, start_sec, end_sec), matches = textMatcher(query);
+    const segments = sliced.segments.filter(s => matches(s.text)), page = segments.slice(offset, offset + limit);
     const status = evidence.transcriptStatus(index, start_sec, end_sec);
     return { ok: true, index_id: indexId, media_id: media.id, source_range: { start_sec, end_sec }, transcript: status,
       segments: page.map(({ words, ...s }) => s), total_segments: segments.length, offset, next_offset: offset + limit < segments.length ? offset + limit : null,

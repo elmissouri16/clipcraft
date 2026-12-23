@@ -2,6 +2,8 @@
 // Every editing tool goes through the same reducer actions as the buttons, so Undo, the timeline and the
 // export all behave exactly as for a manual edit. Tools return small JSON results (or { error }) so the
 // model can read them and correct itself.
+
+import { textMatcher } from '../../../shared/searchText.mjs';
 import { clipLen, projectDuration, videoLayout, uid, isLayerLocked, renderable, exportDuration, actionLocked, cutRanges, retimeVideoClip, retimeTransition, prepareProjectAction, planMediaImport, findLinkPartner, trimTimingPatch, validEditLength } from "../../state/store.js";
 import { FILTERS, allEffects, allTransitions, RATIOS, DEFAULT_ADJUST, sizeFor } from "../effects/effects.js";
 import { ANIM_IN, ANIM_LOOP, ANIM_OUT, BUBBLES, HIGHLIGHTS, TEXT_EFFECTS, TEXT_TEMPLATES } from '../text/catalog.js';
@@ -1299,8 +1301,8 @@ export function createToolRunner(ctx) {
       if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100) return { error: 'offset must be nonnegative and limit from 1 to 100.' };
       const res = await speech(a);
       if (res.error) return res;
-      const query = String(a.query || '').toLocaleLowerCase();
-      const segments = res.segments.filter(s => s.end > start && s.start < end && (!query || s.text.toLocaleLowerCase().includes(query)));
+      const matches = textMatcher(a.query);
+      const segments = res.segments.filter(s => s.end > start && s.start < end && matches(s.text));
       const page = segments.slice(offset, offset + limit), frame = 1 / (project().fps || 30);
       const subframe = page.reduce((count, s) => count + (s.words || []).filter(word => word.end - word.start < frame - 1e-7).length, 0);
       return { audio_revision: res.audio_revision, source: a.source || 'all', cached: res.cached, total_segments: res.segments.length,
@@ -1565,7 +1567,7 @@ export function createToolRunner(ctx) {
       if (!media_id && !String(media_name || '').trim()) return { error: 'Provide media_id or an unambiguous media_name.' };
       const q = String(media_name || '').toLowerCase();
       const exact = p.media.filter(m => String(m.name || '').toLowerCase() === q);
-      const matches = media_id ? p.media.filter(m => m.id === media_id) : exact.length ? exact : p.media.filter(m => String(m.name || '').toLowerCase().includes(q));
+      const matches = media_id ? p.media.filter(m => m.id === media_id) : exact.length ? exact : p.media.filter(m => textMatcher(q)(m.name));
       if (matches.length !== 1) return { error: matches.length ? `Media name is ambiguous. Use media_id: ${matches.map(m => `${m.id} (${m.name})`).join(', ')}.` : 'No matching library media. Read get_project scope media for exact IDs.' };
       const m = matches[0];
       if (m.missing) return { error: 'Relink this missing library source before placing it.' };

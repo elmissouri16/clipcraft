@@ -12,31 +12,48 @@ import { captionPlayback } from '../text/timing.js';
 
 const r2 = n => Math.round(n * 100) / 100;
 const finite = n => typeof n === 'number' && Number.isFinite(n);
-// Lowercase, strip punctuation/diacritics/tatweel so "Um," "um" and Arabic forms compare equal.
+// Lowercase, strip punctuation, tatweel and Arabic/Hebrew marks so "Um," "um" and vowelled forms compare equal.
 export const normWord = text => String(text || '').normalize('NFKC').toLocaleLowerCase()
-  .replace(/[ً-ٰٟـ]/g, '').replace(/[\p{P}\p{S}]/gu, '').trim();
+  .replace(/[\u064b-\u065f\u0670\u0640\u0591-\u05bd\u05bf-\u05c7]/g, '').replace(/[\p{P}\p{S}]/gu, '').trim();
 
-// Hesitation sounds are always safe to remove. Discourse markers ("you know",
-// "يعني") often carry meaning, so they are only removed when asked for.
+// Hesitation sounds are always safe to remove. Each list belongs to its language only: "um" is a word
+// in Portuguese and German, "er" and "em" are too.
+const SOUNDS = ['umm', 'uhh', 'uhm', 'hmm', 'hmmm', 'mmm', 'mm'];
 const HESITATIONS = {
-  en: ['um', 'umm', 'uh', 'uhh', 'uhm', 'erm', 'er', 'ah', 'hmm', 'mm', 'mhm'],
-  fr: ['euh', 'euhh', 'heu', 'bah', 'hum'],
-  es: ['eh', 'em', 'emm', 'mmm'],
-  // Not "اه"/"آه"/"ايه" (yes in Darija/Levantine) or "ام" (mother): real words.
-  ar: ['امم', 'اممم', 'ااا', 'اا', 'ممم', 'مم', 'همم', 'إمم', 'أمم'],
+  en: ['um', 'uh', 'erm', 'er', 'ah'],
+  fr: ['euh', 'euhh', 'heu', 'hum'],
+  es: ['eh', 'em', 'emm'],
+  // Not "اه"/"آه"/"ايه" (yes in Darija/Levantine), "ام" (mother) or "أمم" (nations): real words.
+  ar: ['امم', 'اممم', 'ااا', 'اا', 'ممم', 'مم', 'همم', 'إمم'],
+  // Not "אם" (if, mother).
+  he: ['אה', 'אהה', 'אמ', 'אממ', 'אמממ', 'אהמ', 'הממ', 'המממ', 'ממ', 'מממ'],
 };
+// Discourse markers ("you know", "يعني") often carry meaning, so they are only removed when asked for,
+// and only where the speaker sets them off: "I like it" is not a filler.
 const DISCOURSE = {
   en: ['you know', 'i mean', 'kind of', 'sort of', 'basically', 'like', 'so yeah', 'actually'],
-  fr: ['du coup', 'genre', 'en fait', 'tu vois', 'bon'],
+  fr: ['du coup', 'genre', 'en fait', 'tu vois', 'bon', 'bah'],
   es: ['o sea', 'pues', 'este', 'bueno'],
   ar: ['يعني', 'ياعني', 'واقيلا', 'بصح', 'المهم', 'شوف'],
+  he: ['כאילו', 'יעני', 'זאת אומרת', 'בקיצור'],
 };
-// Auto-detected speech uses the unambiguous lists only: Spanish "em"/"este" are
-// real words in Portuguese and Spanish, so they need an explicit language.
-const phraseList = (table, language) => {
-  const langs = !language || language === 'auto' ? ['en', 'fr', 'ar'] : [String(language).slice(0, 2), 'en'];
-  return [...new Set(langs.flatMap(l => table[l] || []))].map(p => p.split(' ').map(normWord)).sort((a, b) => b.length - a.length);
+// Speech recognized with automatic language: take the language from its script or commonest words.
+// Unclear or unsupported languages keep only the sounds that are words nowhere.
+const COMMON = {
+  en: 'the and is to of you that this we it in for what so my are was', fr: 'le la les et est de des que je vous un une pas dans pour ce', es: 'el la los y es de que en un una por con para no lo se',
+  pt: 'o a os e é de que um uma não para com do da em se', de: 'der die das und ist ich nicht ein eine zu es wir er mit auf um', it: 'il la di che è un una e non per sono con del si gli in', nl: 'de het een en is van ik niet dat je we op er met te in',
 };
+const VOTES = Object.fromEntries(Object.entries(COMMON).map(([language, list]) => [language, new Set(list.split(' '))]));
+export function speechLanguage(words, language = 'auto') {
+  const given = String(language || 'auto').slice(0, 2).toLowerCase();
+  if (given !== 'au') return given === 'iw' ? 'he' : given;
+  const all = words.map(w => normWord(w.text)), share = pattern => all.filter(w => pattern.test(w)).length > all.length / 2;
+  if (share(/\p{Script=Arabic}/u)) return 'ar';
+  if (share(/\p{Script=Hebrew}/u)) return 'he';
+  const [best, second] = Object.entries(VOTES).map(([id, set]) => [id, all.filter(w => set.has(w)).length]).sort((a, b) => b[1] - a[1]);
+  return best[1] > second[1] ? best[0] : '';
+}
+const phraseList = list => list.map(p => p.split(' ').map(normWord));
 
 // Flatten transcript segments into timed words, keeping timing provenance.
 export function transcriptWords(segments = []) {
@@ -57,10 +74,14 @@ export function transcriptWords(segments = []) {
 
 // Spans of filler words or phrases. Returns { start, end, text, first, last, estimated }.
 export function findFillers(words, { language = 'auto', discourse = false } = {}) {
-  const phrases = [...phraseList(HESITATIONS, language), ...(discourse ? phraseList(DISCOURSE, language) : [])].sort((a, b) => b.length - a.length);
+  const spoken = speechLanguage(words, language), sounds = phraseList([...SOUNDS, ...(HESITATIONS[spoken] || [])]), markers = discourse ? phraseList(DISCOURSE[spoken] || []) : [];
+  const phrases = [...sounds, ...markers].sort((a, b) => b.length - a.length);
   const norm = words.map(w => normWord(w.text)), out = [];
+  const pause = i => i <= 0 || i >= words.length || words[i].start - words[i - 1].end >= 0.15 || /[\p{P}]$/u.test(words[i - 1].text);
+  const filler = (p, i) => p.every((token, k) => norm[i + k] === token)
+    && (markers.includes(p) ? pause(i) || pause(i + p.length) : !(/^(mm|مم)$/.test(norm[i]) && /\d$/.test(norm[i - 1] || ''))); // "5 mm" is a length
   for (let i = 0; i < words.length;) {
-    const hit = phrases.find(p => p.every((token, k) => norm[i + k] === token));
+    const hit = phrases.find(p => filler(p, i));
     if (hit) {
       const last = i + hit.length - 1;
       out.push({ start: words[i].start, end: words[last].end, text: words.slice(i, last + 1).map(w => w.text).join(' '), first: i, last, estimated: words.slice(i, last + 1).some(w => w.estimated) });
@@ -85,18 +106,23 @@ export function sentences(words, { pause_sec = 0.7, max_words = 40 } = {}) {
 
 const tokens = text => String(text).split(/\s+/).map(normWord).filter(Boolean);
 const overlap = (a, b) => { const A = new Set(a), B = new Set(b); let n = 0; for (const t of A) if (B.has(t)) n++; return n / Math.max(1, Math.min(A.size, B.size)); };
-const RESTART = /\b(sorry|let me (start|say that|try) again|start (over|again)|one more time|again)\b|من جديد|عاود|نعاود|سمحلي|pardon|je recommence|otra vez/i;
+const RESTART = /\b(sorry|let me (start|say that|try) again|start (over|again)|one more time)\b|^\W*(once )?again\W*$|من جديد|عاود|نعاود|سمحلي|pardon|je recommence|otra vez/i;
 
 // Retakes: a sentence restarted by the next one (prefix or heavy overlap within
 // 12 s), sentences that announce a restart, and immediate word stutters
 // ("I I think"). The later take is kept: speakers usually redo until it is right.
+// A finished sentence followed by one that merely starts alike ("We cut the intro. We
+// cut the outro.") is not a retake: it has to come back whole, or nearly so.
+const FINISHED = /[.!?؟।。]["'”’»)]*$/;
+const REPEATED_ON_PURPOSE = /^(very|really|so|no|yes|yeah|bye|ha|haha|go|now|many|much|more|far|that|had|جدا|جدًا|شوي|شوية|كثير|لا|نعم|très|muy|מאוד|לא|כן|\d.*)$/;
 export function findRetakes(words, list = sentences(words)) {
   const out = [];
   for (let i = 0; i < list.length - 1; i++) {
     const a = list[i], b = list[i + 1], ta = tokens(a.text), tb = tokens(b.text);
     if (b.start - a.end > 12 || ta.length < 2) continue;
-    const prefix = ta.length <= tb.length && ta.slice(0, Math.min(ta.length, 3)).every((t, k) => tb[k] === t);
-    const similar = ta.length >= 3 && overlap(ta, tb) >= 0.7 && tb.length >= ta.length * 0.6;
+    const finished = FINISHED.test(a.text), head = finished ? ta : ta.slice(0, 3);
+    const prefix = ta.length <= tb.length && head.every((t, k) => tb[k] === t);
+    const similar = ta.length >= 3 && overlap(ta, tb) >= (finished ? 0.85 : 0.7) && tb.length >= ta.length * 0.6;
     if (prefix || similar) out.push({ kind: 'restart', start: a.start, end: b.start, removed: a.text, kept: b.text, sentence_id: a.id, estimated: a.estimated });
     else if (RESTART.test(a.text) && ta.length <= 8) out.push({ kind: 'restart_cue', start: a.start, end: b.start, removed: a.text, kept: b.text, sentence_id: a.id, estimated: a.estimated });
   }
@@ -106,7 +132,7 @@ export function findRetakes(words, list = sentences(words)) {
   const norm = words.map(w => normWord(w.text));
   for (let i = 0; i + 2 < words.length; i++) {
     for (let j = i + 3; j + 2 < words.length && j <= i + 16 && words[j].start - words[i].start < 8; j++) {
-      if (norm[i] && norm[i] === norm[j] && norm[i + 1] === norm[j + 1] && norm[i + 2] === norm[j + 2]) {
+      if (norm[i] && norm[i] === norm[j] && norm[i + 1] === norm[j + 1] && norm[i + 2] === norm[j + 2] && !words.slice(i, j).some(w => FINISHED.test(w.text))) {
         out.push({ kind: 'restart', start: words[i].start, end: words[j].start, removed: words.slice(i, j).map(w => w.text).join(' '), kept: words.slice(j, Math.min(words.length, j + 8)).map(w => w.text).join(' '), estimated: words.slice(i, j + 1).some(w => w.estimated) });
         i = j - 1;break;
       }
@@ -114,7 +140,7 @@ export function findRetakes(words, list = sentences(words)) {
   }
   for (let i = 0; i < words.length - 1; i++) {
     const a = normWord(words[i].text);
-    if (a && a === normWord(words[i + 1].text) && words[i + 1].start - words[i].end < 0.6 && a.length <= 12)
+    if (a && a === normWord(words[i + 1].text) && words[i + 1].start - words[i].end < 0.6 && a.length <= 12 && !REPEATED_ON_PURPOSE.test(a) && !FINISHED.test(words[i].text))
       out.push({ kind: 'stutter', start: words[i].start, end: words[i + 1].start, removed: words[i].text, kept: words[i + 1].text, estimated: words[i].estimated || words[i + 1].estimated });
   }
   return out.sort((x, y) => x.start - y.start).filter((r, i, all) => !all.slice(0, i).some(o => o.start <= r.start && o.end >= r.end));
@@ -150,7 +176,8 @@ export function remapWords(words, cuts) {
   });
 }
 
-const HOOK_WORDS = /\b(how|why|what|secret|mistake|never|always|stop|best|worst|truth|nobody|everyone|need|must|actually|finally|here'?s|you)\b|كيف|علاش|لماذا|سر|غلط|أبدا|ابدا|خاص|لازم|الحقيقة|comment|pourquoi|jamais|secreto|nunca/i;
+// Whole words only, with the attached Arabic particles (و، ف، ب، ل، ال): "سر" is not in "سريع".
+const HOOK_WORDS = /(?<![\p{L}\p{M}])(?:how|why|what|secret|mistake|never|always|stop|best|worst|truth|nobody|everyone|need|must|actually|finally|here['’]?s|you|[وفبل]?(?:ال)?(?:كيف|علاش|لماذا|سر|غلط|أبدا|ابدا|أبدًا|لازم|حقيقة)|למה|איך|סוד|טעות|אף פעם|comment(?= (?:faire|ça|tu|vous|on|je|les?|la|une?) )|pourquoi|jamais|secreto|nunca)(?![\p{L}\p{M}])/iu;
 // Rank sentences that could open a video or stand alone as a short. Heuristic
 // signals only (question, numbers, strong words, length, clean start).
 export function hookCandidates(list, { limit = 8, min_sec = 1.5, max_sec = 15 } = {}) {
@@ -159,11 +186,11 @@ export function hookCandidates(list, { limit = 8, min_sec = 1.5, max_sec = 15 } 
     if (dur < min_sec || dur > max_sec * 2 || t.length < 4) return null;
     if (/[?؟]/.test(s.text)) { score += 2; reasons.push('question'); }
     if (/\d/.test(s.text)) { score += 1.5; reasons.push('number'); }
-    const strong = (s.text.match(new RegExp(HOOK_WORDS.source, 'gi')) || []).length;
+    const strong = (s.text.match(new RegExp(HOOK_WORDS.source, 'giu')) || []).length;
     if (strong) { score += Math.min(3, strong); reasons.push('strong words'); }
     if (t.length >= 6 && t.length <= 22) { score += 1; reasons.push('readable length'); }
     if (dur <= max_sec) score += 0.5;
-    if (HESITATIONS.en.concat(HESITATIONS.fr, HESITATIONS.ar).includes(t[0])) { score -= 2; reasons.push('starts with a filler'); }
+    if (SOUNDS.concat(HESITATIONS.en, HESITATIONS.fr, HESITATIONS.ar, HESITATIONS.he).includes(t[0])) { score -= 2; reasons.push('starts with a filler'); }
     return { sentence_id: s.id, start: r2(s.start), end: r2(s.end), text: s.text, score: r2(score), reasons };
   }).filter(Boolean).sort((a, b) => b.score - a.score || a.start - b.start).slice(0, limit);
 }

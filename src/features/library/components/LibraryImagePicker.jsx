@@ -1,3 +1,4 @@
+import { textMatcher } from '../../../../shared/searchText.mjs';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Image, ImageOff, Search, X } from 'lucide-react';
@@ -23,8 +24,8 @@ export default function LibraryImagePicker({ media, value, onChange, label }) {
   const trigger = useRef(null), panel = useRef(null), search = useRef(null), list = useRef(null);
   const pictures = media.filter(isLibraryPicture);
   const chosen = pictures.find(item => item.id === value);
-  const words = query.trim().toLocaleLowerCase();
-  const shown = pictures.filter(item => (item.name || item.id).toLocaleLowerCase().includes(words));
+  const matches = textMatcher(query);
+  const shown = pictures.filter(item => matches(item.name || item.id));
   const name = chosen?.name || chosen?.id || (value ? t('graphic.missing_picture_removed_from_the_library') : t('grade.none'));
   const close = (restore = false) => { setOpen(false); if (restore) trigger.current?.focus(); };
   const choose = id => { close(true); if (id !== value) onChange(id); };

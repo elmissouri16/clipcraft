@@ -1,3 +1,4 @@
+import { textMatcher } from '../../../shared/searchText.mjs';
 import { preferenceStorage } from '../../state/preferences.js';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Film, FolderOpen, Import, LayoutGrid, LayoutTemplate, List, Monitor, Pencil, Search, Trash2, X, Settings } from 'lucide-react';
@@ -143,7 +144,7 @@ function RenameDialog({ item, onClose, onSave }) {
   </TemplateDialog>;
 }
 
-const matches = (name, ratio, query) => (name || '').toLowerCase().includes(query) || (ratio || '').includes(query);
+const matches = (name, ratio, query) => textMatcher(query)(name) || (ratio || '').includes(query);
 
 const readView = () => { try { return preferenceStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid'; } catch { return 'grid'; } };
 

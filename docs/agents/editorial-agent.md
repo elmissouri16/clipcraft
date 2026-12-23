@@ -115,8 +115,8 @@ actionable, and only when nothing is running or queued.
 | --- | --- | --- | --- |
 | `edit_guide` | editorial | no | Workflow and genre recipes (`editGuide.js`). |
 | `log_footage` | editorial | no | Sentences, shots, fillers, retakes, hook candidates, words per minute. |
-| `remove_fillers` | editorial | yes | Cuts hesitations on word boundaries; `discourse` also removes "you know", "يعني"… |
-| `remove_retakes` | editorial | yes | Removes false starts, restart cues and stutters; keeps the later take. |
+| `remove_fillers` | editorial | yes | Cuts hesitations of the spoken language on word boundaries; `discourse` also removes "you know", "يعني"… |
+| `remove_retakes` | editorial | yes | Lists false starts, restart cues and stutters; cuts only the ones named in `retake_ids`, keeping the later take. |
 | `find_highlights` | editorial | no | Ranks hook/short candidates; `clip_length_sec` returns ready `keep_ranges` windows. |
 | `propose_edit_plan` | editorial | no | Shows the plan card and waits for approval. |
 | `critique_edit` | editorial | no | Score 0–100 and issues with time and fix. |

@@ -1,3 +1,4 @@
+import { textMatcher } from '../../shared/searchText.mjs';
 import { preferenceStorage } from '../state/preferences.js';
 import {flushSync} from 'react-dom';
 import {samePreparationDocument} from '../features/plugins/extensionDraft.js';
@@ -2928,8 +2929,8 @@ export default function App() {
         if (same) same.modified = Math.max(same.modified, r.modifiedAt || 0);
         else list.push({ id: r.path, name: r.name || 'Untitled', format: r.ratio || '', file: r.path, modified: r.modifiedAt || 0 });
       }
-      const open = screen === 'editor' ? projectRef.current.id : null, q = String(query || '').trim().toLowerCase();
-      return list.filter((e) => !q || e.name.toLowerCase().includes(q)).sort((a, b) => b.modified - a.modified).slice(0, 100)
+      const open = screen === 'editor' ? projectRef.current.id : null, matches = textMatcher(query);
+      return list.filter((e) => matches(e.name)).sort((a, b) => b.modified - a.modified).slice(0, 100)
         .map((e) => ({ ...e, modified: e.modified ? new Date(e.modified).toISOString() : null, open: e.id === open }));
     },
     create: async ({ format, fps = 30, name }) => {

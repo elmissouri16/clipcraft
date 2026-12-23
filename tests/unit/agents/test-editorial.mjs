@@ -7,6 +7,7 @@ import { emptyProject, historyReducer, normalizeProject, exportDuration, videoLa
 import { createToolRunner, TOOL_DECLARATIONS } from '../../../src/features/agent/tools.js';
 import { TOOL_GROUPS, CORE_TOOLS } from '../../../src/features/agent/toolCatalog.js';
 import { transcriptWords, findFillers, findRetakes, sentences, wordCuts, remapWords, hookCandidates, critiqueProject, introducedIssues } from '../../../src/features/agent/editorial.js';
+import { textMatcher } from '../../../shared/searchText.mjs';
 import { describeToolActivity } from '../../../src/features/agent/toolActivity.js';
 import { alignRoughCutPayoffs, normalizeRoughCutRecipe, roughCutBeatTiming, roughCutPayoffIssues } from '../../../shared/editorialPlan.mjs';
 
@@ -41,6 +42,38 @@ await check('retakes keep the later take; stutters drop the first repeat', () =>
   near(restart.start, 3.0); near(restart.end, 4.6);
   const stutter = found.find(r => r.kind === 'stutter');
   assert.equal(stutter.removed, 'I'); near(stutter.start, 10.0); near(stutter.end, 10.2);
+});
+
+// Evenly spaced words of a plain sentence, one per 0.3 s.
+const say = (text, at = 0) => transcriptWords([seg(text.split(' ').map((w, i) => [w, at + i * 0.3, at + i * 0.3 + 0.28]))]);
+await check('fillers of one language are never cut from another', () => {
+  const cut = (text, options) => findFillers(say(text), options).map(f => f.text);
+  assert.deepEqual(cut('eu tenho um carro e um gato que não para de miar'), [], 'Portuguese "um" is an article');
+  assert.deepEqual(cut('er ist um acht Uhr in der Schule und ich nicht'), [], 'German "er" and "um"');
+  assert.deepEqual(cut('er ist um acht Uhr da', { language: 'de' }), []);
+  assert.deepEqual(cut('it is 5 mm wide and the gap is um 3 mm'), ['um'], 'a length is not a hum');
+  assert.deepEqual(cut('مجلس أمم آسيا امم اليوم', { language: 'ar' }), ['امم'], '"nations" stays');
+  assert.deepEqual(cut('אם אתה רוצה אממ לבוא'), ['אממ'], 'Hebrew is recognized by its script');
+  assert.deepEqual(cut('I like it and you like the plan', { discourse: true }), []);
+  assert.deepEqual(cut('it was, like, the best day of my life', { discourse: true }), ['like,']);
+});
+await check('finished parallel sentences and deliberate repeats are not retakes', () => {
+  const kinds = text => findRetakes(say(text)).map(r => r.kind);
+  assert.deepEqual(kinds('We cut the intro. We cut the outro.'), []);
+  assert.deepEqual(kinds('This is very very good and no no we stay.'), []);
+  assert.deepEqual(kinds("Let's do it again."), []);
+  assert.deepEqual(kinds('We cut the intro. We cut the intro and the outro.'), ['restart']);
+  assert.deepEqual(kinds('Sorry again. Here is the plan.'), ['restart_cue']);
+});
+await check('hook words match whole words only, with attached Arabic particles', () => {
+  const strong = text => hookCandidates(sentences(say(text)))[0].reasons.includes('strong words');
+  assert.equal(strong('وصل القطار سريعا إلى المدينة اليوم'), false); assert.equal(strong('هذا هو السر الذي نبحث عنه'), true);
+  assert.equal(strong('please leave a comment below the video'), false); assert.equal(strong('comment faire un bon montage vite'), true);
+});
+await check('text search folds Arabic, Hebrew and accented spelling', () => {
+  const found = (query, text) => textMatcher(query)(text);
+  assert.ok(found('الى المدرسه', 'ذهبت إلى المَدْرَسة أمس') && found('שלום', 'שָׁלוֹם') && found('cafe', 'Un CAFÉ noir') && found('٢٠٢٦', 'سنة 2026'));
+  assert.ok(!found('가', '각') && !found('مدرس', 'مدينة') && found('', 'anything'));
 });
 
 await check('word cuts never clip neighbouring words and align to frames', () => {
@@ -122,7 +155,9 @@ await check('remove_fillers dry run edits nothing; apply ripples captions and re
 await check('remove_retakes previews, rejects stale ids and removes the chosen take', async () => {
   const dry = await runner.run('remove_retakes', { dry_run: true });
   const restart = dry.candidates.find(c => c.kind === 'restart');
-  assert.ok(restart && dry.selected.includes(restart.id));
+  assert.ok(restart && dry.candidates.some(c => c.kind === 'stutter')); assert.deepEqual(dry.selected, []);
+  const untouched = state.present, unnamed = await runner.run('remove_retakes', { kinds: ['restart'] });
+  assert.equal(state.present, untouched, 'nothing is cut before a retake is named'); assert.deepEqual([unnamed.dry_run, unnamed.candidates.length], [true, 1]);
   assert.match((await runner.run('remove_retakes', { retake_ids: ['r99'] })).error, /unknown/);
   const length = exportDuration(state.present);
   const applied = await runner.run('remove_retakes', { retake_ids: [restart.id] });

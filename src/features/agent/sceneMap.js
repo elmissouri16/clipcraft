@@ -1,3 +1,4 @@
+import { textMatcher } from '../../../shared/searchText.mjs';
 import { videoLayout, clipLen, layerStateOf } from "../../state/store.js";
 
 // Source shot IDs are stable; occurrences and timing always come from the live
@@ -57,13 +58,13 @@ export function findObservedActions(scenes, query) {
 }
 export function filterScenes(scenes, { query, start_sec, end_sec, scene_ids } = {}) {
   const selected = scene_ids?.length ? new Set(scene_ids) : null;
-  const q = String(query || '').trim().toLowerCase();
+  const q = String(query || '').trim(), matches = textMatcher(q);
   return scenes.filter(scene => {
     const point = scene.static && scene.track === 'media';
     return (!selected || selected.has(scene.scene_id)) &&
       (start_sec === undefined || (point ? scene.start_sec >= start_sec : scene.end_sec > start_sec)) &&
       (end_sec === undefined || scene.start_sec < end_sec) &&
-      (!q || [scene.observation?.description, ...(scene.observation?.tags || []), scene.speech_excerpt].filter(Boolean).join(' ').toLowerCase().includes(q));
+      (!q || matches([scene.observation?.description, ...(scene.observation?.tags || []), scene.speech_excerpt].filter(Boolean).join(' ')));
   });
 }
 export function storyboardSamples(scenes, { source = 'timeline', interval_sec = 10, start_sec, end_sec } = {}) {

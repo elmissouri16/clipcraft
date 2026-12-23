@@ -35,7 +35,7 @@ export const EDITORIAL_DECLARATIONS = [
     parameters: { type: 'OBJECT', properties: { ...SPEECH, include_scenes: B, offset: I, limit: I }, required: [] } },
   { name: 'remove_fillers', description: 'Cut filler words (um, uh, euh, امم…) between the real pauses around them (audio-checked edges), rippling all tracks. Fillers spoken together with a word are skipped with a reason. discourse true also removes discourse markers (you know, I mean, like, يعني…) — only when the user wants a tight edit. Words with estimated timing are skipped unless allow_estimated. dry_run lists cuts without editing.',
     parameters: { type: 'OBJECT', properties: { ...SPEECH, ...RANGE, discourse: B, allow_estimated: B, handle_sec: N, dry_run: B }, required: [] } },
-  { name: 'remove_retakes', description: 'Cut retakes and false starts, keeping the later take: restart (a sentence redone by the next one), restart_cue ("sorry, let me start again"), stutter (repeated word). Call with dry_run true first, review the removed/kept text, then apply with retake_ids for the ones that are real retakes.',
+  { name: 'remove_retakes', description: 'Cut retakes and false starts, keeping the later take: restart (a sentence redone by the next one), restart_cue ("sorry, let me start again"), stutter (repeated word). The first call only lists candidates (kinds filters them): read removed against kept, then call again with retake_ids for the real retakes. Nothing is cut without retake_ids.',
     parameters: { type: 'OBJECT', properties: { ...SPEECH, kinds: { type: 'ARRAY', items: { ...S, enum: ['restart', 'restart_cue', 'stutter'] } }, retake_ids: { type: 'ARRAY', items: S }, allow_estimated: B, dry_run: B }, required: [] } },
   { name: 'find_highlights', description: 'Rank sentences that could open the video or stand alone as a short (question, numbers, strong words, clean start). With clip_length_sec, also returns ready keep_ranges windows that start on a candidate and end on a sentence boundary. Heuristic candidates: read their text and judge them before using.',
     parameters: { type: 'OBJECT', properties: { ...SPEECH, limit: I, clip_length_sec: N }, required: [] } },
@@ -195,13 +195,14 @@ export function createEditorialTools({ project, dispatch, after, api, requestId,
     async remove_retakes(a = {}) {
       const res = await wordsFor(a);
       if (res.error) return res;
-      const kinds = Array.isArray(a.kinds) && a.kinds.length ? a.kinds : ['restart', 'stutter'];
+      const ids = Array.isArray(a.retake_ids) ? a.retake_ids : [], kinds = Array.isArray(a.kinds) && a.kinds.length ? a.kinds : null;
       const all = retakeIds(findRetakes(res.words), res.words);
-      const chosen = all.filter(r => (Array.isArray(a.retake_ids) && a.retake_ids.length ? a.retake_ids.includes(r.id) : kinds.includes(r.kind)));
+      const chosen = all.filter(r => ids.includes(r.id)), listed = all.filter(r => !kinds || kinds.includes(r.kind) || ids.includes(r.id));
       const view = r => ({ id: r.id, kind: r.kind, start: r2(r.start), end: r2(r.end), removed: r.removed.slice(0, 160), kept: r.kept.slice(0, 160), ...(r.estimated ? { estimated: true } : {}) });
-      if (a.dry_run) return { ok: true, dry_run: true, candidates: all.slice(0, 40).map(view), selected: chosen.map(r => r.id), note: 'Read removed vs kept. Apply with retake_ids for real retakes only.' };
-      if (Array.isArray(a.retake_ids) && a.retake_ids.some(id => !all.some(r => r.id === id))) return { error: 'Some retake_ids are unknown for the current audio. Run with dry_run true again.' };
-      if (!chosen.length) return { ok: true, removed_count: 0, removed_sec: 0, note: 'No retakes matched.' };
+      // Similar sentences can both be meant: only the ones the agent read and named are cut.
+      if (a.dry_run || !ids.length) return { ok: true, dry_run: true, candidates: listed.slice(0, 40).map(view), candidates_total: listed.length, selected: chosen.map(r => r.id),
+        note: listed.length ? 'Nothing was cut. Read removed against kept, then apply with retake_ids for real retakes only. Sentences that repeat on purpose stay.' : 'No retakes found.' };
+      if (ids.some(id => !all.some(r => r.id === id))) return { error: 'Some retake_ids are unknown for the current audio. Run with dry_run true again.' };
       const planned = await cutsFor(chosen.map(r => ({ ...r, word: r.kind === 'stutter' })), res.words, a, { handle_sec: 0.05, allow_estimated: !!a.allow_estimated });
       if (planned.error) return planned;
       const { cuts, skipped } = planned;

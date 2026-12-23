@@ -1,5 +1,6 @@
 const { createHash } = require('node:crypto');
 const { mergeRanges, sliceTranscript } = require('./sourceEvidence.cjs');
+const { textMatcher } = require('../../shared/searchText.mjs');
 const round = n => Math.round(n * 1000) / 1000;
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const overlap = (a, b) => Math.max(0, Math.min(a.end_sec, b.end_sec) - Math.max(a.start_sec, b.start_sec));
@@ -16,7 +17,7 @@ function candidates(index, { kind = 'general', query = '', clip_length_sec = 30,
   const segments = index.source_transcript?.segments || chunks.flatMap(c => c.segments || []), cuts = chunks.flatMap(c => c.cuts);
   const motion90 = Math.max(.015, percentile(bins.map(b => b.change), .9)), levels = bins.filter(b => b.rms_db > -55).map(b => b.rms_db);
   const level50 = percentile(levels, .5), level90 = Math.max(level50 + 6, percentile(levels, .9));
-  const q = query.trim().toLocaleLowerCase(), seeds = [];
+  const q = query.trim(), matches = textMatcher(query), seeds = [];
   const short = clip_length_sec < 5;
   const minLength = Math.min(clip_length_sec, 5, index.duration_sec);
   for (let i = 0; i < bins.length; i++) {
@@ -29,7 +30,7 @@ function candidates(index, { kind = 'general', query = '', clip_length_sec = 30,
   }
   for (const s of segments) {
     if (s.end <= start_sec || s.start >= end_sec || !s.text?.trim()) continue;
-    const match = q && s.text.toLocaleLowerCase().includes(q);
+    const match = q && matches(s.text);
     seeds.push({ t: s.start, score: match ? 3 : kind === 'talk' ? .7 : .45, signals: [match ? 'transcript query match' : 'speech passage'] });
   }
   // Uniform exploration prevents quiet, dialogue-free scenes from disappearing.
@@ -50,7 +51,7 @@ function candidates(index, { kind = 'general', query = '', clip_length_sec = 30,
     if (end - start > 90) end = start + 90;
     if (end - start + 1e-6 < minLength) return null;
     const speech = sliceTranscript(segments, start, end).segments;
-    if (q && !speech.some(s => s.text.toLocaleLowerCase().includes(q))) return null;
+    if (q && !speech.some(s => matches(s.text))) return null;
     const row = { start_sec: Math.max(lo, round(start)), end_sec: Math.min(hi, round(end)), anchor_sec: round(seed.t), signal_score: round(seed.score), signals: seed.signals,
       transcript: speech.map(s => s.text).join(' ').slice(0, 1800), shot_changes: cuts.filter(t => t >= start && t < end).length,
       needs_review: true, selection_basis: 'local_signals', kind };

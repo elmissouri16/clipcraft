@@ -159,7 +159,7 @@ const tail = (p) => p.videoClips.filter((c) => c.agentCoverage);
     seg([W('Sorry', 9, 9.4), W('again.', 9.4, 10)]),
     seg([W('Here', 11, 11.3), W('is', 11.3, 11.5), W('the', 11.5, 11.7), W('plan.', 11.7, 12.2)]),
     seg([W('We', 15, 15.3), W('love', 15.3, 15.6), W('simple', 15.6, 16), W('cuts.', 16, 16.5)]),
-    seg([W('We', 17, 17.3), W('love', 17.3, 17.6), W('simple', 17.6, 18), W('tools', 18, 18.4), W('too.', 18.4, 19)]),
+    seg([W('We', 17, 17.3), W('love', 17.3, 17.6), W('simple', 17.6, 18), W('cuts', 18, 18.4), W('too.', 18.4, 19)]),
   ];
   const p = { ...emptyProject(), fps: 30, media: [talk], videoClips: [{ id: 'v', mediaId: 'm', in: 0, out: 30, speed: 1 }] };
   const { box, runner } = runnerFor(p, { api: { runCaptions: async () => ({ ok: true, segments, language: 'en' }) } });
