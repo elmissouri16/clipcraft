@@ -22,18 +22,27 @@ function fixture(step, p = emptyProject()) {
   return { ctx, requests, events, state: () => state, run: () => runAgent({ contents: [], ctx, requestId: 'safety-test', onEvent: event => events.push(event), isCanceled: () => false }) };
 }
 try {
-  for (const [finish_reason, args] of [['length', '{}'], ['tool_calls', '{"source":"audio"'], ['tool_calls', 'null'], ['tool_calls', '[]']]) {
-    global.fetch = async () => new Response(JSON.stringify({ choices: [{ finish_reason, message: { tool_calls: [{ function: { name: 'remove_silences', arguments: args } }] } }] }));
-    await assert.rejects(ai.agentStep({ provider: 'openrouter', model: 'mock', apiKey: 'fake' }, { contents: [], tools: TOOL_DECLARATIONS }), /truncated|Invalid/);
-  }
-  for (const [provider, payload] of [
-    ['gemini', { candidates: [{ finishReason: 'STOP', content: { parts: [{ functionCall: { name: 'remove_silences', args: null } }] } }] }],
-    ['claude', { content: [{ type: 'tool_use', name: 'remove_silences', input: null }] }],
-  ]) {
+  // A truncated reply ends the step; arguments that cannot be read are marked, and the loop refuses the batch.
+  const chatReply = (finish_reason, ...calls) => ({ choices: [{ finish_reason, message: { tool_calls: calls.map(([name, args]) => ({ function: { name, arguments: args } })) } }] });
+  const step = async (provider, payload) => {
     global.fetch = async () => new Response(JSON.stringify(payload));
-    await assert.rejects(ai.agentStep({ provider, model: 'mock', apiKey: 'fake' }, { contents: [], tools: TOOL_DECLARATIONS }), /Invalid/);
+    return ai.agentStep({ provider, model: 'mock', apiKey: 'fake' }, { contents: [], tools: TOOL_DECLARATIONS });
+  };
+  await assert.rejects(step('openrouter', chatReply('length', ['remove_silences', '{}'])), /truncated/);
+  for (const [provider, payload] of [
+    ['openrouter', chatReply('tool_calls', ['set_project', '{"name":"Good"}'], ['set_project', '{"name":"Bad"'])],
+    ['openrouter', chatReply('tool_calls', ['set_project', '{"name":"Good"}'], ['set_project', '[]'])],
+    ['gemini', { candidates: [{ finishReason: 'STOP', content: { parts: [{ functionCall: { name: 'set_project', args: { name: 'Good' } } }, { functionCall: { name: 'set_project', args: ['Bad'] } }] } }] }],
+    ['claude', { content: [{ type: 'tool_use', id: 'a', name: 'set_project', input: { name: 'Good' } }, { type: 'tool_use', id: 'b', name: 'set_project', input: 7 }] }],
+  ]) {
+    const parsed = await step(provider, payload);
+    assert.ok(!parsed.calls[0].malformed && parsed.calls[1].malformed, provider);
+    const run = fixture(n => n === 0 ? { ok: true, ...parsed } : reply());
+    await run.run();
+    const results = run.requests[1].contents.at(-1).parts.map(part => part.functionResponse.response.result);
+    assert.ok(run.state().present.name === 'Untitled' && results.length === 2 && results.every(r => r.error) && /arguments for set_project/.test(results[1].error), provider);
   }
-  check('malformed and truncated calls cannot execute defaults', true);
+  check('truncated calls stop the step; one unreadable call blocks its whole batch and the model hears why', true);
   check('schema validates nested required arguments', !!validateToolCall({ name: 'keep_ranges', args: { ranges: [{ start_sec: 1 }] } }, TOOL_DECLARATIONS));
   const invalid = fixture(n => n === 0 ? reply([{ name: 'set_project', args: { name: 'Must not execute' } }, { name: 'set_project', args: { fps: 'wrong' } }]) : reply());
   await invalid.run(); check('invalid call blocks the entire batch before mutation', invalid.state().present.name === 'Untitled');

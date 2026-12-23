@@ -84,7 +84,7 @@ server.listen(0, async () => {
     assert.equal(answer.tool_call_id, call.tool_calls[0].id, 'tool answer matched to its call');
     assert.deepEqual(JSON.parse(answer.content), { result: { ok: true } });
     assert.deepEqual(msgs.map((m) => m.role), ['system', 'user', 'assistant', 'tool']);
-    // Rate limits are waited out (the service names the wait) and retried; max_tokens stays small for Groq.
+    // Rate limits are waited out (the service names the wait) and retried; Groq starts with a small max_tokens.
     const waits = [];
     const done = await agentStep({ ...cfg, model: 'busy-model' }, { system: 's', contents: [{ role: 'user', parts: [{ text: 'x' }] }], tools }, async (ms) => waits.push(ms));
     assert.equal(done.text, 'Done after waiting.');

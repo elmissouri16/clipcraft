@@ -9,7 +9,7 @@ const NAMES = providers.shortNames();
 function reason(e) {
   const s = e && e.status;
   if (s === 429) return 'rate limit reached';
-  if ([500, 502, 503, 504].includes(s)) return 'overloaded';
+  if ([500, 502, 503, 504, 529].includes(s)) return 'overloaded';
   if (s === 401 || s === 403) return 'key refused';
   if (s === 404) return 'model not found';
   if (s === 0 && /reach/i.test(e.message || '')) return 'unreachable';

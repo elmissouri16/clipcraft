@@ -362,7 +362,8 @@ export async function runAgent({ contents, ctx, onEvent, isCanceled, requestId, 
       let offered = tools;
       const requested = [];
       const invalidCalls = res.calls.map(call => {
-        const error = validateEditorCall(call, offered);
+        // Arguments the provider layer could not read (ai.cjs) are refused here, never run as an empty call.
+        const error = call.malformed || validateEditorCall(call, offered);
         if (error && !offered.some(t => t.name === call.name)) {
           const group = catalog.groupFor(call.name);
           return group ? error + ' Call load_tools with groups ["' + group + '"] first.' : error;
@@ -375,7 +376,7 @@ export async function runAgent({ contents, ctx, onEvent, isCanceled, requestId, 
         return error;
       });
       const invalidBatch = invalidCalls.some(Boolean);
-      const invalidKey = invalidBatch ? JSON.stringify(res.calls.map((call, i) => [call.name, call.args ?? null, invalidCalls[i] || null])) : null;
+      const invalidKey = invalidBatch ? JSON.stringify(res.calls.map((call, i) => [call.name, ...(call.malformed ? ['malformed'] : [call.args ?? null, invalidCalls[i] || null])])) : null;
       invalidRepeat = invalidKey && invalidKey === invalidRepeat.key ? { key: invalidKey, count: invalidRepeat.count + 1 } : { key: invalidKey, count: invalidKey ? 1 : 0 };
       const responses = [];
       for (let index = 0; index < res.calls.length;) {

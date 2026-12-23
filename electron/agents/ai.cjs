@@ -47,8 +47,11 @@ function openAiBase(cfg) {
 }
 const VERTEX_EXPRESS_BASE = 'https://aiplatform.googleapis.com';
 
-// Server-side "busy / overloaded" answers worth retrying.
-const BUSY = [500, 502, 503, 504];
+// Server-side "busy / overloaded" answers worth retrying (529 is Anthropic's "overloaded").
+const BUSY = [500, 502, 503, 504, 529];
+// A connection that broke underway or a momentary lookup failure passes by itself. A refused connection, an
+// unknown host or a full timeout does not, so those are reported at once.
+const TRANSIENT = ['ECONNRESET', 'ECONNABORTED', 'EPIPE', 'EAI_AGAIN', 'ENETDOWN', 'ENETRESET', 'UND_ERR_SOCKET'];
 
 const redact = (text, key) => (key ? String(text).split(key).join('***') : String(text));
 
@@ -93,6 +96,14 @@ async function fetchWithProviderKey(url, options) {
   }
 }
 
+// Retry-After is a number of seconds, or a date.
+function retryAfterMs(response) {
+  const value = response.headers?.get('retry-after');
+  if (!value) return undefined;
+  const ms = /^\s*[\d.]+\s*$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+}
+
 async function http(url, { headers, body, timeoutMs = 45000, signal }, key) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
@@ -108,8 +119,10 @@ async function http(url, { headers, body, timeoutMs = 45000, signal }, key) {
     raw = await res.text();
   } catch (e) {
     if (signal?.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
+    const code = e.cause?.code || e.code;
     const why = e.name === 'AbortError' ? 'timed out' : redact(e.cause?.code || e.message, key);
-    throw new AiError(`Could not reach the AI service (${why}). Check your internet connection or the address in Settings.`, 0);
+    throw Object.assign(new AiError(`Could not reach the AI service (${why}). Check your internet connection or the address in Settings.`, 0),
+      { transient: e.name !== 'AbortError' && TRANSIENT.includes(code) });
   } finally {
     clearTimeout(timer);
   }
@@ -145,8 +158,11 @@ async function http(url, { headers, body, timeoutMs = 45000, signal }, key) {
         res.status, link, "the API is not switched on for this key's project",
       );
     }
-    throw new AiError(explain(res.status, detail), res.status, undefined, `HTTP ${res.status}: ${detail.replace(/\s+/g, ' ').slice(0, 160)}`);
+    throw Object.assign(new AiError(explain(res.status, detail), res.status, undefined, `HTTP ${res.status}: ${detail.replace(/\s+/g, ' ').slice(0, 160)}`),
+      { detail, retryAfterMs: retryAfterMs(res) });
   }
+  // A login page or a cut-off body is the service's failure, not an answer the adapters can read.
+  if (!json || typeof json !== 'object') throw new AiError('The AI service sent a reply that could not be read. Check the address in Settings, or try again in a moment.', 0);
   return json;
 }
 
@@ -219,14 +235,18 @@ async function modelCapabilities(cfg, { refresh = false, signal } = {}) {
     return result;
   } catch (error) {
     if (signal?.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
-    return { ok: false, model, error: redact(error.message, cfg.apiKey) };
+    // The error itself stays in this process: agentStep reads from it whether the lookup is worth repeating.
+    return Object.defineProperty({ ok: false, model, error: redact(error.message, cfg.apiKey) }, 'failure', { value: error });
   }
 }
 
 async function selectedThinking(cfg, signal) {
   if (!cfg.reasoningEffort) return null;
   const capability = await modelCapabilities(cfg, { signal });
-  if (!capability.ok) throw new AiError(`Could not verify the saved thinking level. ${capability.error}`, 0);
+  if (!capability.ok) {
+    const { status, transient, retryAfterMs: wait } = capability.failure || {};
+    throw Object.assign(new AiError(`Could not verify the saved thinking level. ${capability.error}`, status || 0), { transient, retryAfterMs: wait });
+  }
   if (!capability.reasoningEfforts.includes(cfg.reasoningEffort)) throw new AiError('The saved thinking level is not supported by this model. Choose an allowed level or Default in the model picker.', 0);
   return capability;
 }
@@ -234,6 +254,46 @@ async function selectedThinking(cfg, signal) {
 const openAiThinking = (cfg) => cfg.reasoningEffort
   ? providers.reasoningField(cfg.provider) === 'reasoning.effort' ? { reasoning: { effort: cfg.reasoningEffort } } : { reasoning_effort: cfg.reasoningEffort }
   : reasoning(cfg.model);
+
+// What a model was found to refuse, so the rest of the session asks correctly the first time.
+const learnedCeilings = new Map(), learnedTokenFields = new Map();
+const modelKey = (cfg) => JSON.stringify([cfg.provider, cfg.baseUrl || '', cfg.model]);
+
+// A failure the service reports inside an HTTP 200 reply (OpenRouter's upstream errors, a failed OpenAI response).
+function replyError(error, key) {
+  const code = Number(error?.code), detail = redact(error?.message || error?.code || 'no reason given', key);
+  const status = code === 429 || BUSY.includes(code) ? code : error?.code === 'server_error' ? 500 : error?.code === 'rate_limit_exceeded' ? 429 : 0;
+  return new AiError(status ? explain(status, detail) : `The AI service returned an error. ${detail}`, status);
+}
+
+// One chat-completions request. OpenAI's own address takes max_completion_tokens (its reasoning models refuse
+// max_tokens); other services know max_tokens. One that refuses a field and names the other is asked again with it.
+async function completions(cfg, body, maxTokens, { timeoutMs, signal }) {
+  const base = openAiBase(cfg), known = learnedTokenFields.get(modelKey(cfg));
+  let field = known || (cfg.provider === 'openai' && base === providers.baseUrlOf('openai') ? 'max_completion_tokens' : 'max_tokens');
+  let j;
+  for (let swapped = false; ; swapped = true) {
+    try {
+      j = await http(`${base}/chat/completions`, {
+        headers: { ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}), ...providers.headers(cfg.provider) },
+        body: { ...body, [field]: maxTokens }, timeoutMs, signal,
+      }, cfg.apiKey);
+      if (swapped) learnedTokenFields.set(modelKey(cfg), field);
+      break;
+    } catch (e) {
+      const other = field === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens';
+      const refused = [400, 422].includes(e.status) && e.detail?.includes(other)
+        && /unsupported|not supported|unrecognized|unknown|not permitted|instead/i.test(e.detail) && !/too large|at most|less than|exceed/i.test(e.detail);
+      if (swapped || !refused) throw e;
+      field = other;
+    }
+  }
+  const choice = j.choices?.[0];
+  const failure = choice?.error || (choice?.finish_reason === 'error' && { code: 502, message: 'The model stopped with an error.' }) || (!choice && j.error);
+  if (!failure) return j;
+  const error = replyError(failure, cfg.apiKey);
+  throw error.status ? error : Object.assign(error, { noFallback: true }); // it may be a refusal: only a busy service moves on
+}
 
 // One Gemini generateContent call. Tries the endpoint that matches the key type, then the other one.
 // cfg: { apiKey, model (already normalised), baseUrl, vertexBase?, studioBase? }; body: the request JSON.
@@ -281,7 +341,7 @@ async function chat(cfg, { system = '', messages, maxTokens = 1024, timeoutMs, s
   if (provider !== 'ollama' && providers.byId(provider)?.needsKey!==false && !apiKey) throw new AiError('No API key saved for this provider. Add it in Settings.', 0);
   const capability = await selectedThinking(cfg, signal);
   if (thinking.usesResponses(cfg)) {
-    const result = await responsesAgentStep(cfg, { system, contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })), tools: [], maxTokens, timeoutMs, signal });
+    const result = await responsesAgentStep(cfg, { system, contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })), tools: [], maxTokens: Math.max(8192, maxTokens), timeoutMs, signal });
     return result.text;
   }
 
@@ -304,11 +364,7 @@ async function chat(cfg, { system = '', messages, maxTokens = 1024, timeoutMs, s
   }
 
   if (openAiLike(provider)) {
-    const j = await http(`${openAiBase(cfg)}/chat/completions`, {
-      headers: { ...(apiKey?{authorization: `Bearer ${apiKey}`} : {}), ...providers.headers(provider) },
-      body: { model, max_tokens: maxTokens, ...openAiThinking(cfg), messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages] },
-      timeoutMs, signal,
-    }, apiKey);
+    const j = await completions(cfg, { model, ...openAiThinking(cfg), messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages] }, maxTokens, { timeoutMs, signal });
     return j?.choices?.[0]?.message?.content || '';
   }
 
@@ -328,12 +384,12 @@ async function chat(cfg, { system = '', messages, maxTokens = 1024, timeoutMs, s
 // back unchanged, including any hidden reasoning fields the model returned). `tools` is a list of
 // { name, description, parameters } function declarations.
 // Returns { content, text, calls: [{ name, args }] }; `content` must be appended to the conversation.
-// A rate limit (HTTP 429, e.g. Groq's free tier: a few thousand tokens per minute) or a busy service (500, 502,
-// 503 "high demand", 504) is waited out and retried: the wait the service names ("try again in 10.7s"), else 2,
-// 5 then 10 seconds, up to about a minute in all.
-// Only a structurally broken call (not an object, no name, no arguments object) ends the step here. A call
-// that fails its schema or names a tool that is not loaded goes back to the model with the reason
-// (runAgent.js validates every call before any runs), so the model can correct it.
+// A rate limit (HTTP 429, e.g. Groq's free tier: a few thousand tokens per minute), a busy service (500, 502,
+// 503 "high demand", 504, 529) or a broken connection is waited out and retried: the wait the service names
+// ("try again in 10.7s", Retry-After), else 2, 5 then 10 seconds, up to about a minute in all.
+// Only a call without a name ends the step here. One whose arguments cannot be read, that fails its schema or
+// names a tool that is not loaded goes back to the model with the reason (runAgent.js validates every call
+// before any runs), so the model can correct it.
 async function checkedStep(result) {
   for (const call of result.calls || []) {
     const named = call !== null && typeof call === 'object' && typeof call.name === 'string' && call.name;
@@ -343,15 +399,34 @@ async function checkedStep(result) {
   }
   return result;
 }
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+// A call as the model sent it: a JSON string or an object. No arguments at all means {}, which the schema then
+// checks. Arguments that cannot be read are marked `malformed`: runAgent answers the call with that text and runs
+// nothing from the batch. The {} beside the mark only keeps the replayed conversation valid; it is never executed.
+function toolCall(name, raw) {
+  let value = raw, problem = '';
+  if (typeof raw === 'string') {
+    try { value = raw.trim() ? JSON.parse(raw) : {}; } catch (e) { problem = `were not valid JSON (${e.message})`; }
+  }
+  value ??= {};
+  if (!problem && !isRecord(value)) problem = `must be a JSON object, not ${Array.isArray(value) ? 'an array' : `a ${typeof value}`}`;
+  return problem ? { name, args: {}, malformed: `The arguments for ${name} ${problem}. Send the call again with its arguments as one complete JSON object.` } : { name, args: value };
+}
+const callPart = ({ name, args }) => ({ functionCall: { name, args } });
+// A reply cut off by the output budget. agentStep asks once more with a larger one before reporting it.
+const truncatedReply = (hint = '') => Object.assign(new AiError(`The model exhausted its output budget and the response was truncated. No tools from this response were executed.${hint}`, 0), { truncated: true });
 // A reply with neither text nor tool calls: the provider blocked or dropped the answer. It is reported with the
 // provider's reason instead of reading as a finished answer, and never moves the request to another provider.
-const emptyReply = (reason) => Object.assign(new AiError(`The AI returned an empty reply${reason ? ` (${reason})` : ''}. Nothing from this reply was applied. Try rephrasing the request or choose another model.`, 0), { noFallback: true });
+// `again`: nothing was blocked, refused or filtered, so agentStep may ask once more.
+const emptyReply = (reason, again = false) => Object.assign(new AiError(`The AI returned an empty reply${reason ? ` (${reason})` : ''}. Nothing from this reply was applied. Try rephrasing the request or choose another model.`, 0), { noFallback: true, again });
 // Gemini 3 checks a thought signature on the first function call of each model step in the current turn.
 // Steps the host adds (critique_edit, inspect_frames) or that came from another provider have none, so they
 // carry Google's documented placeholder; signatures the model returned are kept as they are.
 const PLACEHOLDER_SIGNATURE = 'skip_thought_signature_validator';
 function signedForGemini(contents) {
-  return (contents || []).map((turn) => {
+  return (contents || []).map((full) => {
+    // Turns that came from another provider carry its replay data beside the parts; Google refuses unknown fields.
+    const turn = full && { role: full.role, parts: full.parts };
     if (turn?.role !== 'model' || !Array.isArray(turn.parts)) return turn;
     const calls = turn.parts.filter((part) => part?.functionCall);
     if (!calls.length || calls.some((part) => part.thoughtSignature)) return turn;
@@ -359,12 +434,65 @@ function signedForGemini(contents) {
     return { ...turn, parts: turn.parts.map((part, i) => (i === first ? { ...part, thoughtSignature: PLACEHOLDER_SIGNATURE } : part)) };
   });
 }
+// Google's schema format lacks much of JSON Schema and refuses the whole request over one unknown field. Tools from
+// MCP servers use what they like, so such a declaration goes in the field meant for plain JSON Schema.
+const GEMINI_SCHEMA = new Set(['type', 'format', 'title', 'description', 'nullable', 'enum', 'items', 'maxItems', 'minItems', 'properties', 'required', 'minProperties', 'maxProperties',
+  'minimum', 'maximum', 'minLength', 'maxLength', 'pattern', 'example', 'anyOf', 'propertyOrdering', 'default', 'additionalProperties']);
+function geminiReads(schema) {
+  if (!isRecord(schema)) return typeof schema !== 'boolean';
+  return typeof (schema.type ?? '') === 'string' && Object.keys(schema).every((key) => GEMINI_SCHEMA.has(key))
+    && Object.values(schema.properties || {}).every(geminiReads) && [].concat(schema.items ?? [], schema.anyOf ?? []).every(geminiReads);
+}
+const geminiTool = (tool) => {
+  if (!tool.name?.startsWith('mcp_') || geminiReads(tool.parameters)) return tool;
+  const { parameters, ...rest } = tool;
+  return { ...rest, parametersJsonSchema: parameters };
+};
 // A Google answer that means the key itself was refused (wrong key type for the endpoint): only then is the
 // other endpoint worth trying. Other 400s (a bad request body, a missing signature) are reported as they are.
 const keyRefused = (e) => [401, 403].includes(e.status) || (e.status === 400 && /api[ _-]?key|API_KEY_INVALID|credential|unauthenticated|authenticat/i.test(`${e.message} ${e.short || ''}`));
 
+// Output tokens a step may use: room for a plan, a long batch or a reasoning model's thinking. A step that still
+// gets cut off is asked once more with the larger budget. Groq appears to count the requested tokens against its
+// per-minute allowance, so it starts small and only grows when a reply was cut off.
+const OUTPUT_BUDGET = 8192, LARGER_BUDGET = 24576, GROQ_BUDGET = 1024;
+// The whole reply arrives at once, so the wait grows with the budget (about 80 tokens a second on top of 90 s).
+// It stays under the 300 s after which fetch itself gives up waiting for the headers.
+const stepTimeout = (tokens) => Math.min(290000, 90000 + tokens * 12);
+
+// The wait a service names in its message: "try again in 10.7s", "in 1m23.4s", "retry in 350ms".
+const UNIT_MS = { ms: 1, milli: 1, s: 1000, m: 60000, h: 3600000 };
+function namedWait(message) {
+  const m = /(?:try again|retry) in ((?:\d[\d.]*\s*(?:ms|milli|[smh])[a-z]*\s*)+)/i.exec(message);
+  return m ? [...m[1].matchAll(/(\d[\d.]*)\s*(ms|milli|[smh])/gi)].reduce((sum, [, n, unit]) => sum + parseFloat(n) * UNIT_MS[unit.toLowerCase()], 0) : undefined;
+}
+
+// A 400 that says the requested output is more than the model allows: the most it accepts, or null when the
+// error is about something else. `fixed` is the model's own maximum; otherwise it is the room this request left
+// in the context window.
+function outputCeiling(e, asked) {
+  if (![400, 422].includes(e.status) || !e.detail) return null;
+  const text = e.detail.replace(/(\d),(?=\d{3}\b)/g, '$1');
+  if (!/max[\s_]?(?:output|completion|new)?[\s_]?tokens|num_predict|maximum number of|context length/i.test(text)
+    || !/too (?:large|high|many)|at most|less than|exceed|maximum|range|greater|>/i.test(text)) return null;
+  const number = (re) => { const m = re.exec(text); return m ? Number(m[1]) : NaN; };
+  if (/context (?:length|limit|window)/i.test(text)) {
+    const sum = /(\d+) \+ \d+ > (\d+)/.exec(text);
+    const limit = sum ? Number(sum[2]) : number(/context (?:length|limit|window)\D{0,40}(\d+)/i);
+    const total = number(/requested(?: about)? (\d+)/i);
+    const input = sum ? Number(sum[1]) : total > asked ? total - asked : number(/(\d+) (?:input|prompt) tokens/i);
+    const room = limit - input - 64;
+    if (Number.isFinite(room)) return room >= 1024 && room < asked ? { tokens: room, fixed: false } : null;
+    return asked > 4096 ? { tokens: 4096, fixed: false } : null;
+  }
+  const exclusive = number(/(\d+) \(exclusive\)/i) - 1;
+  const named = [exclusive, ...(Number.isFinite(exclusive) ? [] : [...text.matchAll(/(?<![\w.-])\d+(?![\w-]|\.\d)/g)].map(([n]) => Number(n)))].filter((n) => n >= 256 && n < asked);
+  if (named.length) return { tokens: Math.max(...named), fixed: true };
+  return asked > 4096 ? { tokens: 4096, fixed: true } : null;
+}
+
 async function agentStep(cfg, opts, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
-  if(extensionAi.isExtension(cfg.provider))return checkedStep(await extensionAi.get().generate(cfg,{...opts,contents:attachImages(opts.contents||[],opts.images)}));
+  if(extensionAi.isExtension(cfg.provider))return checkedStep(await extensionAi.get().generate(cfg,{...opts,maxTokens:opts.maxTokens??OUTPUT_BUDGET,timeoutMs:opts.timeoutMs??stepTimeout(opts.maxTokens??OUTPUT_BUDGET),contents:attachImages(opts.contents||[],opts.images)}));
   if (opts.signal?.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
   if (localAgents.isProvider(cfg.provider)) {
     if (cfg.reasoningEffort) await selectedThinking(cfg, opts.signal);
@@ -372,15 +500,41 @@ async function agentStep(cfg, opts, sleep = (ms) => new Promise((r) => setTimeou
     return checkedStep(await localAgents.agentStep(cfg, opts));
   }
   opts = { ...opts, contents: attachImages(opts.contents || [], opts.images) };
+  // A budget the caller chose is kept; only the default grows after a cut-off reply. Thinking spends part of the
+  // budget, so with it on (Claude, OpenAI Responses) there is a floor.
+  const ownBudget = opts.maxTokens ?? null, ceiling = () => learnedCeilings.get(modelKey(cfg)) ?? Infinity;
+  const floor = thinking.usesResponses(cfg) || (cfg.provider === 'claude' && cfg.reasoningEffort) ? 8192 : 0;
+  let budget = Math.min(ceiling(), Math.max(floor, ownBudget ?? (cfg.provider === 'groq' ? GROQ_BUDGET : OUTPUT_BUDGET)));
+  let cut = null, askedAgain = false, lowered = null; // each of these repeats happens once per step
   let waited = 0;
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 0; ;) {
     if (opts.signal?.aborted) throw Object.assign(new Error('Stopped.'), { name: 'AbortError' });
     try {
-      return checkedStep(await agentStepOnce(cfg, opts));
+      const result = await checkedStep(await agentStepOnce(cfg, { ...opts, maxTokens: budget, timeoutMs: opts.timeoutMs ?? stepTimeout(budget) }));
+      if (lowered?.fixed) learnedCeilings.set(modelKey(cfg), lowered.tokens); // it works: later steps start there
+      return result;
     } catch (e) {
-      const retryable = e.status === 429 || BUSY.includes(e.status);
-      const m = /(?:try again|retry) in ([\d.]+)\s*(ms|s)\b/i.exec(e.message);
-      const ms = m ? Number(m[1]) * (m[2].toLowerCase() === 'ms' ? 1 : 1000) + 500 : e.status === 429 ? 8000 : [2000, 5000, 10000][attempt] || 10000;
+      if (e.truncated) {
+        const larger = Math.min(ceiling(), cfg.provider === 'groq' ? OUTPUT_BUDGET : LARGER_BUDGET);
+        if (cut || ownBudget !== null || larger <= budget) throw e;
+        cut = { error: e, budget }; budget = larger;
+        continue;
+      }
+      if (e.again && !askedAgain) { askedAgain = true; continue; }
+      const most = lowered ? null : outputCeiling(e, budget);
+      if (most) {
+        // No room above the budget that was already too small: the cut-off reply is what there is to report.
+        if (cut && most.tokens <= cut.budget) {
+          if (most.fixed) learnedCeilings.set(modelKey(cfg), cut.budget);
+          throw cut.error;
+        }
+        lowered = most; budget = most.tokens;
+        continue;
+      }
+      if (cut && [400, 413, 422].includes(e.status)) throw cut.error; // only the larger budget was refused
+      const retryable = e.status === 429 || BUSY.includes(e.status) || e.transient;
+      const named = [namedWait(e.message), e.retryAfterMs].filter((ms) => ms !== undefined);
+      const ms = named.length ? Math.max(...named) + 500 : e.status === 429 ? 8000 : [2000, 5000, 10000][attempt] || 10000;
       if (!retryable || attempt >= 3 || waited + ms > 65000) {
         if (BUSY.includes(e.status) && attempt > 0) {
           throw new AiError(`The AI service is overloaded right now (HTTP ${e.status}); it still failed after ${attempt + 1} tries. `
@@ -388,7 +542,7 @@ async function agentStep(cfg, opts, sleep = (ms) => new Promise((r) => setTimeou
         }
         throw e;
       }
-      waited += ms;
+      waited += ms; attempt++;
       await new Promise((resolve, reject) => {
         const abort = () => { cleanup(); reject(Object.assign(new Error('Stopped.'), { name: 'AbortError' })); };
         const cleanup = () => opts.signal?.removeEventListener('abort', abort);
@@ -400,11 +554,9 @@ async function agentStep(cfg, opts, sleep = (ms) => new Promise((r) => setTimeou
   }
 }
 
-async function agentStepOnce(cfg, { system, contents, tools, maxTokens = 2048, timeoutMs = 90000, signal }) {
+async function agentStepOnce(cfg, { system, contents, tools, maxTokens, timeoutMs, signal }) {
   if (thinking.usesResponses(cfg)) return responsesAgentStep(cfg, { system, contents, tools, maxTokens, timeoutMs, signal });
-  // Groq counts max_tokens in its per-minute budget: ask for what a step needs (a tool call or a short answer).
-  // Other vendors keep the full budget: reasoning models (xAI, DeepSeek) spend part of it on thinking.
-  if (openAiLike(cfg.provider) || cfg.provider === 'ollama') return openaiAgentStep(cfg, { system, contents, tools, maxTokens: cfg.provider === 'groq' ? Math.min(maxTokens, 1024) : maxTokens, timeoutMs, signal });
+  if (openAiLike(cfg.provider) || cfg.provider === 'ollama') return openaiAgentStep(cfg, { system, contents, tools, maxTokens, timeoutMs, signal });
   if (cfg.provider === 'claude') return anthropicAgentStep(cfg, { system, contents, tools, maxTokens, timeoutMs, signal });
   if (cfg.provider !== 'gemini') {
     throw new AiError('Unknown AI provider. Choose one in Settings.', 0);
@@ -413,20 +565,27 @@ async function agentStepOnce(cfg, { system, contents, tools, maxTokens = 2048, t
   const capability = await selectedThinking(cfg, signal);
   const body = {
     contents: signedForGemini(contents),
-    tools: [{ functionDeclarations: tools }],
+    tools: [{ functionDeclarations: tools.map(geminiTool) }],
     generationConfig: { maxOutputTokens: maxTokens, ...(capability ? { thinkingConfig: { thinkingLevel: cfg.reasoningEffort.toUpperCase() } } : {}) },
   };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
   const j = await geminiGenerate({ ...cfg, model: normalizeModel('gemini', cfg.model) }, body, timeoutMs, signal);
   const cand = j?.candidates?.[0];
-  if (cand?.finishReason === 'MAX_TOKENS') throw new AiError('The model exhausted its output budget and the response was truncated. No tools from this response were executed.', 0);
-  const content = cand?.content;
-  const parts = Array.isArray(content?.parts) ? content.parts : [];
-  const calls = parts.filter((x) => x.functionCall).map((x) => ({ name: x.functionCall.name, args: Object.hasOwn(x.functionCall, 'args') ? x.functionCall.args : {} }));
+  if (cand?.finishReason === 'MAX_TOKENS') throw truncatedReply();
+  // Google dropped the call it could not read; any text beside it only announces that call.
+  if (cand?.finishReason === 'MALFORMED_FUNCTION_CALL') throw emptyReply('Google Gemini: MALFORMED_FUNCTION_CALL', true);
+  let content = cand?.content;
+  let parts = Array.isArray(content?.parts) ? content.parts : [];
+  const calls = parts.filter((x) => x.functionCall).map((x) => toolCall(x.functionCall.name, x.functionCall.args));
+  if (parts.some((x) => x.functionCall && x.functionCall.args !== undefined && !isRecord(x.functionCall.args))) {
+    let n = 0;
+    parts = parts.map((x) => (x.functionCall ? { ...x, functionCall: { ...x.functionCall, args: calls[n++].args } } : x));
+    content = { ...content, parts };
+  }
   const text = parts.filter((x) => x.text && !x.thought).map((x) => x.text).join('');
   if (!calls.length && !text.trim()) {
     const reason = j?.promptFeedback?.blockReason ? `request blocked: ${j.promptFeedback.blockReason}` : cand?.finishReason && cand.finishReason !== 'STOP' ? cand.finishReason : cand ? 'no content' : 'no candidates';
-    throw emptyReply(`Google Gemini: ${reason}`);
+    throw emptyReply(`Google Gemini: ${reason}`, !j?.promptFeedback?.blockReason && ['STOP', undefined].includes(cand?.finishReason));
   }
   if (!content.role) content.role = 'model';
   return { content, text, calls };
@@ -462,7 +621,8 @@ function toOpenAiMessages(system, contents) {
       const text = parts.filter((p) => p.text && !p.thought).map((p) => p.text).join('');
       const calls = parts.filter((p) => p.functionCall);
       lastIds = calls.map((_, k) => toolCallId(i, k));
-      const m = { role: 'assistant', content: text || (calls.length ? null : '') };
+      if (!text && !calls.length) return; // a blank turn from an older conversation; Mistral refuses it
+      const m = { role: 'assistant', content: text || null };
       if (calls.length) {
         m.tool_calls = calls.map((p, k) => ({ id: lastIds[k], type: 'function', function: { name: p.functionCall.name, arguments: JSON.stringify(p.functionCall.args || {}) } }));
       }
@@ -505,27 +665,34 @@ function toResponsesInput(contents, model) {
   return input;
 }
 
-async function responsesAgentStep(cfg, { system, contents, tools, maxTokens = 2048, timeoutMs, signal }) {
+async function responsesAgentStep(cfg, { system, contents, tools, maxTokens, timeoutMs, signal }) {
   if (!cfg.apiKey) throw new AiError('No API key saved for this provider. Add it in Settings.', 0);
   const capability = await selectedThinking(cfg, signal);
   const j = await http(`${openAiBase(cfg)}/responses`, {
     headers: { authorization: `Bearer ${cfg.apiKey}` },
     body: { model: cfg.model, store: false, instructions: system || '', input: toResponsesInput(contents, cfg.model),
-      max_output_tokens: Math.max(8192, maxTokens), include: ['reasoning.encrypted_content'],
+      max_output_tokens: maxTokens, include: ['reasoning.encrypted_content'],
       ...(capability ? { reasoning: { effort: cfg.reasoningEffort } } : {}),
       ...(tools.length ? { tools: tools.map((tool) => ({ type: 'function', name: tool.name, description: tool.description, parameters: toJsonSchema(tool.parameters), strict: false })) } : {}),
     }, timeoutMs, signal,
   }, cfg.apiKey);
-  if (j.error || j.status === 'failed') throw new AiError(j.error?.message || 'The reasoning request failed.', 0);
-  if (j.status === 'incomplete') throw new AiError('The model response was incomplete. No tools from this response were executed.', 0);
-  const items = j.output || [];
-  const calls = items.filter((item) => item.type === 'function_call').map((item) => {
-    try { return { name: item.name, args: JSON.parse(item.arguments === undefined ? '{}' : item.arguments) }; }
-    catch { throw new AiError(`Invalid JSON arguments for ${item.name}. No tools from this response were executed.`, 0); }
+  if (j.error || j.status === 'failed') throw replyError(j.error || { message: 'The reasoning request failed.' }, cfg.apiKey);
+  const short = providers.byId(cfg.provider)?.short || cfg.provider;
+  if (j.status === 'incomplete') throw j.incomplete_details?.reason === 'content_filter' ? emptyReply(`${short}: content_filter`) : truncatedReply();
+  const calls = [];
+  // Unreadable arguments are replayed as {}: the answer to the call says what was wrong with them.
+  const items = (j.output || []).map((item) => {
+    if (item.type !== 'function_call') return item;
+    const call = toolCall(item.name, item.arguments);
+    calls.push(call);
+    return !call.malformed && typeof item.arguments === 'string' && item.arguments.trim().startsWith('{') ? item : { ...item, arguments: JSON.stringify(call.args) };
   });
   const text = items.filter((item) => item.type === 'message').flatMap((item) => item.content || []).filter((part) => part.type === 'output_text').map((part) => part.text).join('');
-  if (!text.trim() && !calls.length) throw emptyReply(`${providers.byId(cfg.provider)?.short || cfg.provider}: ${items.flatMap((item) => item.content || []).find((part) => part.type === 'refusal')?.refusal?.slice(0, 300) || 'no content'}`);
-  return { text, calls, content: { role: 'model', parts: [...(text ? [{ text }] : []), ...calls.map((call) => ({ functionCall: call }))],
+  if (!text.trim() && !calls.length) {
+    const refusal = items.flatMap((item) => item.content || []).find((part) => part.type === 'refusal');
+    throw emptyReply(`${short}: ${refusal ? refusal.refusal?.slice(0, 300) || 'refused' : 'no content'}`, !refusal);
+  }
+  return { text, calls, content: { role: 'model', parts: [...(text ? [{ text }] : []), ...calls.map(callPart)],
     openaiModel: cfg.model, openaiResponseItems: items } };
 }
 
@@ -549,53 +716,36 @@ async function ollamaAgentStep(cfg, { system, contents, tools, maxTokens, timeou
     messages,
     tools: tools.map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: toJsonSchema(tool.parameters) } })),
   }, timeoutMs, signal });
-  if (j.done_reason === 'length') throw new AiError('The model exhausted its output budget and the response was truncated. No tools from this response were executed.', 0);
+  if (j.done_reason === 'length') throw truncatedReply(' Choose a lower thinking level or retry a smaller request.');
   const message = j.message || {};
-  const calls = (message.tool_calls || []).map((call) => ({ name: call.function.name,
-    args: typeof call.function.arguments === 'string' ? JSON.parse(call.function.arguments) : Object.hasOwn(call.function, 'arguments') ? call.function.arguments : {} }));
+  const calls = (message.tool_calls || []).map((call) => toolCall(call?.function?.name, call?.function?.arguments));
   const text = message.content || '';
-  if (!text && !calls.length) throw new AiError(j.done_reason === 'length'
-    ? 'The model used its output budget before answering. Choose a lower thinking level or retry a smaller request.'
-    : 'The model returned no answer or editor tool calls. Try again or choose another model.', 0);
-  return { text, calls, content: { role: 'model', parts: [...(text ? [{ text }] : []), ...calls.map((call) => ({ functionCall: call }))] } };
+  if (!text.trim() && !calls.length) throw emptyReply('Ollama: no content', true);
+  return { text, calls, content: { role: 'model', parts: [...(text ? [{ text }] : []), ...calls.map(callPart)] } };
 }
 
 async function openaiAgentStep(cfg, { system, contents, tools, maxTokens, timeoutMs, signal }) {
   if (!cfg.apiKey && cfg.provider !== 'ollama' && providers.byId(cfg.provider)?.needsKey!==false) throw new AiError('No API key saved for this provider. Add it in Settings.', 0);
-  const base = openAiBase(cfg);
   const capability = await selectedThinking(cfg, signal);
   if (cfg.provider === 'ollama' && capability) return ollamaAgentStep(cfg, { system, contents, tools, maxTokens, timeoutMs, signal }, capability);
-  const j = await http(`${base}/chat/completions`, {
-    headers: { ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}), ...providers.headers(cfg.provider) },
-    body: {
-      model: normalizeModel(cfg.provider, cfg.model),
-      max_tokens: maxTokens,
-      ...openAiThinking(cfg),
-      messages: toOpenAiMessages(system, contents),
-      tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: toJsonSchema(t.parameters) } })),
-      tool_choice: 'auto',
-    },
-    timeoutMs,
-    signal,
-  }, cfg.apiKey);
+  const j = await completions(cfg, {
+    model: normalizeModel(cfg.provider, cfg.model),
+    ...openAiThinking(cfg),
+    messages: toOpenAiMessages(system, contents),
+    tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: toJsonSchema(t.parameters) } })),
+    tool_choice: 'auto',
+  }, maxTokens, { timeoutMs, signal });
   const finish = j?.choices?.[0]?.finish_reason;
-  if (finish === 'length') throw new AiError('The model exhausted its output budget and the response was truncated. No tools from this response were executed. Retry a smaller request.', 0);
+  if (finish === 'length') throw truncatedReply(' Retry a smaller request.');
   const msg = j?.choices?.[0]?.message || {};
   if (finish === 'content_filter' || (!msg.tool_calls?.length && !String(msg.content || '').trim())) {
-    throw emptyReply(`${providers.byId(cfg.provider)?.short || cfg.provider}: ${typeof msg.refusal === 'string' && msg.refusal.trim() ? `refused: ${msg.refusal.trim().slice(0, 300)}` : finish || (j?.choices?.length ? 'no content' : 'no choices')}`);
+    const refusal = typeof msg.refusal === 'string' ? msg.refusal.trim() : '';
+    throw emptyReply(`${providers.byId(cfg.provider)?.short || cfg.provider}: ${refusal ? `refused: ${refusal.slice(0, 300)}` : finish || (j?.choices?.length ? 'no content' : 'no choices')}`,
+      !refusal && [undefined, null, 'stop', 'tool_calls'].includes(finish));
   }
-  const calls = (msg.tool_calls || []).map((tc) => {
-    let args = {};
-    try {
-      args = tc.function.arguments === undefined ? {} : JSON.parse(tc.function.arguments);
-    } catch {
-      throw new AiError(`Invalid JSON arguments for ${tc.function.name}. No tools from this response were executed.`, 0);
-    }
-    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new AiError(`Invalid arguments object for ${tc.function.name}.`, 0);
-    return { name: tc.function.name, args };
-  });
+  const calls = (msg.tool_calls || []).map((tc) => toolCall(tc?.function?.name, tc?.function?.arguments));
   const text = msg.content || '';
-  const parts = [...(text ? [{ text }] : []), ...calls.map((c) => ({ functionCall: { name: c.name, args: c.args } }))];
+  const parts = [...(text ? [{ text }] : []), ...calls.map(callPart)];
   return { content: { role: 'model', parts: parts.length ? parts : [{ text: '' }] }, text, calls };
 }
 
@@ -614,11 +764,11 @@ function toAnthropicMessages(system, contents, model) {
       }
       const blocks = [];
       const text = parts.filter((x) => x.text && !x.thought).map((x) => x.text).join('');
-      if (text) blocks.push({ type: 'text', text });
+      if (text.trim()) blocks.push({ type: 'text', text }); // Anthropic refuses the request over a blank text block
       const calls = parts.filter((x) => x.functionCall);
       lastIds = calls.map((_, k) => `toolu_${i}_${k}`);
       calls.forEach((x, k) => blocks.push({ type: 'tool_use', id: lastIds[k], name: x.functionCall.name, input: x.functionCall.args || {} }));
-      messages.push({ role: 'assistant', content: blocks.length ? blocks : [{ type: 'text', text: '' }] });
+      if (blocks.length) messages.push({ role: 'assistant', content: blocks });
       return;
     }
     const blocks = [];
@@ -643,7 +793,7 @@ async function anthropicAgentStep(cfg, { system, contents, tools, maxTokens, tim
     headers: { 'x-api-key': cfg.apiKey, 'anthropic-version': '2023-06-01' },
     body: {
       model: normalizeModel(cfg.provider, cfg.model),
-      max_tokens: capability ? Math.max(maxTokens, 8192) : maxTokens,
+      max_tokens: maxTokens,
       ...(capability ? { output_config: { effort: cfg.reasoningEffort } } : {}),
       ...(conv.system ? { system: conv.system } : {}),
       messages: conv.messages,
@@ -652,12 +802,19 @@ async function anthropicAgentStep(cfg, { system, contents, tools, maxTokens, tim
     timeoutMs,
     signal,
   }, cfg.apiKey);
-  if (j.stop_reason === 'max_tokens') throw new AiError('The model exhausted its output budget and the response was truncated. No tools from this response were executed.', 0);
-  const blocks = j?.content || [];
-  const calls = blocks.filter((b) => b.type === 'tool_use').map((b) => ({ name: b.name, args: Object.hasOwn(b, 'input') ? b.input : {} }));
+  if (j.stop_reason === 'max_tokens') throw truncatedReply();
+  // Cut off because the conversation fills the model's context: a larger budget would not help.
+  if (j.stop_reason === 'model_context_window_exceeded') throw Object.assign(truncatedReply(), { truncated: false });
+  const calls = [];
+  const blocks = (j?.content || []).map((b) => {
+    if (b.type !== 'tool_use') return b;
+    const call = toolCall(b.name, b.input);
+    calls.push(call);
+    return isRecord(b.input) ? b : { ...b, input: call.args };
+  });
   const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  if (j.stop_reason === 'refusal' || (!calls.length && !text.trim())) throw emptyReply(`Anthropic Claude: ${j.stop_reason === 'refusal' ? 'refused' : j.stop_reason || 'no content'}`);
-  const parts = [...(text ? [{ text }] : []), ...calls.map((c) => ({ functionCall: { name: c.name, args: c.args } }))];
+  if (j.stop_reason === 'refusal' || (!calls.length && !text.trim())) throw emptyReply(`Anthropic Claude: ${j.stop_reason === 'refusal' ? 'refused' : j.stop_reason || 'no content'}`, j.stop_reason !== 'refusal');
+  const parts = [...(text ? [{ text }] : []), ...calls.map(callPart)];
   return { content: { role: 'model', parts: parts.length ? parts : [{ text: '' }], anthropicModel: cfg.model, anthropicBlocks: blocks }, text, calls };
 }
 

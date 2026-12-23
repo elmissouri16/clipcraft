@@ -48,6 +48,7 @@ server.listen(0, async () => {
       (e) => /overloaded/.test(e.message) && /Also tried: Groq \(rate limit reached\)/.test(e.message));
 
     assert.equal(reason({ status: 401 }), 'key refused');
+    assert.equal(reason({ status: 529 }), 'overloaded');
     assert.equal(reason({ status: 0, message: 'Could not reach the AI service' }), 'unreachable');
     console.log('FALLBACK OK');
   } catch (e) {
