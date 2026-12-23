@@ -48,7 +48,9 @@ FFmpeg is licensed under the GNU General Public License v3 (some builds
 LGPL v2.1+); the exact license text ships with the binary inside the app
 package. **Source offer:** the corresponding FFmpeg source is available from
 https://ffmpeg.org/download.html, and the exact build configuration from the
-`ffmpeg-static` project (https://github.com/eugeneware/ffmpeg-static). The
+`ffmpeg-static` project (https://github.com/eugeneware/ffmpeg-static). On
+Linux this is that project's `b6.0` release, FFmpeg 6.0 built by John Van
+Sickle (https://johnvansickle.com/ffmpeg/). The
 ClipCraft application itself is not a derivative work of FFmpeg and remains
 MIT-licensed.
 

@@ -94,6 +94,7 @@
   },
   "exports": {"./internal/export-formats": "./shared/exportFormats.cjs", "./internal/shortcut-contract": "./shared/pluginShortcuts.cjs", "./internal/service-contract": "./shared/extensionServices.cjs"},
   "scripts": {
+    "postinstall": "node scripts/pin-linux-ffmpeg.cjs",
     "assets:preview": "node scripts/fetch-preview-photos.cjs --required",
     "predev": "node scripts/fetch-preview-photos.cjs",
     "predev:renderer": "node scripts/fetch-preview-photos.cjs",

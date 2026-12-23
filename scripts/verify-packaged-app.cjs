@@ -212,17 +212,40 @@ async function stopped(child) {
       videoClips: [{ id: 'v', mediaId: 'm', in: 0, out: 3, speed: 1, volume: 1, muted: false, filter: 'none', adjust: {}, effects: [], transition: null }], overlayClips: [], audioClips: [], textClips: [], stickerClips: [], effectClips: [] };
     await page.evaluate(`window.__fve.load(${JSON.stringify(project)})`);
     check(await page.until(`window.__fve.exportData().project.videoClips.length === 1 && !!document.querySelector('.stage')`, 30000), 'the editor loads a project with the clip on the timeline');
+    const exportProject = async (subject, file, name) => {
+      await extensionAcceptance.dialogs(main, [{method: 'showSaveDialog', value: {canceled: false, filePath: file}}]);
+      const exportTarget = await page.evaluate('window.api.exportBegin("Packaged acceptance", "mp4")');
+      await extensionAcceptance.restoreDialogs(main);
+      check(exportTarget?.file === file && fs.existsSync(exportTarget.frameDir), `the application prepares an export target from the save dialog (${name})`, exportTarget);
+      const result = await within(page.evaluate(`window.api.exportRun(${JSON.stringify(subject)}, ${JSON.stringify(exportTarget)}, 0)`), 240000);
+      check(result?.ok === true && result.size > 1000, `the application exports the ${name} to MP4`, result);
+      return result;
+    };
     const exported = path.join(output, 'export.mp4');
-    await extensionAcceptance.dialogs(main, [{method: 'showSaveDialog', value: {canceled: false, filePath: exported}}]);
-    const exportTarget = await page.evaluate('window.api.exportBegin("Packaged acceptance", "mp4")');
-    await extensionAcceptance.restoreDialogs(main);
-    check(exportTarget?.file === exported && fs.existsSync(exportTarget.frameDir), 'the application prepares an export target from the save dialog', exportTarget);
-    const result = await within(page.evaluate(`window.api.exportRun(${JSON.stringify(project)}, ${JSON.stringify(exportTarget)}, 0)`), 240000);
-    check(result?.ok === true && result.size > 1000, 'the application exports the project to MP4', result);
+    const result = await exportProject(project, exported, 'project');
     const info = JSON.parse(execFileSync(tools.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', exported], { encoding: 'utf8', windowsHide: true }));
     const video = info.streams.find((stream) => stream.codec_type === 'video'), audio = info.streams.find((stream) => stream.codec_type === 'audio');
     receipt.export = { bytes: result.size, duration: Number(info.format.duration), video: video && { codec: video.codec_name, width: video.width, height: video.height }, audio: audio && { codec: audio.codec_name } };
     check(video?.width === 640 && video.height === 360 && !!audio && Math.abs(receipt.export.duration - 3) < 0.3, 'the exported file has the expected picture, sound and length', receipt.export);
+
+    // A transition and an overlay that starts late depend on the FFmpeg build of this platform. A wrong
+    // one can drop the overlay and still report success, so the pictures themselves are checked.
+    const colors = [];
+    for (const [id, color] of [['blue', 'blue'], ['green', '0x00ff00'], ['red', 'red']]) {
+      const file = path.join(output, `${id}.mp4`);
+      execFileSync(tools.ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=${color}:s=640x360:r=30:d=2`, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file], { windowsHide: true });
+      colors.push({ ...(await page.evaluate(`window.api.probePaths([${JSON.stringify(file)}])`))[0], id, name: `${id}.mp4` });
+    }
+    const layer = (id, extra) => ({ ...project.videoClips[0], id: `c-${id}`, mediaId: id, out: 2, ...extra });
+    const composed = path.join(output, 'composed.mp4');
+    await exportProject({ ...project, id: 'packaged-composition', media: colors,
+      videoClips: [layer('blue'), layer('green', { transition: { type: 'fade', duration: 0.5 } })], overlayClips: [layer('red', { start: 0.5, out: 0.5 })] }, composed, 'transition and overlay');
+    receipt.composition = [0.2, 0.75, 1.2, 3].map((at) => {
+      const [r, g, b] = execFileSync(tools.ffmpeg, ['-v', 'error', '-ss', String(at), '-i', composed, '-frames:v', '1', '-vf', 'crop=2:2:320:180,scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { windowsHide: true });
+      return r > 150 && g < 100 && b < 100 ? 'red' : g > 150 && r < 100 && b < 100 ? 'green' : b > 150 && r < 100 && g < 100 ? 'blue' : `${r},${g},${b}`;
+    });
+    check(receipt.composition.join() === 'blue,red,blue,green', 'the exported pictures show the first clip, the late overlay and the clip after the transition', receipt.composition);
+    check(/\bdrawtext\b/.test(execFileSync(tools.ffmpeg, ['-hide_banner', '-filters'], { encoding: 'utf8', windowsHide: true })), 'the shipped ffmpeg can number contact sheets');
 
     receipt.extension.runs.push(await extensionAcceptance.exercise({page, main, fixture, check}));
     await wait(2000);
