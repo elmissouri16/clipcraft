@@ -174,10 +174,10 @@ function createWindow() {
       for (const word of (params.dictionarySuggestions || []).slice(0, 5)) items.push({ label: word, click: () => win.webContents.replaceMisspelling(word) });
       if (params.dictionarySuggestions?.length) items.push({ type: 'separator' });
     }
-    if (params.isEditable) items.push({ role: 'undo', enabled: params.editFlags.canUndo }, { role: 'redo', enabled: params.editFlags.canRedo }, { type: 'separator' },
-      { role: 'cut', enabled: params.editFlags.canCut }, { role: 'copy', enabled: params.editFlags.canCopy }, { role: 'paste', enabled: params.editFlags.canPaste },
-      { type: 'separator' }, { role: 'selectAll', enabled: params.editFlags.canSelectAll });
-    else items.push({ role: 'copy', enabled: params.editFlags.canCopy });
+    if (params.isEditable) items.push({ ...menuRole('undo'), enabled: params.editFlags.canUndo }, { ...menuRole('redo'), enabled: params.editFlags.canRedo }, { type: 'separator' },
+      { ...menuRole('cut'), enabled: params.editFlags.canCut }, { ...menuRole('copy'), enabled: params.editFlags.canCopy }, { ...menuRole('paste'), enabled: params.editFlags.canPaste },
+      { type: 'separator' }, { ...menuRole('selectAll'), enabled: params.editFlags.canSelectAll });
+    else items.push({ ...menuRole('copy'), enabled: params.editFlags.canCopy });
     Menu.buildFromTemplate(items).popup({ window: win });
   });
   win.on('close', (e) => {
@@ -1282,6 +1282,9 @@ app.on('will-quit', () => {
 const i18n = require('./system/i18n.cjs');
 i18n.setLanguage(settings.getLanguagePreference(), app.getLocale()); // settled again once ready: getLocale is final only then
 ipcMain.on('i18n:language', (e) => { e.returnValue = i18n.getLanguage(); });
+// macOS moves the window buttons to the right when the system itself runs right to left, whatever language
+// ClipCraft uses, so the top bar needs to know which corner to keep clear.
+ipcMain.on('window:buttonsSide', (e) => { e.returnValue = i18n.isRTL(app.getLocale()) ? 'right' : 'left'; });
 ipcMain.handle('settings:setLanguage', (_e, value) => settings.setLanguagePreference(value));
 // Restart goes through the window's close flow, so an unsaved project still gets its Save / Discard /
 // Cancel question, and Cancel leaves no relaunch armed and nothing torn down.
@@ -1479,7 +1482,7 @@ ipcMain.handle('tts:testKey', async (_e, key) => {
     const v = await tts.elevenVoices(net.fetch, k);
     // A key without the "User" read permission cannot see its credits; the voices still work.
     const u = await tts.elevenUsage(net.fetch, k).catch(() => null);
-    const credits = u ? ` ${i18n.t('main.credits_left_this_month', { left: u.left.toLocaleString(i18n.getLanguage()), limit: u.limit.toLocaleString(i18n.getLanguage()) })}` : '';
+    const credits = u ? ` ${i18n.t('main.credits_left_this_month', { left: i18n.formatNumber(u.left), limit: i18n.formatNumber(u.limit) })}` : '';
     return { ok: true, text: `${i18n.t('main.elevenlabs_works', { count: v.length })}${credits}` };
   } catch (e) {
     return { ok: false, text: e.message };
@@ -2578,38 +2581,42 @@ ipcMain.handle('captions:testCloud', async (_e, provider, keyOverride) => {
 // editor commands go to the renderer; Windows and Linux use ClipCraft's own top bar,
 // so the default developer menu (Reload, DevTools) is removed.
 function sendCommand(command) { if (win && !win.isDestroyed()) win.webContents.send('app:command', command); }
+// Electron labels its menu roles in English only; the behaviour stays the role's, the text is ours.
+const MENU_ROLES = { undo: 'undo', redo: 'redo', cut: 'cut', copy: 'copy', paste: 'paste', selectAll: 'select_all', services: 'services', hide: 'hide_app', hideOthers: 'hide_others',
+  unhide: 'show_all', quit: 'quit_app', close: 'close_window', togglefullscreen: 'toggle_full_screen', minimize: 'minimize', zoom: 'zoom', front: 'bring_all_to_front' };
+const menuRole = (role) => ({ role, label: i18n.t(`main.menu_${MENU_ROLES[role]}`, { app: app.name }) });
 function installMenu() {
   if (process.platform !== 'darwin') { Menu.setApplicationMenu(null); return; }
-  const dev = !!editorDevURL;
+  const dev = !!editorDevURL, { t } = i18n;
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: app.name, submenu: [
-      { label: 'About ClipCraft', click: () => sendCommand('about') },
+      { label: t('main.menu_about'), click: () => sendCommand('about') },
       { type: 'separator' },
-      { label: 'Settings…', accelerator: 'Command+,', click: () => sendCommand('settings') },
-      { type: 'separator' }, { role: 'services' }, { type: 'separator' },
-      { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' },
+      { label: t('main.menu_settings'), accelerator: 'Command+,', click: () => sendCommand('settings') },
+      { type: 'separator' }, menuRole('services'), { type: 'separator' },
+      menuRole('hide'), menuRole('hideOthers'), menuRole('unhide'), { type: 'separator' }, menuRole('quit'),
     ] },
-    { label: 'File', submenu: [
-      { label: 'Home', click: () => sendCommand('home') },
-      { label: 'Open Project…', click: () => sendCommand('open') },
+    { label: t('main.menu_file'), submenu: [
+      { label: t('main.menu_home'), click: () => sendCommand('home') },
+      { label: t('main.menu_open_project'), click: () => sendCommand('open') },
       { type: 'separator' },
       // Shown without registering: the editor's own (remappable) shortcuts handle these keys.
-      { label: 'Save', accelerator: 'Command+S', registerAccelerator: false, click: () => sendCommand('save') },
-      { label: 'Save As…', accelerator: 'Command+Alt+S', registerAccelerator: false, click: () => sendCommand('saveAs') },
+      { label: t('main.menu_save'), accelerator: 'Command+S', registerAccelerator: false, click: () => sendCommand('save') },
+      { label: t('main.menu_save_as'), accelerator: 'Command+Alt+S', registerAccelerator: false, click: () => sendCommand('saveAs') },
       { type: 'separator' },
-      { label: 'Import Media…', click: () => sendCommand('import') },
-      { label: 'Export…', click: () => sendCommand('export') },
-      { type: 'separator' }, { role: 'close' },
+      { label: t('main.menu_import_media'), click: () => sendCommand('import') },
+      { label: t('main.menu_export'), click: () => sendCommand('export') },
+      { type: 'separator' }, menuRole('close'),
     ] },
-    { label: 'Edit', submenu: [
-      { role: 'undo' }, { role: 'redo' }, { type: 'separator' },
-      { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
+    { label: t('main.menu_edit'), submenu: [
+      menuRole('undo'), menuRole('redo'), { type: 'separator' },
+      menuRole('cut'), menuRole('copy'), menuRole('paste'), menuRole('selectAll'),
     ] },
-    { label: 'View', submenu: [
-      { role: 'togglefullscreen' },
+    { label: t('main.menu_view'), submenu: [
+      menuRole('togglefullscreen'),
       ...(dev ? [{ type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' }] : []),
     ] },
-    { role: 'windowMenu' },
+    { role: 'windowMenu', label: t('main.menu_window'), submenu: [menuRole('minimize'), menuRole('zoom'), { type: 'separator' }, menuRole('front')] },
   ]));
 }
 // Native message boxes replace the page's alert/confirm. UI tests stub the page

@@ -11,6 +11,7 @@ import { loadPreferences } from './state/preferences.js';
 
 // Platform marker for native layout details (e.g. the macOS window buttons in the top bar).
 document.documentElement.dataset.platform = window.api?.platform || 'web';
+document.documentElement.dataset.windowButtons = window.api?.windowButtonsSide || 'left';
 installRangeFill();
 // The shell's boundary: an error in the app component itself. Try again mounts it afresh (Home,
 // where the project's autosave slot can be reopened) instead of leaving a blank window.

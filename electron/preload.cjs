@@ -349,6 +349,7 @@ contextBridge.exposeInMainWorld('api', {
   rendererPreferenceSave: (key, value) => ipcRenderer.send('settings:rendererPreferenceSave', key, value),
   // The resolved UI language, read once before the first render (main settles it from settings and the OS).
   language: ipcRenderer.sendSync('i18n:language'),
+  windowButtonsSide: ipcRenderer.sendSync('window:buttonsSide'),
   settingsSetLanguage: (value) => ipcRenderer.invoke('settings:setLanguage', value),
   appRelaunch: () => ipcRenderer.invoke('app:relaunch'),
   platform: process.platform,
