@@ -1501,8 +1501,11 @@ async function makeVisuals(item, cacheDir, onUpdate = () => {}) {
     const vf = `tpad=stop_mode=clone:stop_duration=${(interval * 2).toFixed(3)},fps=1/${interval.toFixed(4)},` +
       `scale=${tw}:${th},tile=${count}x1:padding=0`;
     const meta = { thumbCount: count, thumbInterval: interval, thumbW: tw, thumbH: th };
+    // The quick pass decodes keyframes only. In these codecs every frame is one, so it would decode the
+    // whole file and the exact pass would do the same again.
+    const intraOnly = ['prores', 'mjpeg', 'dnxhd', 'rawvideo', 'v210', 'huffyuv', 'ffvhuff', 'png'].includes(item.vcodec);
     const fast = path.join(cacheDir, `${key}-sprite-fast.jpg`);
-    await runBackground('visual', ['-skip_frame', 'nokey', '-i', item.path, '-map', videoStreamSpec(0, item), '-an', '-vf', vf, '-frames:v', '1', '-q:v', '6', fast]).catch(() => {});
+    if (!intraOnly) await runBackground('visual', ['-skip_frame', 'nokey', '-i', item.path, '-map', videoStreamSpec(0, item), '-an', '-vf', vf, '-frames:v', '1', '-q:v', '6', fast]).catch(() => {});
     if (fs.existsSync(fast)) onUpdate({ ...meta, thumb: fast });
     const exact = path.join(cacheDir, `${key}-sprite.jpg`);
     await runBackground('visual', ['-i', item.path, '-map', videoStreamSpec(0, item), '-an', '-vf', vf, '-frames:v', '1', '-q:v', '5', exact]).catch(() => {});
