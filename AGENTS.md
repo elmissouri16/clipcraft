@@ -27,10 +27,15 @@ the MIT license grant and may not be used to brand another product.
 - **Verify in the real app before claiming a feature works.** Drive the actual
   UI (the dev instance exposes a test harness), measure the result, and
   report failures as failures — with the reason, not a softened summary.
-- **Test battery baseline:** 79 PASS / 6 FAIL of 85 suite files; the 6 failures
-  are environment-only (Windows-only suites, network and fixture availability
-  in the sandbox). A change that moves this number needs
-  an explanation in the commit message.
+- **Test battery baseline (macOS, 2026-12-23):** 466 PASS / 3 FAIL of 469 suite
+  files. The 3 failures are environment-only: `test-captions` (Windows-only),
+  `test-assets` (needs `../asset-pack`) and `test-plugin-sdk-cli` (needs its
+  packages in the npm cache). UI suites can miss the 5 second server start-up
+  when several run at once: run a failing one alone before calling it a
+  regression. A change that moves this number needs an explanation in the
+  commit message.
+- **UI tests stay invisible.** Test windows are transparent and never take the
+  keyboard. Set `FVE_SMOKE_VISIBLE=1` only when someone wants to watch.
 - **One editor on the tree at a time.** Perf, crop and UI workstreams do not
   edit the tree concurrently; coordinate through the maintainer.
 - **Numbers come from disk.** Any benchmark or verification figure you cite
