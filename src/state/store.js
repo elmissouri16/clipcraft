@@ -1352,7 +1352,7 @@ function cropCaption(clip, from, to) {
 // Whether a layer's clips move with Main: its own menu choice, else the project's switch.
 export const layerFollowsMain = (p, track, layer) => p.layerState?.[layerKey(track, layer)]?.ripple ?? !!p.followMain;
 // A manual edit under the project's switch. An agent batch opts out: it times its own pieces.
-const followsByDefault = (p, action) => !!p.followMain && action.followMain === undefined;
+const followsByDefault = (p, action) => !!p?.followMain && action.followMain === undefined;
 
 // followMain (agent edits): every unlocked free layer follows its picture, whatever its Ripple switch says.
 // Captions of footage the edit removed go with it, a caption that is partly cut keeps the part still

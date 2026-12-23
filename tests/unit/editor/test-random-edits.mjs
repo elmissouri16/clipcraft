@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { emptyProject, historyReducer, normalizeProject, validateProject, videoLayout, clipLen, freeLen, exportDuration, findLinkPartner, layerCount, preparePlayheadTrim } from '../../../src/state/store.js';
 
-const SEEDS = +process.argv[2] || 700, FIRST = +process.argv[3] || 1, STEPS = 45;
+const SEEDS = +process.argv[2] || 500, FIRST = +process.argv[3] || 1, STEPS = 45;
 const LISTS = { video: 'videoClips', overlay: 'overlayClips', text: 'textClips', audio: 'audioClips', effect: 'effectClips' }, LANES = ['overlay', 'text', 'audio'];
 const MEDIA = [{ id: 'm1', name: 'a.mp4', path: '/a', type: 'video', duration: 40, width: 1920, height: 1080, hasAudio: true }, { id: 'm2', name: 'b.mp4', path: '/b', type: 'video', duration: 8.37, width: 1080, height: 1920, hasAudio: false },
   { id: 'im', name: 'c.jpg', path: '/c', type: 'image', width: 800, height: 600 }, { id: 'au', name: 'd.mp3', path: '/d', type: 'audio', duration: 65.4 }];
@@ -77,14 +77,15 @@ function edit(p, r, id) {
 }
 
 let applied = 0;
-for (const follow of [false, true]) for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
+// manual: layers stay put; together: the project's "clips move together" switch; agent: an agent's edit.
+for (const mode of ['manual', 'together', 'agent']) for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
   const r = random(seed); let count = 0, action;
-  let state = historyReducer({ past: [], present: null, future: [] }, { type: 'load', project: normalizeProject({ ...emptyProject(), fps: [24, 30, 60][seed % 3], media: structuredClone(MEDIA) }) });
+  let state = historyReducer({ past: [], present: null, future: [] }, { type: 'load', project: normalizeProject({ ...emptyProject(), followMain: mode === 'together', fps: [24, 30, 60][seed % 3], media: structuredClone(MEDIA) }) });
   for (let step = 0; step < STEPS; step++) try {
     action = edit(state.present, r, () => `n${count++}`);
     if (!action) continue;
     const history = ['undo', 'redo'].includes(action.type);
-    if (follow && !history && action.type !== 'batch') action.followMain = true;
+    if (mode === 'agent' && !history && action.type !== 'batch') action.followMain = true;
     const next = historyReducer(state, action);
     if (next.present !== state.present) {
       applied++; verify(next.present);
@@ -94,7 +95,7 @@ for (const follow of [false, true]) for (let seed = FIRST; seed < FIRST + SEEDS;
       }
     }
     state = next;
-  } catch (error) { error.message = `seed ${seed}, step ${step}${follow ? ', agent edit' : ''}: ${JSON.stringify(action)}\n${error.message}`; throw error; }
+  } catch (error) { error.message = `seed ${seed}, step ${step}, ${mode} edits: ${JSON.stringify(action)}\n${error.message}`; throw error; }
 }
 assert.ok(applied > SEEDS * STEPS, 'most random edits change the project');
-console.log(`random edits ok (${applied} edits over ${SEEDS * 2} sequences)`);
+console.log(`random edits ok (${applied} edits over ${SEEDS * 3} sequences)`);
