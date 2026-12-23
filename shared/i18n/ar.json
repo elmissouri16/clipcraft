@@ -2994,6 +2994,7 @@
   "plan.dismiss_proposal": "تجاهل الاقتراح",
   "plan.approval_changed": "تغيّر الاقتراح أو حالة المحرر. راجع الخطة الحالية وحاول مرة أخرى.",
   "plan.reading_saved_plan": "قراءة خطة التحرير المحفوظة",
+  "plan.recording_your_answer": "تسجيل ردّك على الخطة",
   "plan.saving_chapter_progress": "حفظ تقدم الفصل",
   "plan.rendering_rough_cuts": "تصيير النسخ الأولية للفصل",
   "plan.chapter_rough_cuts": "مقارنة النسخ · {chapter}",

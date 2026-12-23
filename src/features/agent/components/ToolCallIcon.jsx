@@ -105,6 +105,7 @@ const ART = {
   retakes: [<><Surface x={3} y={9} width={11} height={14} rx={2} /><Surface x={18} y={9} width={11} height={14} rx={2} /></>, <><path d="m5 11 7 10" /><path d="m21 16 2.5 2.5 3.5-4.5" /></>],
   highlights: [<><Surface x={3} y={17} width={26} height={11} rx={2} /><path d="M10 17v11 M20 17v11" /></>, <path d="m15 3 2 4.5 5 .5-3.8 3.3 1.1 4.9L15 13.6l-4.3 2.6 1.1-4.9L8 8l5-.5Z" fill="currentColor" fillOpacity=".2" />],
   plan: [<><Surface x={6} y={3} width={20} height={26} /><path d="M13 3v3h6V3" /></>, <><path d="m10 12 1.5 1.5L14 11 M17 12h5 M10 18l1.5 1.5L14 17 M17 18h5 M10 24h4 M17 24h5" /></>],
+  planAnswer: [<><Surface x={6} y={4} width={20} height={24} /><path d="M10 9h12 M10 14h8" /></>, <><circle cx="21" cy="21" r="6" fill="var(--tool-ground)" /><path d="m18 21 2.2 2.2 4-4.4" /></>],
   savedPlan: [<><Surface x={6} y={4} width={20} height={24} /><path d="M10 9h12 M10 14h8 M10 19h5" /></>, <path d="M18 15h5v10l-2.5-2-2.5 2Z" fill="var(--tool-ground)" />],
   chapterProgress: [<><Surface x={4} y={7} width={24} height={18} /><path d="M11 7v18 M19 7v6" /></>, <path d="m16 18 3 3 6-6" />],
   roughCuts: [<><Surface x={3} y={5} width={16} height={15} /><Surface x={13} y={12} width={16} height={15} /></>, <path d="m9 9 5 3.5-5 3.5Z m10 7 5 3.5-5 3.5Z" />],
@@ -145,7 +146,7 @@ export const TOOL_ICONS = {
   caption_tools:'captionCue',export_subtitles:'subtitleFile',set_audio_role:'audioRole',set_audio_effects:'audioFx',set_volume_envelope:'envelope',duck_audio:'duck',
   track_subject:'track',pin_to_subject:'pin',review_section:'review',record_narration_review:'narrationReview',complete_edit:'complete',
   edit_guide:'playbook',log_footage:'log',remove_fillers:'fillers',remove_retakes:'retakes',find_highlights:'highlights',
-  propose_edit_plan:'plan',get_edit_plan:'savedPlan',update_chapter_checkpoint:'chapterProgress',propose_chapter_rough_cuts:'roughCuts',critique_edit:'critique',get_beats:'beats',
+  propose_edit_plan:'plan',get_edit_plan:'savedPlan',approve_edit_plan:'planAnswer',update_chapter_checkpoint:'chapterProgress',propose_chapter_rough_cuts:'roughCuts',critique_edit:'critique',get_beats:'beats',
   choose_chapter_rough_cut:'cutChoice',apply_chapter_rough_cut:'cutApply',review_chapter_join:'chapterJoin',
 };
 const AUDIO=new Set(['silence','transcript','volume','music','voices','voiceover','audioFx','envelope','duck','soundSearch','fillers','beats']);

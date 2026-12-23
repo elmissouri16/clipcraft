@@ -42,7 +42,7 @@ const TITLES={
   add_scene:t('activity.creating_a_background'),generate_image:t('activity.generating_a_scene_image'),generate_images:t('activity.generating_scene_images'),inspect_frames:t('activity.inspecting_the_picture'),
   edit_guide:t('activity.reading_the_editing_playbook'),log_footage:t('activity.logging_the_footage'),remove_fillers:t('activity.removing_filler_words'),remove_retakes:t('activity.removing_retakes'),
   find_highlights:t('activity.finding_the_strongest_moments'),propose_edit_plan:t('plan.edit_plan'),critique_edit:t('activity.reviewing_the_edit'),get_beats:t('activity.finding_the_beat'),
-  get_edit_plan:t('plan.reading_saved_plan'),update_chapter_checkpoint:t('plan.saving_chapter_progress'),
+  get_edit_plan:t('plan.reading_saved_plan'),approve_edit_plan:t('plan.recording_your_answer'),update_chapter_checkpoint:t('plan.saving_chapter_progress'),
   propose_chapter_rough_cuts:t('plan.rendering_rough_cuts'),
   choose_chapter_rough_cut:t('plan.saving_cut_choice'),apply_chapter_rough_cut:t('plan.applying_chosen_cut'),review_chapter_join:t('plan.reviewing_chapter_join'),
   preview_beat_revision:t('plan.beat_revision'),apply_beat_revision:t('plan.apply_beat_revision'),

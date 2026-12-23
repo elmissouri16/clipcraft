@@ -7,7 +7,7 @@ import { audioRevision } from './context.js';
 import { transcriptWords, sentences, findFillers, findRetakes, wordCuts, remapWords, hookCandidates, critiqueProject } from './editorial.js';
 import { audibleAudioRows, speechAudioRows } from './audioRoles.js';
 import { EDIT_GUIDE, EDIT_WORKFLOW, GUIDE_TOPICS } from './editGuide.js';
-import { CHAPTER_STATUSES, ROUGH_CUT_MAX_BEATS, chapterRoughCuts, editorialPlanView, normalizePlan, normalizePlannedBeats, normalizeStyleProfile, updateChapterCheckpoint, validPlan } from '../../../shared/editorialPlan.mjs';
+import { CHAPTER_STATUSES, ROUGH_CUT_MAX_BEATS, chapterRoughCuts, editorialPlanView, normalizePlan, normalizePlannedBeats, normalizeStyleProfile, resolveEditorialPlan, updateChapterCheckpoint, validPlan } from '../../../shared/editorialPlan.mjs';
 
 const S = { type: 'STRING' }, N = { type: 'NUMBER' }, B = { type: 'BOOLEAN' }, I = { type: 'INTEGER' };
 const SPEECH = { language: { ...S, description: 'en, ar, fr, es...; default auto' }, source: { ...S, enum: ['all', 'video', 'overlay', 'audio'] }, clip_ids: { type: 'ARRAY', items: S } };
@@ -55,6 +55,8 @@ export const EDITORIAL_DECLARATIONS = [
       cuts: { type: 'ARRAY', maxItems: 12, items: S }, visuals: { type: 'ARRAY', maxItems: 12, items: S },
       audio: { type: 'ARRAY', maxItems: 8, items: S }, captions: S, questions: { type: 'ARRAY', maxItems: 4, items: S },
     }, required: ['goal', 'hook', 'story'] } },
+  { name: 'approve_edit_plan', description: 'Record the user’s answer to a plan that was already waiting when they wrote. approve: their message says to go ahead, also with changes (approve, then apply the changes). dismiss: they drop it or want a direct edit without it. Never answer for the user.',
+    parameters: { type: 'OBJECT', properties: { plan_id: S, decision: { ...S, enum: ['approve', 'dismiss'] } }, required: ['plan_id', 'decision'] } },
   { name: 'get_edit_plan', description: 'Read the saved brief, approval and chapter progress. Use chapter_id for one chapter’s details and optionally plan_id to select a pending or approved plan. Source evidence times refer to the original media.',
     parameters: { type: 'OBJECT', properties: { chapter_id: S, plan_id: S } } },
   { name: 'update_chapter_checkpoint', description: 'Save one chapter’s progress against the approved plan. For ready_for_review or reviewed supply the current timeline range. Use reviewed only after inspecting the chapter and include what was actually reviewed. Use missing to record footage, decisions or review still needed.',
@@ -125,6 +127,8 @@ export function createEditorialTools({ project, dispatch, after, api, requestId,
   const inRange = (a, span) => (a.start_sec === undefined || span.start >= a.start_sec) && (a.end_sec === undefined || span.end <= a.end_sec);
   const fps = () => project().fps || 30;
 
+  // The plan already waiting when this request began: the only one the user's message can answer.
+  const openingProposal = project()?.editorialPlan?.proposal?.id;
   return {
     async edit_guide({ topic }) {
       if (topic === 'workflow') return { topic, guide: EDIT_WORKFLOW };
@@ -271,8 +275,20 @@ export function createEditorialTools({ project, dispatch, after, api, requestId,
         note: 'Present the proposal and call approve_edit_plan to ask for confirmation in this chat before editing.' };
       return { ok: true, status: 'awaiting_approval', plan_id: id, plan,
         note: protectedBrief
-          ? 'The current brief was approved by the user. Ask them to approve this replacement in the Agent panel before editing.'
-          : 'The proposal is saved. Ask the user to approve it in the Agent panel before editing.' };
+          ? 'The current brief was approved by the user. Ask them to approve this replacement, in the Agent panel or by replying, before editing.'
+          : 'The proposal is saved. Ask the user to approve it, in the Agent panel or by replying, before editing.' };
+    },
+
+    async approve_edit_plan({ plan_id, decision } = {}) {
+      const p = project(), waiting = p.editorialPlan?.proposal;
+      if (!waiting || waiting.id !== plan_id) return { error: 'No plan with this ID is waiting for approval. Read get_edit_plan.' };
+      // Only a plan the user had in front of them when they wrote can have been answered by their message.
+      if (waiting.id !== openingProposal) return { error: 'The user has not seen this plan yet. Present it and end your turn; they can approve it in the Agent panel or by replying.', not_applicable: true };
+      if (!['approve', 'dismiss'].includes(decision)) return { error: 'decision must be approve or dismiss.' };
+      const next = resolveEditorialPlan(p, plan_id, decision === 'approve');
+      await savePlan(p, () => next);
+      return decision === 'approve' ? { ok: true, status: 'approved', plan_id, approved_by: 'user', note: 'Read get_edit_plan, carry the plan out with any change the user asked for, and record chapter progress.' }
+        : { ok: true, status: 'dismissed', plan_id, note: 'Make the edit the user asked for directly.' };
     },
 
     get_edit_plan({ plan_id, chapter_id }) {

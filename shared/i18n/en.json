@@ -2763,6 +2763,7 @@
   "plan.dismiss_proposal": "Dismiss proposal",
   "plan.approval_changed": "The proposal or editor state changed. Check the current plan and try again.",
   "plan.reading_saved_plan": "Reading the saved edit plan",
+  "plan.recording_your_answer": "Recording your answer to the plan",
   "plan.saving_chapter_progress": "Saving chapter progress",
   "plan.rendering_rough_cuts": "Rendering chapter rough cuts",
   "plan.chapter_rough_cuts": "Compare cuts · {chapter}",

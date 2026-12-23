@@ -194,6 +194,21 @@ await check('a plan persists independently of timeline Undo and resumes across a
   assert.equal((await other.run('get_edit_plan', {})).pending.plan_id, res.plan_id);
   assert.equal((await other.run('add_text', { text: 'Too early' })).approval_required, true);
   assert.match((await other.run('update_chapter_checkpoint', { plan_id: res.plan_id, chapter_id: 'chapter-1', status: 'in_progress' })).error, /approved plan/);
+  // A reply in the chat answers the plan, but only one the user already had in front of them: the request that
+  // proposed it cannot approve it.
+  const pending = state;
+  assert.match((await runner.run('approve_edit_plan', { plan_id: res.plan_id, decision: 'approve' })).error, /not seen this plan/);
+  assert.equal(state.present.editorialPlan.approved || null, null); assert.equal(state.present.editorialPlan.proposal.id, res.plan_id);
+  const replying = createToolRunner(ctx);
+  assert.equal((await replying.run('add_text', { text: 'Too early' })).approval_tool, 'approve_edit_plan');
+  assert.match((await replying.run('approve_edit_plan', { plan_id: 'other', decision: 'approve' })).error, /No plan with this ID/);
+  assert.equal((await replying.run('approve_edit_plan', { plan_id: res.plan_id, decision: 'approve' })).status, 'approved');
+  assert.deepEqual([state.present.editorialPlan.approved.id, state.present.editorialPlan.approved.approved_by, state.present.editorialPlan.proposal], [res.plan_id, 'user', null]);
+  assert.equal((await replying.run('add_text', { text: 'Now it edits' })).changed, true);
+  state = pending;
+  assert.equal((await createToolRunner(ctx).run('approve_edit_plan', { plan_id: res.plan_id, decision: 'dismiss' })).status, 'dismissed');
+  assert.deepEqual([state.present.editorialPlan?.approved || null, state.present.editorialPlan?.proposal || null], [null, null]);
+  state = pending;
   const resolve = (planId, approve) => dispatch({ type: 'resolveEditorialPlan', projectId: state.present.id,
     expected: state.present.editorialPlan, planId, approve });
   dispatch({ type: 'setProject', patch: { background: '#333333' } });

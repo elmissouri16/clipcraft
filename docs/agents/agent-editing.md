@@ -252,8 +252,10 @@ Review mode. The setting applies to CraftAI and external MCP sessions.
 
 For a substantial edit, the agent can save a proposed brief with the audience,
 opening, recurring visual and audio choices, and chapters tied to original
-media ranges. Choose **Approve plan** in the Agent panel to make that brief
-current. A pending proposal pauses agent edits until it is approved or
+media ranges. Choose **Approve plan** in the Agent panel, or reply in the chat
+("go ahead", "yes, but keep the intro", "forget the plan"), to answer it. An
+approved brief becomes current. The agent can only record an answer to a plan
+that was waiting before your message, never approve one it has just proposed. A pending proposal pauses agent edits until it is approved or
 dismissed. Manual editing stays available. If it changes the proposed
 timeline, ask the agent to refresh the proposal before approving.
 

@@ -2763,6 +2763,7 @@
   "plan.dismiss_proposal": "Descartar propuesta",
   "plan.approval_changed": "La propuesta o el estado del editor cambió. Revisa el plan actual y vuelve a intentarlo.",
   "plan.reading_saved_plan": "Leyendo el plan de edición guardado",
+  "plan.recording_your_answer": "Guardando tu respuesta al plan",
   "plan.saving_chapter_progress": "Guardando el progreso del capítulo",
   "plan.rendering_rough_cuts": "Renderizando los primeros montajes del capítulo",
   "plan.chapter_rough_cuts": "Comparar montajes · {chapter}",

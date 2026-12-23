@@ -28,7 +28,8 @@ await check('image generation only with a Codex sign-in; no re-exported MCP tool
 });
 await check('every shared tool reaches the agent with the native wire schema and description', () => {
   const external = new Map(wireTools(externalTools('gemini').tools).tools.map((t) => [t.name, t]));
-  for (const tool of wireTools(nativeTools('claude-agent-sdk', [], { pluginCommands:false }).tools).tools) assert.deepEqual(external.get(tool.name), tool, tool.name);
+  // approve_edit_plan asks the user in the outside agent's chat; inside ClipCraft it records the reply they typed.
+  for (const tool of wireTools(nativeTools('claude-agent-sdk', [], { pluginCommands:false }).tools).tools) if (tool.name !== 'approve_edit_plan') assert.deepEqual(external.get(tool.name), tool, tool.name);
   for (const name of PROJECT) assert.equal(external.get(name).parameters.type, 'object', name);
 });
 await check('the instructions are the native ones plus how projects work in the app', () => {

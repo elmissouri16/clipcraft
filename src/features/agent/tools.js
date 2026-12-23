@@ -65,7 +65,7 @@ const SPEECH = { language: { ...S, description: 'en, ar, fr, es...; default auto
   clip_ids: { type: 'ARRAY', items: S }, engine: { ...S, enum: ['local', 'cloud'] }, provider: { ...S, description: 'Cloud transcription: groq, openai, deepgram, elevenlabs' }, model: S };
 const NON_MUTATING = new Set(['list_project_templates', 'list_template_fields', 'create_project_from_template', 'list_plugin_commands', ...DISCOVERY_READS, 'delegate_video_analysis', 'analyze_reference', 'graphics_guide', 'get_3d_graphic', 'search_3d_assets', 'preview_3d_graphic', 'analyze_scenes', 'get_storyboard', 'annotate_scene', 'inspect_frames', 'inspect_timeline', 'get_project', 'list_options',
   'motion_guide', 'transcribe', 'search_sounds', 'list_voices', 'search_stock', 'export_video', 'export_project_folder', 'save_project', 'review_section', 'record_narration_review', 'list_local_media', 'export_subtitles', 'load_tools', 'recall_context',
-  'edit_guide', 'log_footage', 'find_highlights', 'get_edit_plan', 'propose_edit_plan', 'update_chapter_checkpoint', 'propose_chapter_rough_cuts',
+  'edit_guide', 'log_footage', 'find_highlights', 'get_edit_plan', 'propose_edit_plan', 'approve_edit_plan', 'update_chapter_checkpoint', 'propose_chapter_rough_cuts',
   'choose_chapter_rough_cut', 'record_rough_cut_payoff', 'preview_beat_revision', 'find_footage_actions', 'review_chapter_join', 'critique_edit', 'get_beats']);
 // Our own audio planner's message (electron/media/ffmpeg.cjs analysisAudioPlan) when nothing is audible.
 const NOTHING_AUDIBLE = /^No audible clips in the selected \w+ source\./;
@@ -556,8 +556,8 @@ export function createToolRunner(ctx) {
     const proposal = ctx.getProject().editorialPlan?.proposal;
     if (ctx.projectEditorial !== false && proposal) {
       return { error: ctx.externalEditor ? 'An edit plan is awaiting approval. Use approve_edit_plan to ask the user in this chat.'
-        : 'An edit plan is awaiting approval in ClipCraft’s Agent panel. Ask the user to approve or dismiss it before editing.',
-      ...(ctx.externalEditor ? { plan_id: proposal.id, approval_tool: 'approve_edit_plan' } : {}), approval_required: true, not_applicable: true };
+        : 'An edit plan is awaiting approval. If the user’s latest message approves or drops it, call approve_edit_plan with that decision first. Otherwise ask them to approve or dismiss it, in the Agent panel or by replying.',
+      plan_id: proposal.id, approval_tool: 'approve_edit_plan', approval_required: true, not_applicable: true };
     }
     return null;
   };

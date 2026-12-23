@@ -2763,6 +2763,7 @@
   "plan.dismiss_proposal": "Écarter la proposition",
   "plan.approval_changed": "La proposition ou l’état de l’éditeur a changé. Vérifiez le plan actuel et réessayez.",
   "plan.reading_saved_plan": "Lecture du plan de montage enregistré",
+  "plan.recording_your_answer": "Enregistrement de votre réponse au plan",
   "plan.saving_chapter_progress": "Enregistrement de l’avancement du chapitre",
   "plan.rendering_rough_cuts": "Rendu des premières versions du chapitre",
   "plan.chapter_rough_cuts": "Comparer les montages · {chapter}",

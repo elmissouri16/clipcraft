@@ -7,7 +7,7 @@ export const TOOL_GROUPS = {
   reference: ['analyze_reference'],
   graphics: ['graphics_guide', 'add_graphic', 'edit_graphic', 'get_3d_graphic', 'search_3d_assets', 'import_3d_asset', 'preview_3d_graphic', 'add_3d_graphic', 'edit_3d_graphic'],
   editorial: ['edit_guide', 'log_footage', 'remove_fillers', 'remove_retakes', 'propose_edit_plan', 'critique_edit'],
-  planning: ['get_edit_plan', 'update_chapter_checkpoint', 'review_chapter_join'],
+  planning: ['get_edit_plan', 'approve_edit_plan', 'update_chapter_checkpoint', 'review_chapter_join'],
   rough_cuts: ['propose_chapter_rough_cuts', 'record_rough_cut_payoff', 'choose_chapter_rough_cut', 'apply_chapter_rough_cut', 'preview_beat_revision', 'apply_beat_revision'],
   sequence: ['edit_timeline'],
   timeline: ['remove_silences', 'cut_range', 'keep_ranges', 'delete_clip', 'split_at', 'set_speed', 'move_clip', 'trim_clip', 'clip_tools'],
