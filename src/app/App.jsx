@@ -13,7 +13,7 @@ import ExtensionMediaPreview from '../features/plugins/components/ExtensionMedia
 import {useExtensionHost} from '../features/plugins/useExtensionHost.js';
 import {packBrowserApplication} from '../../shared/pluginBrowserApply.mjs';
 import {dependencyReplacementUpdates} from '../../shared/pluginDependencies.mjs';
-import {pluginEditsApplied,historyOrigin} from '../state/store.js';
+import { clipLen,pluginEditsApplied,historyOrigin} from '../state/store.js';
 import {createEditorContext} from '../features/plugins/editorContext.js';
 import PluginWorkbench from '../features/plugins/components/PluginWorkbench.jsx';
 import {useExtensionUi,extensionUiError} from '../features/plugins/useExtensionUi.js';

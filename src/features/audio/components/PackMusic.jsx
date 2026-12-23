@@ -71,7 +71,7 @@ export default function PackMusic({ collection, onAddFile, group = 'Music', navi
       {err && <p className="error-text">{err}</p>}
       {!lib ? (
         <p className="empty-note"><Loader2 size={14} className="spin" /> {t('pack.reading_the_assets_folder')}</p>
-      ) : lib.error ? <p className="error-text">{t('pack.could_not_read_the_audio_library_error', { error: lib.error })}</p> : !lib.hasLibrary || !items.length && !query ? (
+      ) : lib.error ? <p className="error-text">{t('pack.could_not_read_the_audio_library_error', { error: lib.error })}</p> : !lib.hasLibrary || !items.length && !q.trim() ? (
         <>
           <p className="empty-note">{!lib.hasLibrary ? t('pack.audio_library_not_installed_yet') : t(isMusic ? 'pack.no_tracks_in_installed_library' : 'pack.no_sounds_in_installed_library', { collection })}</p>
           <p className="lib-note">{items.some(i=>i.localId)?t('plugins.pack_license_hint'):t('pack.from_your_assets_folder_free_to_use_no_cre')}</p>
