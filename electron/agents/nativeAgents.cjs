@@ -17,8 +17,13 @@ const SECRETS = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHRO
 const NOT_ACCEPTED = 'The host has not accepted completion. Call complete_edit, inspect its returned images or repair errors, and call it again until ready is true. If it reports subagents_required, complete delegated source analysis or supply the concrete subagent_skip limitation it requests. Honor explicit requests to use subagents; never silently replace them with solo work. Then provide your final answer. Do not repeat already completed edits.';
 const agentName = (provider) => ({ 'codex-sdk': 'Codex', 'claude-agent-sdk': 'Claude', 'opencode-sdk': 'OpenCode' })[provider] || 'The native agent';
 
-// limits: the contract's, overridable for tests only.
-function createNativeAgents({ loadSdk, resolveExecutable, childEnv, CodexSession = CodexNative, limits: LIMITS = SHARED_LIMITS }) {
+// Codex and OpenCode keep a process running between requests. A conversation left alone this long gives
+// it back; its next request starts a new session with the chat's history, as after a restart.
+const IDLE_SESSION_MS = 10 * 60 * 1000;
+const KEEPS_PROCESS = new Set(['codex-sdk', 'opencode-sdk']);
+
+// limits and idleSessionMs: overridable for tests only.
+function createNativeAgents({ loadSdk, resolveExecutable, childEnv, CodexSession = CodexNative, limits: LIMITS = SHARED_LIMITS, idleSessionMs = IDLE_SESSION_MS }) {
   const sessions = new Map();
   // The adapter stops its agent (and removes the transcript that session stored) before the working folder
   // goes: Windows refuses to remove a live process's folder. Never throws; resolves when done.
@@ -31,6 +36,7 @@ function createNativeAgents({ loadSdk, resolveExecutable, childEnv, CodexSession
   const forget = (key) => {
     const state = sessions.get(key); if (!state) return Promise.resolve();
     sessions.delete(key);
+    clearTimeout(state.idle);
     const done = dispose(state).finally(() => disposing.delete(done)); disposing.add(done);
     return done;
   };
@@ -86,6 +92,7 @@ function createNativeAgents({ loadSdk, resolveExecutable, childEnv, CodexSession
       return replay.get(key);
     };
     state.active = true;
+    clearTimeout(state.idle);
     let environment;
     const fresh = !state.started;
     // Instructions go once, through the agent's system channel; each request carries only its
@@ -121,6 +128,10 @@ function createNativeAgents({ loadSdk, resolveExecutable, childEnv, CodexSession
     } finally {
       state.active = null;
       await state.adapter?.endRun();
+      if (KEEPS_PROCESS.has(cfg.provider) && !state.active && sessions.get(sessionKey) === state) {
+        state.idle = setTimeout(() => { if (!state.active && sessions.get(sessionKey) === state) forget(sessionKey); }, idleSessionMs);
+        state.idle.unref?.();
+      }
     }
   }
   function closeOwner(prefix) { return Promise.all([...sessions.keys()].filter((key) => key.startsWith(prefix)).map(forget)); }
