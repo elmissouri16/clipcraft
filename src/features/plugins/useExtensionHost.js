@@ -222,10 +222,12 @@ export function useExtensionHost(options){
   return ()=>{eventDocument.current=null;window.api.pluginsExtensionPublish?.('project.closed',null,{source:{kind:'system'},reason:'close',documentId:snapshot.documentId}).catch(()=>{});};
  },[options.hasProject,options.epoch,closePreview]);
  useEffect(()=>{
-  if(!options.hasProject)return;let previous=null,previousOrigin=null,previousSettings=options.getHistory().present.extensionSettings||{};
+  if(!options.hasProject)return;let previous=null,previousHistory=null,previousOrigin=null,previousSettings=options.getHistory().present.extensionSettings||{};
   const publish=(name,value,metadata)=>window.api.pluginsExtensionPublish?.(name,value,metadata).catch(()=>{});
   const sample=()=>{
-   const current=latest.current,snapshot=current.capture().snapshot,scope=current.documentScope(),origin=historyOrigin(current.getHistory());
+   const current=latest.current,snapshot=current.read(),history=current.getHistory();
+   if(snapshot===previous&&history===previousHistory)return;
+   const scope=current.documentScope(),origin=historyOrigin(history);
    const document=!previous||origin.sequence!==previousOrigin.sequence,cache=!previous||origin.cacheSequence!==previousOrigin.cacheSequence,selection=!previous||JSON.stringify(snapshot.selection)!==JSON.stringify(previous.selection),playback=!previous||snapshot.playhead.time_sec!==previous.playhead.time_sec||snapshot.playhead.playing!==previous.playhead.playing;
    if(document)publish('project.changed',{...scope,revision:snapshot.revision},{...scope,source:origin.source,reason:origin.reason,changes:['document'],missed:previousOrigin?Math.max(0,origin.sequence-previousOrigin.sequence-1):0});
    if(cache||snapshot!==previous){
@@ -236,7 +238,7 @@ export function useExtensionHost(options){
    if(playback)publish('playback.changed',{documentId:snapshot.documentId,...snapshot.playhead},{...scope,source:{kind:'unknown'},reason:'playback'});
    const settings=current.getHistory().present.extensionSettings||{};
    if(settings!==previousSettings){for(const extensionId of new Set([...Object.keys(settings),...Object.keys(previousSettings)])){const before=previousSettings[extensionId]||{},after=settings[extensionId]||{};for(const key of new Set([...Object.keys(before),...Object.keys(after)]))if(JSON.stringify(before[key])!==JSON.stringify(after[key]))publish('configuration.changed',{extensionId,key,scope:'project',documentId:scope.documentId,deleted:!Object.hasOwn(after,key)},{...scope,source:origin.source,reason:'configuration'});}previousSettings=settings;}
-   previous=snapshot;previousOrigin=origin;
+   previous=snapshot;previousHistory=history;previousOrigin=origin;
   };
   sample();const timer=setInterval(sample,100);return ()=>clearInterval(timer);
  },[options.hasProject,options.epoch]);

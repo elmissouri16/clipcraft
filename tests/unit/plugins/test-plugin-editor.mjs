@@ -18,6 +18,13 @@ check('projection excludes content and internal identifiers',()=>{const s=JSON.s
 check('selection references returned opaque clips and layers',()=>{assert.equal(initial.selection.total,2);assert.equal(initial.selection.clipIds.length,2);assert.equal(initial.timeline.tracks.find(t=>t.id==='text:2').locked,true);});
 check('timing follows transition overlap and audio speed',()=>{assert.equal(initial.timeline.clips[0].start_sec,videoLayout(project.videoClips)[1].start);assert.equal(initial.timeline.clips.find(c=>c.trackId==='audio:1').end_sec,5);});
 check('unchanged sampling preserves object and revision',()=>assert.equal(read(project,selection,head),initial));
+check('unchanged sampling does not look at the document again, and a moved playhead that returns is a new revision',()=>{
+ const own=createEditorContext();let looks=0;const watched=new Proxy(selection,{get:(o,k)=>{looks++;return o[k];}});
+ const first=own(project,watched,head);looks=0;
+ assert.equal(own(project,watched,{...head}),first);assert.equal(looks,0);
+ const moved=own(project,watched,{...head,time_sec:3}),back=own(project,watched,head);
+ assert.equal(moved.playhead.time_sec,3);assert.equal(back.playhead.time_sec,head.time_sec);assert.ok(back.revision>moved.revision&&moved.revision>first.revision);
+});
 const playing=read(project,selection,{time_sec:2.5,playing:true});
 check('playhead sampling reuses projected timeline and reports playback only',()=>{assert.equal(playing.timeline,initial.timeline);assert.deepEqual(editorChanges(initial,playing),['playhead']);assert.equal(playing.revision,2);});
 const edited={...project,textClips:project.textClips.map(c=>({...c,start:3,text:'changed private caption'}))};

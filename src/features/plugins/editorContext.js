@@ -7,11 +7,15 @@ import {createProjectInspection} from './projectInspection.js';
 // One instance per loaded document. Bounded edit snapshots keep private keys out;
 // trusted complete inspection exposes saved content through separate read-only pages.
 export function createEditorContext(){
- const documentId=`d-${crypto.randomUUID()}`,handles=new Map(),reverseHandles=new Map(),linkHandles=new Map(),reverseLinks=new Map(),inspection=createProjectInspection();let projectRevision=0,serial=0,base,rows=[],groups=new Map(),counts,last,selectionKey,projection,floor=0;
+ const documentId=`d-${crypto.randomUUID()}`,handles=new Map(),reverseHandles=new Map(),linkHandles=new Map(),reverseLinks=new Map(),inspection=createProjectInspection();let projectRevision=0,serial=0,base,rows=[],groups=new Map(),counts,last,lastRead=[],selectionKey,projection,floor=0;
  const handle=key=>{if(!handles.has(key)){const id=`c-${++serial}`;handles.set(key,id);reverseHandles.set(id,key);}return handles.get(key);};
  const identity=(lane,id)=>JSON.stringify([lane,id]);
  const read=(project,selection,playhead,input)=>{
   if(input!==undefined&&(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>key!=='clipIds')||!Array.isArray(input.clipIds)||input.clipIds.length>128||new Set(input.clipIds).size!==input.clipIds.length||input.clipIds.some(id=>typeof id!=='string'||!/^c-[1-9][0-9]{0,14}$/.test(id))))throw Error('Use at most 128 unique clip handles for an edit context');
+  // The host samples this ten times a second. The same document, selection and playhead give the same snapshot.
+  const reading=[project,selection,playhead.time_sec,playhead.playing];
+  if(last&&!input&&reading.every((value,i)=>Object.is(value,lastRead[i])))return last;
+  lastRead=reading;
   const documentChanged=!base||!samePreparationDocument(base,project);
   if(project!==base){
    if(documentChanged)projectRevision++;base=project;projection=null;
