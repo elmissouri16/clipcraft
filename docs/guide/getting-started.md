@@ -75,7 +75,7 @@ A project file references your media and does not copy it. To move an edit to an
 
 ## Change the language
 
-ClipCraft's interface is available in English, French and Spanish. Choose **Settings → Language** and restart the app.
+ClipCraft's interface is available in English, French, Spanish and Arabic. Arabic is laid out from right to left; the timeline and player keep running left to right. Choose **Settings → Language** and restart the app.
 
 ## Next steps
 

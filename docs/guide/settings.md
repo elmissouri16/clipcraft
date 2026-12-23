@@ -9,7 +9,7 @@ Open **Settings** from the top bar or the gear on Home. Pages are grouped into *
 | Page | What you can set |
 | --- | --- |
 | **Plugins** | Install, enable, trust and remove packages. Browse **Pack content**. Create packs and run development sessions under **Create & develop**. Online media sources keep their API keys here. [Install and manage plugins](plugins.md) |
-| **Language** | **System**, **English**, **Français** or **Español**. Restart ClipCraft to apply. |
+| **Language** | **System**, **English**, **Français**, **Español** or **العربية**. Restart ClipCraft to apply. |
 | **Performance** | **Playback quality** (Full, or scaled copies up to 1280, 960 or 640 px) with **Delete proxies**. **Performance mode**: **Low-End**, **Balanced** or **High-Performance** decides how much background work runs at once. The **Motion graphics** render cache, with **Clear**. |
 | **Shortcuts** | Remap any shortcut. [Keyboard shortcuts](shortcuts.md) |
 

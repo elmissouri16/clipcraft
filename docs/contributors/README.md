@@ -12,7 +12,7 @@ How ClipCraft is built: source layout, process boundaries, file formats, agent c
 | [Project structure and development commands](../architecture/project-structure.md) | Where each feature lives and how to run, test and check the tree. Read it before adding a module. |
 | [The project file and its chat sidecar](../architecture/project-file.md) | The `.clipcraft.json` document format and what lives beside it. |
 | [Design system](../design/DESIGN-SYSTEM.md) | The flat desktop design language, tokens and the four shared component patterns. |
-| [Localization](../design/localization.md) | Every string goes through one dictionary in English, French and Spanish. |
+| [Localization](../design/localization.md) | Every string goes through one dictionary in English, French, Spanish and Arabic. |
 
 ## Editor, media and export
 
