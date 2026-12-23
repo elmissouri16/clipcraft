@@ -1197,7 +1197,7 @@ module.exports = async function smoke(win, app, dir) {
       await wait(800);
       await run(`window.__fve.load(${fs.readFileSync(path.join(dir, 'project.json'), 'utf8')})`);
       await wait(1500);
-      await run(`document.querySelector('[aria-label="Add a Audio layer"]').click()`);
+      await run(`document.querySelector('[aria-label="Add another audio layer"]').click()`);
       await wait(400);
       result.rows = await run(`[...document.querySelectorAll('.tl-lane')].map((l) => l.dataset.lane + ':' + l.querySelectorAll('.layer-band').length)`);
       result.audioTops = await run(`[...document.querySelectorAll('.clip.audio')].map((c) => c.style.top)`);

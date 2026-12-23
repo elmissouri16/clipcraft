@@ -76,7 +76,7 @@ const media = [
   { id: 'w1', path: '/x/a (detached).wav', type: 'audio', duration: 4, hasAudio: true },
 ];
 const pair = () => ({
-  ...emptyProject(), media,
+  ...emptyProject(), followMain: false, media, // links are tested on their own, without the switch that moves every layer
   videoClips: [
     { id: 'v0', mediaId: 'm2', in: 0, out: 2, speed: 1, volume: 1, muted: false, filter: 'none', adjust: {}, effects: [], transition: null },
     { id: 'v1', mediaId: 'm1', in: 1, out: 5, speed: 1, volume: 1, muted: true, filter: 'none', adjust: {}, effects: [], transition: null, linkId: 'L' },

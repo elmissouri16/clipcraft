@@ -72,8 +72,8 @@ const at = (e, id) => e.text(id) && Math.round(e.text(id).start * 1000) / 1000;
 { // one Undo step, locked layers stay, and manual edits keep the Ripple switch
   const e = editor(), before = e.p; await e.run('delete_clip', { clip_id: 'v1' }); e.undo();
   assert.deepEqual(e.p.textClips, before.textClips);
-  const m = editor(); m.dispatch({ type: 'delete', track: 'video', id: 'v1' });
-  assert.deepEqual([at(m, 'c1'), at(m, 'c2')], [2, 12], 'a manual delete follows the layer’s own Ripple setting');
+  const m = editor({ followMain: false }); m.dispatch({ type: 'delete', track: 'video', id: 'v1' });
+  assert.deepEqual([at(m, 'c1'), at(m, 'c2')], [2, 12], 'with the project switch off, a manual delete follows the layer’s own setting');
   const step = editor(); const r = await step.run('edit_timeline', { expected_revision: projectRevision(step.p), dry_run: false, steps: [{ tool: 'delete_clip', args: { clip_id: 'v1' } }, { tool: 'delete_clip', args: { clip_id: 'v3' } }] });
   assert.equal(r.ok, true, JSON.stringify(r).slice(0, 600));
   assert.deepEqual([at(step, 'c2'), step.p.textClips.length], [2, 1], 'a batch follows step by step');

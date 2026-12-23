@@ -19,6 +19,11 @@ export async function loadPreferences() {
   } catch { /* Keep the current renderer's preference values if shared storage is unavailable. */ }
 }
 
+// Whether new projects start with "clips move together" on: the last choice made in the timeline.
+const FOLLOW_MAIN_KEY = 'clipcraft.followMain';
+export const followMainPreferred = () => preferenceStorage.getItem(FOLLOW_MAIN_KEY) !== 'off';
+export const rememberFollowMain = (on) => preferenceStorage.setItem(FOLLOW_MAIN_KEY, on ? 'on' : 'off');
+
 export const preferenceStorage = {
   getItem(key) {
     return globalThis.localStorage.getItem(key);

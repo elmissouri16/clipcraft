@@ -75,6 +75,9 @@ export function emptyProject() {
     layerState: {},
     markers: [], // [{ id, time, label }] timeline flags
     snapping: true, // drags snap to clip edges, the playhead and markers
+    // Titles, captions, overlays, effects and sound move with the Main clips they play over.
+    // New projects start with it on; a file saved before the switch existed keeps its old behaviour.
+    followMain: true,
   };
 }
 
@@ -172,6 +175,7 @@ export function normalizeProject(p) {
     magnet: { ...base.magnet, ...(p.magnet || {}) },
     markers: p.markers || [],
     snapping: p.snapping ?? true,
+    followMain: p.followMain === true,
     craftAI: normalizeChatSessions(p.craftAI),
     ...(Object.hasOwn(p, 'editorialPlan') ? { editorialPlan: normalizeEditorialPlan(p.editorialPlan) } : {}),
     ...(Object.hasOwn(p, 'editorialStyle') ? { editorialStyle: normalizeStyleProfile(p.editorialStyle) } : {}),
@@ -1325,8 +1329,8 @@ function pictureLinked(p, track) {
   return (x) => !!x.linkId && pictures.has(x.linkId);
 }
 
-function ripplesMain(action) {
-  if (action.type === 'batch') return action.actions?.some(ripplesMain);
+function ripplesMain(action, project) {
+  if (action.type === 'batch') return action.actions?.some(item => ripplesMain(item, project));
   if (action.type === 'update' && action.track === 'video') {
     return ['in', 'out', 'speed', 'transition'].some(key => Object.hasOwn(action.patch || {}, key));
   }
@@ -1334,7 +1338,7 @@ function ripplesMain(action) {
     return action.track === 'video' || action.type === 'trimAtPlayhead' && action.track === 'audio';
   }
   return ['addToTimeline', 'pasteSelection', 'duplicate', 'moveToMain', 'moveToOverlay', 'removeMedia'].includes(action.type)
-    || !!action.followMain && action.type === 'moveVideo';
+    || (!!action.followMain || followsByDefault(project, action)) && action.type === 'moveVideo';
 }
 
 // The part of a caption still spoken after its shot was trimmed: { clip }, or null when none of it is.
@@ -1345,12 +1349,22 @@ function cropCaption(clip, from, to) {
   return clip.words?.length && !next.words.length ? null : next;
 }
 
+// Whether a layer's clips move with Main: its own menu choice, else the project's switch.
+export const layerFollowsMain = (p, track, layer) => p.layerState?.[layerKey(track, layer)]?.ripple ?? !!p.followMain;
+// A manual edit under the project's switch. An agent batch opts out: it times its own pieces.
+const followsByDefault = (p, action) => !!p.followMain && action.followMain === undefined;
+
 // followMain (agent edits): every unlocked free layer follows its picture, whatever its Ripple switch says.
 // Captions of footage the edit removed go with it, a caption that is partly cut keeps the part still
 // spoken, and content that filled the old length (a music bed) ends with the new one.
+// The project's switch does the same for manual edits, except that titles, music and overlays are
+// never shortened or removed: only the user decides that.
 function rippleWithMain(before, after, action) {
   const follow = !!action.followMain, removes = action.followMain === true; // 'shift': move only
-  if (before.videoClips === after.videoClips || !follow && !Object.values(before.layerState || {}).some(state => state?.ripple)) return null;
+  const byDefault = followsByDefault(before, action);
+  // A live speed or range edit is applied step by step, so a caption it dropped could not come back.
+  const cropsCaptions = removes || byDefault && action.type !== 'update';
+  if (before.videoClips === after.videoClips || !follow && !byDefault && !Object.values(before.layerState || {}).some(state => state?.ripple)) return null;
   // Filling automatic coverage keeps the time of every existing picture and
   // free-track clip. The synthetic tail's new start is not a sync anchor.
   if (action.type === 'addToTimeline' && action.index == null && trailingCoverage(before)) return null;
@@ -1368,7 +1382,7 @@ function rippleWithMain(before, after, action) {
   }
   const oldEnd = previous.at(-1).end;
   const newEnd = layout.at(-1)?.end ?? 0, endShift = newEnd - oldEnd;
-  if (follow && action.type === 'moveToOverlay') {
+  if ((follow || byDefault) && action.type === 'moveToOverlay') {
     // The picture itself moved: what was timed to it moves along.
     const lifted = after.overlayClips.find(c => c.id === action.id);
     if (lifted) current.set(lifted.id, { clip: lifted, start: lifted.start });
@@ -1408,6 +1422,10 @@ function rippleWithMain(before, after, action) {
     if (sourceTime < retained.clip.in - 1e-7 || sourceTime >= retained.clip.out) return 0;
     return retained.start + (sourceTime - retained.clip.in) / (retained.clip.speed || 1) - time;
   };
+  // Music laid under several shots belongs to the video, not to the shot it happens to start on:
+  // reordering that shot, or putting one before it, must not leave the opening silent.
+  const spansShots = (track, clip) => !clip.caption && (action.type === 'moveVideo' || clip.start < 1e-6)
+    && clip.start < oldEnd - 1e-7 && clip.start + freeLen(track, clip) > rowAt(clip.start).end + 1e-6;
   // Automatic coverage is sized from this content, so it never cuts it.
   const endsWithMain = removes && endShift < -1e-7 && trailingCoverage(before) === null;
   let next = after;
@@ -1418,12 +1436,14 @@ function rippleWithMain(before, after, action) {
     let changed = false;
     const clips = (after[key] || []).flatMap(clip => {
       const state = layerStateOf(after, track, clipLayer(track, clip));
-      if (!follow && !state.ripple || state.locked || linked(clip) || old.get(clip.id)?.start !== clip.start) return [clip];
+      const rides = follow || (byDefault ? layerFollowsMain(after, track, clipLayer(track, clip)) : state.ripple);
+      if (!rides || state.locked || linked(clip) || old.get(clip.id)?.start !== clip.start) return [clip];
       let base = clip;
-      if (removes && track === 'text' && clip.caption) {
+      if (cropsCaptions && track === 'text' && clip.caption) {
         base = spokenPart(clip);
         if (!base) { changed = true; return []; }
       }
+      if (byDefault && spansShots(track, base)) return [clip];
       const delta = shiftAt(base.start);
       let placed = Math.abs(delta) < 1e-7 ? base : { ...base, start: Math.max(0, atOrigin(base.start + delta)) };
       // What played inside the old length and now passes the new end stops there with it.
@@ -2610,6 +2630,9 @@ function followLayerState(cur, restored) {
   return out;
 }
 
+const withLiveToggles = (cur, restored) => ({ ...restored, layerState: followLayerState(cur, restored),
+  ...(cur.followMain !== restored.followMain ? { followMain: cur.followMain } : {}) });
+
 // History wrapper. Actions with `transient: true` (e.g. live drag updates) don't push undo steps;
 // a 'commit' action records the state captured at drag start.
 // Background thumbnails/waveforms arrive by file path; patch them into every history state so
@@ -3531,7 +3554,7 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     // call: back to where the last call that changed something began; else one step.
     const start = a.call ? (edit.calls || []).filter(c => c < edit.steps.length).at(-1) ?? 0 : edit.steps.length - 1;
     const restored = edit.steps[start], steps = edit.steps.slice(0, start);
-    return { ...state, present: { ...restored, layerState: followLayerState(state.present, restored) },
+    return { ...state, present: withLiveToggles(state.present, restored),
       future: steps.length ? [] : edit.future, agentEdit: { ...edit, steps, calls: (edit.calls || []).filter(c => c < start) } };
   }
   if (a.type === 'craftChat') {
@@ -3542,6 +3565,14 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     return { ...state, present: patch(state.present), past: state.past.map(patch),
       future: state.future.map(patch), gestureStart: patch(state.gestureStart),
       ...(state.agentEdit ? { agentEdit: { ...state.agentEdit, base: patch(state.agentEdit.base), steps: state.agentEdit.steps.map(patch), future: state.agentEdit.future.map(patch) } } : {}) };
+  }
+  // Typing a project name is not an Undo step, so no later Undo may bring the old name back either.
+  if (a.type === 'setProject' && a.transient && !a.agentToken && typeof a.patch?.name === 'string'
+    && a.patch.name !== state.present.name && Object.keys(a.patch).length === 1) {
+    const rename = (p) => p && { ...p, name: a.patch.name };
+    return { ...state, present: rename(state.present), past: state.past.map(rename),
+      future: state.future.map(rename), ...(state.gestureStart ? { gestureStart: rename(state.gestureStart) } : {}),
+      ...(state.agentEdit ? { agentEdit: { ...state.agentEdit, base: rename(state.agentEdit.base), steps: state.agentEdit.steps.map(rename), future: state.agentEdit.future.map(rename) } } : {}) };
   }
   if (['setEditorialPlan', 'resolveEditorialPlan', 'selectChapterRoughCut'].includes(a.type)) {
     const p = state.present;
@@ -3616,6 +3647,15 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
         ...(edit?{agentEdit:{...edit,base:carry(edit.base),steps:edit.steps.map(carry),future:edit.future.map(carry)}}:{})};
     } catch {return state;}
   }
+  // Like the layer toggles, this switch is not a document edit: no Undo step, and undo / redo keep it.
+  // It speaks for every layer, so the choices made layer by layer end with it.
+  if (a.type === 'setFollowMain') {
+    const layerState = Object.fromEntries(Object.entries(state.present.layerState || {}).flatMap(([key, value]) => {
+      const { ripple, ...rest } = value;
+      return Object.values(rest).some(Boolean) ? [[key, rest]] : [];
+    }));
+    return { ...state, present: { ...state.present, followMain: !!a.on, layerState } };
+  }
   if (a.type === 'setLayerState') {
     // Lock / hide / mute / solo toggles are view-and-guard state, NOT document edits: they
     // never push an undo step, and undo / redo never change them (they are carried over
@@ -3623,7 +3663,7 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     const key = layerKey(a.track, a.layer);
     const cur = { ...layerStateOf(state.present, a.track, a.layer), ...a.patch };
     const layerState = { ...(state.present.layerState || {}) };
-    if (!cur.locked && !cur.hidden && !cur.muted && !cur.solo && !cur.ripple) delete layerState[key];
+    if (!cur.locked && !cur.hidden && !cur.muted && !cur.solo && (cur.ripple === undefined || !!cur.ripple === !!state.present.followMain)) delete layerState[key];
     else layerState[key] = cur;
     if (JSON.stringify(layerState) === JSON.stringify(state.present.layerState || {})) return state;
     if (a.agentToken && state.agentEdit?.token !== a.agentToken) return state;
@@ -3650,12 +3690,12 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
   if (a.type === 'undo') {
     if (!state.past.length) return state;
     const restored = state.past[state.past.length - 1];
-    return { past: state.past.slice(0, -1), present: { ...restored, layerState: followLayerState(state.present, restored) }, future: [state.present, ...state.future] };
+    return { past: state.past.slice(0, -1), present: withLiveToggles(state.present, restored), future: [state.present, ...state.future] };
   }
   if (a.type === 'redo') {
     if (!state.future.length) return state;
     const restored = state.future[0];
-    return { past: [...state.past, state.present], present: { ...restored, layerState: followLayerState(state.present, restored) }, future: state.future.slice(1) };
+    return { past: [...state.past, state.present], present: withLiveToggles(state.present, restored), future: state.future.slice(1) };
   }
   // Folds every undo step created since `from` (a past.length noted earlier) into one, so a whole AI request
   // can be undone with a single Undo.
@@ -3694,7 +3734,7 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
   if (a.type === 'applyTimelineEdits' && !reuse) return state;
   const editBase = a.type === 'trimClip' && state.gestureStart ? state.gestureStart : state.present;
   let reduced = reuse ? prepared.next : a.type === 'trimClip' ? trimClip(editBase, a) : reduceProject(state.present, a);
-  const ripple = !reuse && !extensionEdit && ripplesMain(a) ? rippleWithMain(editBase, reduced, a) : null;
+  const ripple = !reuse && !extensionEdit && ripplesMain(a, editBase) ? rippleWithMain(editBase, reduced, a) : null;
   if (ripple) reduced = ripple.project;
   const cutPieces = cutOrigins(reduced);
   if ((!reuse || extensionEdit) && a.coverExport && reduced !== state.present) {
@@ -3751,7 +3791,7 @@ function reduceHistoryStep(state, a,extensionEdit=false) {
     const isTrim = a.type === 'trimClip' || (a.type === 'update' && a.trimWindow);
     const synced = a.type === 'load' ? reduced : syncLinked(linkBase, reduced, preserved, isTrim);
     if (ripple?.moved.some(({ track, clip }) => clip.start < -1e-6 ||
-      !a.followMain && LAYERED[track] && !layerFree(synced, track, layerOf(clip), clip.start, freeLen(track, clip), clip.id))) return state;
+      !a.followMain && !followsByDefault(editBase, a) && LAYERED[track] && !layerFree(synced, track, layerOf(clip), clip.start, freeLen(track, clip), clip.id))) return state;
     next = placeLayers(synced, a.type === 'load' ? undefined : state.present);
     if (!a.coverExport && !state.gestureStart && a.type !== 'load') next = resizeAutomaticCoverage(state.present, next);
   }

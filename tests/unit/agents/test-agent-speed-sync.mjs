@@ -45,8 +45,9 @@ for (const action of [{type:'retimeVideo',id:'target',speed:2},
  assert.equal(caption.text,'Human corrected!');near(caption.start,5.5);near(caption.duration,2);assert.deepEqual(caption.words.map(w=>[w.start,w.end]),[[0,.25],[1,1.5]]);
  assert.equal(crossing.start,3);assert.equal(crossing.duration,9);assert.equal(q.effectClips[0].start,6);assert.equal(q.effectClips[0].duration,6);
  assert.deepEqual(q.markers.map(m=>m.time),[3,7.5,13]);
- const manual=historyReducer({past:[],future:[],present:p},{type:'update',track:'video',id:'target',patch:{speed:2}}).present;
- assert.equal(manual.textClips.find(c=>c.id==='caption').start,6,'manual speed update semantics stay unchanged');
+ const manual=followMain=>historyReducer({past:[],future:[],present:{...p,followMain}},{type:'update',track:'video',id:'target',patch:{speed:2}}).present.textClips.find(c=>c.id==='caption');
+ assert.equal(manual(false).start,6,'a manual speed change leaves captions in place when clips do not move together');
+ assert.equal(manual(true).start,5.5,'and carries them to the same words when they do');
 }
 {
  const p=base();const keys={scale:[{t:0,v:1},{t:20,v:2}]};

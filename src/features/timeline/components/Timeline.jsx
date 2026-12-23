@@ -2,13 +2,14 @@ import CustomTimelineTracks from '../../plugins/components/CustomTimelineTracks.
 import {ExtensionBottomViews} from '../../plugins/components/ExtensionWorkspaceViews.jsx';
 import {ExtensionStatus,useExtensionMenu} from '../../plugins/components/ExtensionNativeUi.jsx';
 import {pluginTransitionProblem} from '../../plugins/transitionRegistry.js';
-import { withShortcut } from '../../../app/keymap.js';
+import { mainModifier, withShortcut } from '../../../app/keymap.js';
+import { rememberFollowMain } from '../../../state/preferences.js';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeftRight, ArrowLeftToLine, ArrowRightToLine, AudioLines, Copy, CopyPlus, Eye, EyeOff, Film, Flag, GripVertical, Layers, Link2, Lock, LockOpen, Magnet, Mic, MoreHorizontal, MousePointer2, Music, Pencil, Plus, Scissors, Slice,
+  ArrowLeftRight, ArrowLeftToLine, ArrowRightToLine, AudioLines, Copy, CopyPlus, Eye, EyeOff, Film, Flag, GripVertical, Group, Layers, Link2, Lock, LockOpen, Magnet, Mic, MoreHorizontal, MousePointer2, Music, Pencil, Plus, Scissors, Slice,
   Sparkles, Square, StretchHorizontal, Target, Trash2, TriangleAlert, Type, Undo2, Unlink, Volume2, VolumeX, Redo2, X, ZoomIn, ZoomOut, Captions, ScanLine, MessageSquarePlus, ChevronRight, Loader2,
 } from 'lucide-react';
-import { LAYERED, clipLayer, effectObjects, exportDuration, findClipIn, findLinkPartner, formatTime, freeLen, isLayerLocked, layerCount, layerFree, layerName, layerOf, layerStateOf, playheadTrimTarget, prepareProjectAction, projectTransitionHandles, toFileUrl, trimActions, uid, videoLayout } from "../../../state/store.js";
+import { LAYERED, clipLayer, effectObjects, exportDuration, findClipIn, findLinkPartner, formatTime, freeLen, isLayerLocked, layerCount, layerFollowsMain, layerFree, layerName, layerOf, layerStateOf, playheadTrimTarget, prepareProjectAction, projectTransitionHandles, toFileUrl, trimActions, uid, videoLayout } from "../../../state/store.js";
 import { animById, animOf, keyTimes, moveKeys } from '../anim.js';
 import { filterName } from "../../effects/filters.js";
 import { allTransitions, effectInfo } from "../../effects/effects.js";
@@ -152,10 +153,11 @@ export default function Timeline({
           onClick: () => setLayer(m.track, m.layer, { solo: !st.solo }) },
       );
     }
+    const follows = layerFollowsMain(project, m.track, m.layer);
     if (m.track !== 'video') items.push({
-      label: t(st.ripple ? 'timeline.ripple_main_off' : 'timeline.ripple_main_on'),
-      icon: st.ripple ? Unlink : Link2,
-      onClick: () => setLayer(m.track, m.layer, { ripple: !st.ripple }),
+      label: t(follows ? 'timeline.ripple_main_off' : 'timeline.ripple_main_on'),
+      icon: follows ? Unlink : Link2,
+      onClick: () => setLayer(m.track, m.layer, { ripple: !follows }),
     });
     if (m.track === 'effect') return items; // the Effects lane is one row: state toggles only
     const srcCount = m.track === 'video'
@@ -1101,8 +1103,8 @@ export default function Timeline({
           </div>
           <div className="tool-cluster" role="group" aria-label={t('timeline.edit')}>
             <PlayheadEditButtons clockRef={clockRef} pausedTime={pausedTime} playing={playing} project={project} selection={selection} onSplit={onSplit} onTrimSide={onTrimSide} />
-            <IconBtn label={withShortcut(t('keymap.duplicate'), 'duplicate')} onClick={onDuplicate} disabled={!selection}><Copy size={16} /></IconBtn>
-            <IconBtn label={withShortcut(t('keymap.delete'), 'delete')} onClick={onDelete} disabled={!selection}><Trash2 size={16} /></IconBtn>
+            <IconBtn label={withShortcut(t('keymap.duplicate'), 'duplicate')} onClick={onDuplicate} disabled={!selection} help={!selection && t('timeline.select_a_clip_first')}><Copy size={16} /></IconBtn>
+            <IconBtn label={withShortcut(t('keymap.delete'), 'delete')} onClick={onDelete} disabled={!selection} help={!selection && t('timeline.select_a_clip_first')}><Trash2 size={16} /></IconBtn>
           </div>
           {(detachOk || linkMode) && (
             <div className="tool-cluster" role="group" aria-label={t('timeline.clip_sound_and_link')}>
@@ -1132,20 +1134,23 @@ export default function Timeline({
             </button>
           ) : (
             <button className="rec-btn" onClick={onToggleRecord}
-              aria-pressed="false" title={t('timeline.record_a_voice_over_from_the_playhead')}>
+              aria-pressed="false" aria-label={t('timeline.record_a_voice_over_from_the_playhead')} title={t('timeline.record_a_voice_over_from_the_playhead')}>
               <Mic size={15} />
             </button>
           )}
           <IconBtn label={t(project.snapping ? 'timeline.auto_snapping_on' : 'timeline.auto_snapping_off')} active={project.snapping}
             onClick={() => dispatch({ type: 'setProject', patch: { snapping: !project.snapping }, transient: true })}><Target size={16} /></IconBtn>
+          <IconBtn label={t(project.followMain ? 'timeline.move_together_on' : 'timeline.move_together_off')} active={!!project.followMain}
+            help={t(project.followMain ? 'timeline.move_together_on_help' : 'timeline.move_together_off_help')}
+            onClick={() => { rememberFollowMain(!project.followMain); dispatch({ type: 'setFollowMain', on: !project.followMain }); }}><Group size={16} /></IconBtn>
           </div>
           <ClockReadout clockRef={clockRef} pausedTime={pausedTime} playing={playing} duration={duration} />
           <div className="tool-cluster" role="group" aria-label={t('timeline.view')}>
             <IconBtn label={t('timeline.fit_the_project_in_the_timeline')} onClick={fit}><StretchHorizontal size={16} /></IconBtn>
-            <IconBtn label={t('timeline.zoom_out_ctrl_mouse_wheel')} onClick={() => zoomTo(pps / 1.4)}><ZoomOut size={16} /></IconBtn>
+            <IconBtn label={t('timeline.zoom_out_ctrl_mouse_wheel', { key: mainModifier() })} onClick={() => zoomTo(pps / 1.4)}><ZoomOut size={16} /></IconBtn>
             <input className="zoom" type="range" min="2" max="300" value={pps} aria-label={t('timeline.zoom_timeline')}
-              title={t('timeline.ctrl_mouse_wheel_zoom_shift_mouse_wheel_sc')} onChange={(e) => zoomTo(Number(e.target.value))} />
-            <IconBtn label={t('timeline.zoom_in_ctrl_mouse_wheel')} onClick={() => zoomTo(pps * 1.4)}><ZoomIn size={16} /></IconBtn>
+              title={t('timeline.ctrl_mouse_wheel_zoom_shift_mouse_wheel_sc', { key: mainModifier() })} onChange={(e) => zoomTo(Number(e.target.value))} />
+            <IconBtn label={t('timeline.zoom_in_ctrl_mouse_wheel', { key: mainModifier() })} onClick={() => zoomTo(pps * 1.4)}><ZoomIn size={16} /></IconBtn>
           </div>
         </div>
       </div>
@@ -1197,9 +1202,9 @@ export default function Timeline({
                         cell 2 (the eye column) = magnet, the rest stay empty slots. */}
                     {LAYERED[l.id] ? (l.id === 'text' && onAddText ? (
                       <button className="layer-add" title={t('timeline.add_text_at_the_playhead')} aria-label={t('timeline.add_text_at_the_playhead')}
-                        onClick={() => { unfold(l.id);onAddText({ text: 'Add text' }); }}><Plus size={13} /></button>
+                        onClick={() => { unfold(l.id);onAddText({}); }}><Plus size={13} /></button>
                     ) : (
-                      <button className="layer-add" title={t('timeline.add_a_lane_layer', { lane: l.name.toLowerCase() })} aria-label={t('timeline.add_a_lane_layer', { lane: l.name })}
+                      <button className="layer-add" title={t('timeline.add_a_lane_layer', { lane: l.name.toLowerCase() })} aria-label={t('timeline.add_a_lane_layer', { lane: l.name.toLowerCase() })}
                         onClick={() => { unfold(l.id);dispatch({ type: 'addLayer', track: l.id }); }}><Plus size={13} /></button>
                     )) : (
                       <span className="tl-ctl-slot" aria-hidden="true" />
@@ -1265,8 +1270,9 @@ export default function Timeline({
   );
 }
 
-function IconBtn({ label, children, active, ...rest }) {
-  return <button className={`icon-btn ${active ? 'active' : ''}`} aria-label={label} aria-pressed={active === undefined ? undefined : !!active} title={label} {...rest}>{children}</button>;
+// help: a second tooltip line, such as why a disabled button cannot be used yet.
+function IconBtn({ label, children, active, help, ...rest }) {
+  return <button className={`icon-btn ${active ? 'active' : ''}`} aria-label={label} aria-pressed={active === undefined ? undefined : !!active} title={help ? `${label}\n${help}` : label} {...rest}>{children}</button>;
 }
 
 // Live microphone level for the recording pill: an AnalyserNode tapped off the recorder's
@@ -1453,9 +1459,9 @@ function PlayheadEditButtons({ clockRef, pausedTime, playing, project, selection
   const canSplit = !!target;
   return (
     <>
-      <IconBtn label={withShortcut(t('keymap.split_at_playhead'), 'split')} onClick={onSplit} disabled={!canSplit}><Scissors size={16} /></IconBtn>
-      <IconBtn label={withShortcut(t('keymap.delete_left_of_playhead'), 'trimLeft')} onClick={() => onTrimSide('left')} disabled={!canTrim('left')}><ArrowLeftToLine size={16} /></IconBtn>
-      <IconBtn label={withShortcut(t('keymap.delete_right_of_playhead'), 'trimRight')} onClick={() => onTrimSide('right')} disabled={!canTrim('right')}><ArrowRightToLine size={16} /></IconBtn>
+      <IconBtn label={withShortcut(t('keymap.split_at_playhead'), 'split')} onClick={onSplit} disabled={!canSplit} help={!canSplit && t('timeline.move_the_playhead_over_a_clip_first')}><Scissors size={16} /></IconBtn>
+      <IconBtn label={withShortcut(t('keymap.delete_left_of_playhead'), 'trimLeft')} onClick={() => onTrimSide('left')} disabled={!canTrim('left')} help={!canTrim('left') && t('timeline.move_the_playhead_over_a_clip_first')}><ArrowLeftToLine size={16} /></IconBtn>
+      <IconBtn label={withShortcut(t('keymap.delete_right_of_playhead'), 'trimRight')} onClick={() => onTrimSide('right')} disabled={!canTrim('right')} help={!canTrim('right') && t('timeline.move_the_playhead_over_a_clip_first')}><ArrowRightToLine size={16} /></IconBtn>
     </>
   );
 }

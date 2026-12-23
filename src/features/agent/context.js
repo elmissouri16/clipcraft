@@ -17,7 +17,7 @@ export function projectRevision(project) {
 // importer fills in later, change what is shown or heard while the user watches, not the edit itself.
 const contentRevisions = new WeakMap();
 export function contentRevision(project) {
-  const { layerState, ...rest } = project;
+  const { layerState, followMain, ...rest } = project;
   const plain = () => projectRevision({ ...rest, media: (project.media || []).map(({ vcodec, acodec, pixFmt, hdr, profile, colorSpace, channels, container, audioStreamStamp, ...media }) => media) });
   if (!isProjectSnapshot(project)) return plain(); // callers may mutate their own objects
   if (!contentRevisions.has(project)) contentRevisions.set(project, plain());

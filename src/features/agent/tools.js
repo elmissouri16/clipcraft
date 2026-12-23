@@ -579,7 +579,7 @@ export function createToolRunner(ctx) {
   const dispatch = (action, { coverExport = true } = {}) => {
     // followMain: captions, sound, overlays and effects stay with the pictures an edit of Main moves.
     // A batch (a frame hold, a linked move) times its own pieces.
-    action = { ...action, ...(action.type === 'batch' ? {} : { followMain: true }), ...(coverExport ? { coverExport: true } : {}) };
+    action = { ...action, followMain: action.type !== 'batch', ...(coverExport ? { coverExport: true } : {}) };
     if (ctx.isCanceled?.()) throw new Error('Editing stopped.');
     if (ctx.editActive && !ctx.editActive()) throw new Error('The project changed outside this request. Refresh before editing again.');
     if (operation && !operation.wrote && contentRevision(ctx.getProject()) !== operation.content) throw new Error('The project changed while this operation was running. Its stale result was not applied.');

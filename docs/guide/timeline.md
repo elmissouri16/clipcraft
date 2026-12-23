@@ -54,7 +54,9 @@ Each layer's menu offers **Lock**, **Hide** (left out of the preview and the exp
 
 Link the picture and its audio partner before editing them as a pair. Linked clips move, trim, split and change speed together. Copying a linked selection preserves its relationship. Use separate audio when the sound should lead across a cut or continue under a different shot. [Audio and narration](audio.md)
 
-Choose **Ripple with Main** from a layer's menu to move its clips with surviving Main shots during ripple edits. Each clip follows the Main shot under its start. Locked layers keep their positions, and linked audio follows its picture. If a move would overlap another clip on the enabled layer, the edit is refused.
+**Clips move together (ripple)** in the timeline toolbar decides what happens to the other tracks when you delete, trim, reorder or insert clips on Main. It is on in new projects: titles, captions, overlays, effects and audio move with the Main shot under their start, and one Undo restores everything. Titles, overlays and audio are never shortened or removed. Captions of footage you removed go with it. Audio that starts the video and lies under several shots stays where it is. Turn it off to keep every other track in place. ClipCraft remembers the last choice for new projects, and projects saved before the switch existed open with it off.
+
+For one layer only, open its menu and choose **Stay in place when Main clips move** or **Move with Main clips (ripple)**. Locked layers keep their positions, and linked audio follows its picture.
 
 ## Freeze, reverse and retime
 

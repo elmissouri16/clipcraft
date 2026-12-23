@@ -1,5 +1,5 @@
 import { textMatcher } from '../../shared/searchText.mjs';
-import { preferenceStorage } from '../state/preferences.js';
+import { followMainPreferred, preferenceStorage } from '../state/preferences.js';
 import {flushSync} from 'react-dom';
 import {samePreparationDocument} from '../features/plugins/extensionDraft.js';
 import {customTypesRevision} from '../../shared/customTimeline.mjs';
@@ -2060,7 +2060,7 @@ export default function App() {
   };
   const startNewProject = async (preset, fps, name = 'Untitled', guard,options={}) => {
     const p = {
-      ...emptyProject(), name, ratio: preset.ratio,
+      ...emptyProject(), followMain: followMainPreferred(), name, ratio: preset.ratio,
       ...sizeFor(preset.ratio, preset.short), resolution: preset.short, fps, ratioLocked: true,
     };
     return runProjectTransition('create', () => showNewProject(p), {...options,guard});
@@ -2272,7 +2272,7 @@ export default function App() {
     autosave.current.file = null;
     autosave.current.pendingRestore = false;
     autosave.current.origin = { created: true };
-    dispatch({ type: 'load', project: emptyProject() });
+    dispatch({ type: 'load', project: { ...emptyProject(), followMain: followMainPreferred() } });
     addItems(items);
     setSaveState('new');
     setUnsavedNote(null);
