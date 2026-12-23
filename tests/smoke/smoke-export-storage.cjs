@@ -22,6 +22,7 @@ module.exports=async(win,app,dir)=>{
    videoClips:[{...clip,out:4}],overlayClips:[],audioClips:[],textClips:[{id:'caption',text:'Export storage check',start:0,duration:4,y:.8}],
    effectClips:[{id:'shake',fx:'fx_shake1',start:1,duration:.35},{id:'rgb',fx:'fx_rgb2',start:2,duration:.3}],exportSettings:{preset:'low'}};
   await q(`window.__fve.load(${JSON.stringify(fixture)})`);
+  await until(`window.__fve.rawProject().id==='${fixture.id}'`);await wait(300);
   FxJobs.prototype.createEncoder=function(file,w,h,fps){return encoder(file,w,h,fps,()=>spawn(process.execPath,['-e',"process.stdin.once('data',()=>process.stderr.write('No space left on device',()=>process.exit(1)));"],{env:{...process.env,ELECTRON_RUN_AS_NODE:'1'},stdio:['pipe','ignore','pipe']}));};
   await q('window.__fve.exportNow()');
   check('export failure exposes the actual disk-space problem',await q('document.querySelector(".modal-backdrop")?.textContent.includes("Not enough disk space")'));
