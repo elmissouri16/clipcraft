@@ -1,4 +1,5 @@
 import { preferenceStorage } from '../../../state/preferences.js';
+import { textMatcher } from '../../../../shared/searchText.mjs';
 import {useExtensionUi} from '../../plugins/useExtensionUi.js';
 import ExtensionActionIcon from '../../plugins/components/ExtensionActionIcon.jsx';
 import ExtensionViewSurface from '../../plugins/components/ExtensionViewSurface.jsx';
@@ -383,9 +384,9 @@ function EffectsTab({ target, updateTarget, clipSelected, onAddFreeEffect, onAdd
   // With a clip selected the effect goes on that clip; otherwise it goes on the Effects track at
   // the playhead, as an object you can move and stretch over several clips.
   const pick = (id) => (clipSelected && target ? toggle(id) : onAddFreeEffect(id));
-  const q = query.trim().toLowerCase();
+  const matches = textMatcher(query);
   // The search matches the shown (translated) name and the English catalog name alike.
-  const groups = [...EFFECT_GROUPS, 'Plugins'].map((g) => [g, allEffects().filter((e) => e.group === g && (!q || e.name.toLowerCase().includes(q) || catalogName('effect', e).toLowerCase().includes(q)))]).filter(([, list]) => list.length);
+  const groups = [...EFFECT_GROUPS, 'Plugins'].map((g) => [g, allEffects().filter((e) => e.group === g && (matches(e.name) || matches(catalogName('effect', e))))]).filter(([, list]) => list.length);
   return (
     <>
       <Head title={t('library.effects')} hint={clipSelected ? t('library.click_to_add_to_or_remove_from_selected') : t('library.click_to_add_on_the_effects_track')} />
@@ -447,13 +448,13 @@ function TransitionsTab({ target, updateTarget }) {
       )}
     </button>
   );
-  const q = query.trim().toLowerCase();
+  const matches = textMatcher(query);
   const inSelection = (e) => (collection === 'All' ? true
     : collection === 'fav' ? favs.has(e.slug)
     : collection.startsWith('pack:') ? e.pack === collection.slice(5)
     : e.collection === collection);
   const catalogList = COLLECTION_ITEMS.filter((e) => inSelection(e)
-    && (!q || e.name.toLowerCase().includes(q) || catalogName('collection_item', e).toLowerCase().includes(q) || e.behavior.toLowerCase().includes(q) || e.family.toLowerCase().includes(q) || e.engineName.toLowerCase().includes(q) || engineLabel(e).toLowerCase().includes(q)));
+    && [e.name, catalogName('collection_item', e), e.behavior, e.family, e.engineName, engineLabel(e)].some(matches));
   return (
     <>
       <Head title={t('library.transitions')} hint={t('library.between_the_previous_clip_and_selected')} />
@@ -466,7 +467,7 @@ function TransitionsTab({ target, updateTarget }) {
           if (ok && cur) updateTarget({ transition: { ...cur, duration: d } });
         }} />
       </div>
-      {allTransitions().some(t=>t.plugin)&&<div className="fx-group plugin-transitions"><span className="lib-group-name pad-x">{t('plugins.title')}</span><div className="tile-grid">{allTransitions().filter(t=>t.plugin&&(!query||t.name.toLowerCase().includes(query.toLowerCase()))).map(t=>tile(t.id,t.id,t.name))}</div></div>}
+      {allTransitions().some(t=>t.plugin)&&<div className="fx-group plugin-transitions"><span className="lib-group-name pad-x">{t('plugins.title')}</span><div className="tile-grid">{allTransitions().filter(t=>t.plugin&&matches(t.name)).map(t=>tile(t.id,t.id,t.name))}</div></div>}
       <div className="seg-tabs tr-view" role="group" aria-label={t('library.transition_library')}>
         <button className={view === 'catalog' ? 'on' : ''} aria-pressed={view === 'catalog'} onClick={() => setView('catalog')}>{t('library.catalog_count', { count: COLLECTION_ITEMS.length })}</button>
         <button className={view === 'classic' ? 'on' : ''} aria-pressed={view === 'classic'} onClick={() => setView('classic')}>{t('library.built_in')}</button>

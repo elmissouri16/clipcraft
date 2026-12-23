@@ -1,4 +1,5 @@
 import PluginIdentityIcon from './PluginIdentityIcon.jsx';
+import { textMatcher } from '../../../../shared/searchText.mjs';
 import {Search,PackagePlus,PackageOpen} from 'lucide-react';
 import {ExtensionSettings} from './ExtensionNativeUi.jsx';
 import ExtensionLifecycle from './ExtensionLifecycle.jsx';
@@ -62,10 +63,10 @@ export default function PluginSettings({initialKey=null,project,onReplaceDepende
   const artworkFor=row=>row.manifest?.icon?row:row.manifest&&artwork.get(identity(row.manifest))||row;
   const isExtension=row=>!!row.manifest?.main||!!row.manifest?.legacyExecutable&&!row.manifest.legacyExecutable.creative;
   const groups=React.useMemo(()=>installedPlugins(rows),[rows]);
-  const term=query.trim().toLocaleLowerCase();
+  const matches=textMatcher(query);
   const visible=groups.filter(({current,versions})=>{
     const m=current.manifest;
-    return [m?.name,m?.publisher,m?.id].join(' ').toLocaleLowerCase().includes(term)
+    return matches([m?.name,m?.publisher,m?.id].join(' '))
       && (kind==='all'||(kind==='extension')===isExtension(current))
       && (status==='all'||status==='enabled'&&current.enabled||status==='disabled'&&!current.enabled||status==='issues'&&versions.some(hasIssue));
   });

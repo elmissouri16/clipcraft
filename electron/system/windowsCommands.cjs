@@ -30,8 +30,9 @@ function launchSpec(file, args = [], { platform = process.platform, env = proces
 // Stops a child and everything it started. On Windows kill() ends only the direct child (cmd.exe, an npx
 // shim), so the tree goes with taskkill; elsewhere the child gets the usual signal.
 function stopProcessTree(child, { platform = process.platform, spawnImpl = childProcess.spawn } = {}) {
-  if (!child) return;
-  if (platform === 'win32' && child.pid) {
+  // Without a pid the command never started; kill() on it could signal this process's own group.
+  if (!child?.pid) return;
+  if (platform === 'win32') {
     try {
       const killer = spawnImpl('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
       killer.on?.('error', () => { try { child.kill(); } catch { /* gone */ } });

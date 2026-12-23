@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { textMatcher } from '../../../../shared/searchText.mjs';
 import { Loader2, Pause, Play, Plus } from 'lucide-react';
 import BrowserControls from '../../library/components/BrowserControls.jsx';
 import { useBrowserState } from '../../library/browserState.js';
@@ -34,8 +35,8 @@ export default function PackMusic({ collection, onAddFile, group = 'Music', navi
   useEffect(() => { previewGeneration.current++;audio.current?.pause();releasePreview(); setPlaying(''); }, [collection, availablePaths]);
 
   const items = (lib?.items || []).filter((i) => i.group === group && i.sub === collection);
-  const query = q.trim().toLowerCase();
-  const shown = items.filter((i) => !query || i.name.toLowerCase().includes(query));
+  const matches = textMatcher(q);
+  const shown = items.filter((i) => matches(i.name));
 
   const toggle = async (item) => {
     const a = audio.current;

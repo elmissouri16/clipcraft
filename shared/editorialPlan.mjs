@@ -460,6 +460,7 @@ export function updateChapterCheckpoint(project, args) {
   const stamp = needsWindow && window ? timelineSignatures(project)(window.start_sec, window.end_sec) : null;
   const checkpoint = normalizeCheckpoint({ ...args, ...stamp });
   if (!checkpoint) throw Error('Use a valid status and current window for review checkpoints. Reviewed chapters also need review notes.');
-  if (checkpoint.status === 'reviewed' && checkpoint.missing.length) throw Error('Keep chapters with missing work ready for review or blocked.');
+  if (checkpoint.status === 'reviewed' && checkpoint.missing.length)
+    throw Error(`This chapter still lists missing work (${checkpoint.missing.join(', ')}). Send missing as an empty list once it is done, or use ready_for_review or blocked.`);
   return { ...state, checkpoints: { ...state.checkpoints, [args.chapter_id]: checkpoint } };
 }

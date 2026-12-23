@@ -1,4 +1,5 @@
 import { preferenceStorage } from '../../../state/preferences.js';
+import { textMatcher } from '../../../../shared/searchText.mjs';
 import {fontDependency} from '../fonts.js';
 import {packTextTemplates,useCreativePacks} from '../../plugins/creativeRegistry.js';
 import React, { useMemo, useState } from 'react';
@@ -60,12 +61,13 @@ export function TemplateGrid({ onPick, activeId, captionOnly, sampleText, dragga
       // Favorites are a convenience; ignore storage failures.
     }
   };
+  const matches = textMatcher(q);
   const list = [...TEXT_TEMPLATES, ...extras].filter((tp) => {
     if (captionOnly && !tp.caption) return false;
     if (cat === 'Favorites') return favs.has(tp.id);
     if (cat !== 'All' && !tp.tags.includes(cat)) return false;
     // The search matches the shown (translated) name and the English catalog name alike.
-    return !q || tp.name.toLowerCase().includes(q.toLowerCase()) || catalogName('text_template', tp).toLowerCase().includes(q.toLowerCase());
+    return matches(tp.name) || matches(catalogName('text_template', tp));
   });
   return (
     <div className="tpl">

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { textMatcher } from '../../../shared/searchText.mjs';
 import { ChevronDown, CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff, Loader2, ShieldCheck, Trash2 } from 'lucide-react';
 import SearchBox from '../../components/ui/SearchBox.jsx';
 import { t } from '../../i18n/index.js';
@@ -83,10 +84,10 @@ export default function ServiceConnections({ saved, onSaved, providers, target, 
   useEffect(() => {
     if (open && targetGroup === open) root.current?.querySelector(catalog.some(g => g.slots.some(s => s.id === target)) ? `[data-service-key="${target}"]` : `[data-connection="${open}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [open, targetGroup, target]);
-  const query = search.trim().toLowerCase();
+  const matches = textMatcher(search);
   // Search aliases by slot kind (English search terms, next to the displayed labels).
   const aliases = { assistant: 'assistant chat models', voice: 'voice generation speech text to speech tts narration', captions: 'caption transcription captions subtitles speech to text stt' };
-  const shown = catalog.filter(g => `${g.name} ${g.slots.map(s => `${s.label} ${s.keyLabel} ${aliases[s.kind] || ''}`).join(' ')}`.toLowerCase().includes(query));
+  const shown = catalog.filter(g => matches(`${g.name} ${g.slots.map(s => `${s.label} ${s.keyLabel} ${aliases[s.kind] || ''}`).join(' ')}`));
   return <div ref={root} className="service-connections">
     <SearchBox value={search} onChange={setSearch} placeholder={t('services.search_services_or_features')} ariaLabel={t('services.search_api_services')} />
     <p className="set2-note">{t('services.keys_are_stored_encrypted_on_this_computer')}</p>

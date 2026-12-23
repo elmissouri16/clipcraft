@@ -1,4 +1,5 @@
 import { preferenceStorage } from '../../../state/preferences.js';
+import { textMatcher } from '../../../../shared/searchText.mjs';
 import { askConfirm } from '../../../app/dialogs.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Loader2, Plus, Search, Star, X } from 'lucide-react';
@@ -47,8 +48,8 @@ export default function FontPicker({ value, onChange }) {
   const fonts = allFonts();
   const cur = fontById(value);
   const groups = ['All', 'Favorites', ...new Set(fonts.map((f) => f.group))];
-  const words = q.trim().toLowerCase();
-  const shown = fonts.filter((f) => (words ? f.name.toLowerCase().includes(words)
+  const words = q.trim(), matches = textMatcher(words);
+  const shown = fonts.filter((f) => (words ? matches(f.name)
     : group === 'All' || (group === 'Favorites' ? favs.has(f.id) : f.group === group)));
   const shownKey = shown.map(f => f.id).join(',');
   useEffect(() => {
