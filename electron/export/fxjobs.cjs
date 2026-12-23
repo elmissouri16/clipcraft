@@ -23,6 +23,9 @@ const stopProcess = proc => {
   proc.stdin?.destroy();proc.stdout?.destroy();proc.stderr?.destroy();
   if (proc.exitCode === null) proc.kill('SIGKILL');
 };
+// How long FFmpeg may neither send nor take anything before an effect render counts as stuck. Generous: seeking
+// into a long recording with few keyframes decodes for a while before the first frame arrives.
+const STALL_MS = 300000;
 function encoderError(detail, code, signal) {
   if (/no space left|disk (?:is )?full|ENOSPC/i.test(detail)) return new Error('Not enough disk space for temporary effect renders. Free space on the system drive and try exporting again.');
   return new Error(`The effect encoder failed: ${detail.trim() || (signal ? `stopped by ${signal}` : `exit code ${code}`)}`);
@@ -49,6 +52,7 @@ class FrameReader {
     this.head = 0;
     this.offset = 0;
     this.bytes = 0;
+    this.received = 0;
     this.ended = false;
     this.waiters = [];
     this.err = '';
@@ -56,6 +60,7 @@ class FrameReader {
     proc.stdout.on('data', (d) => {
       this.chunks.push(d);
       this.bytes += d.length;
+      this.received += d.length;
       if (this.bytes > size * 3) proc.stdout.pause();
       this.wake();
     });
@@ -144,7 +149,8 @@ function encoder(file, w, h, fps, spawnImpl) {
 const decoder = (args) => spawnDecoder(ffmpegPath, args);
 
 class FxJobs {
-  constructor() {
+  constructor({ stallMs = STALL_MS } = {}) {
+    this.stallMs = stallMs;
     this.jobs = new Map();
     this.dir = null;
     this.n = 0;
@@ -275,9 +281,36 @@ class FxJobs {
     return { id, width: W, height: H, frames, fps, len: td };
   }
 
+  // Waits for work on a job, but never forever: without progress for stallMs its processes are stopped and the
+  // export fails with a reason, where it would otherwise sit at the same percentage until it is canceled.
+  async watched(j, work, progress) {
+    let timer, last = progress();
+    const stalled = new Promise((_, reject) => {
+      timer = setInterval(() => {
+        const now = progress();
+        if (now !== last) { last = now; return; }
+        reject(new Error('The effect render stopped responding. Try exporting again.'));
+        this.stop(j);
+      }, this.stallMs);
+    });
+    work.catch(() => {}); // stopping the processes also fails the work itself; the stall is the reason to report
+    try { return await Promise.race([work, stalled]); } finally { clearInterval(timer); }
+  }
+
+  stop(j) {
+    j.decs.forEach(stopProcess);
+    // The encoder first: macOS holds close() on a pipe until a write still blocked on it returns, and with FFmpeg
+    // not reading that never happens, which would freeze the whole app.
+    try { stopProcess(j.enc?.p); j.enc?.close(); } catch { /* already closed */ }
+  }
+
   async read(id, count = 1) {
     const j = this.jobs.get(id);
     if (!j) throw new Error('Unknown effect render');
+    return this.watched(j, this.readFrames(j, count), () => j.readers.reduce((sum, r) => sum + r.received, 0));
+  }
+
+  async readFrames(j, count) {
     const limit = Math.max(1, Math.min(4, Math.floor(16 * 1024 * 1024 / (j.readers[0].size * j.readers.length))));
     const batch = [];
     for (let i = 0; i < Math.max(1, Math.min(limit, Number(count) || 1)); i++) {
@@ -311,7 +344,7 @@ class FxJobs {
       const buffer = ArrayBuffer.isView(frame) ? Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength) : Buffer.from(frame);
       if (buffer.length !== j.readers[0].size) throw new Error('Effect frame size does not match the render job.');
       if(j.written%Math.max(1,Math.ceil(32*1024*1024/buffer.length))===0)checkTempSpace(this.dir);
-      await j.enc.write(buffer);
+      await this.watched(j, j.enc.write(buffer), () => 0);
       j.written++;
     }
   }
@@ -323,7 +356,7 @@ class FxJobs {
     if (j.written !== j.frames) throw new Error(`Effect render wrote ${j.written} of ${j.frames} frames.`);
     j.decs.forEach(stopProcess);
     await j.enc.end();
-    j.file = await j.enc.done;
+    j.file = await this.watched(j, j.enc.done, () => 0);
     await this.cache.put(j.cacheKey, j.file, {immutable:true}).catch(() => {}); // unique completed job files are never overwritten
     j.decs=[];j.readers=[];j.enc=null;
     return { ok: true, frames: j.written };
@@ -349,10 +382,7 @@ class FxJobs {
 
   // Stops every job and deletes their files (after an export, or when it is canceled).
   clear() {
-    for (const j of this.jobs.values()) {
-      j.decs.forEach(stopProcess);
-      try { j.enc?.close(); stopProcess(j.enc?.p); } catch { /* already closed */ }
-    }
+    for (const j of this.jobs.values()) this.stop(j);
     this.jobs.clear();
     if (this.dir) fs.rmSync(this.dir, { recursive: true, force: true });
     this.dir = null;

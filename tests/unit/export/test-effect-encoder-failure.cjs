@@ -23,6 +23,17 @@ const ff=require('../../../electron/media/ffmpeg.cjs');
   await stream.end();await stream.done;
   const decoded=execFileSync(ff.ffmpegPath,['-v','error','-i',output,'-f','rawvideo','-pix_fmt','rgba','-']);assert.deepEqual(decoded,Buffer.concat(frames),'Real effect FIFO handoff preserves every frame/alpha and closes for EOF');
   if(process.platform==='darwin'&&!process.env.FVE_PLAIN_FRAME_PIPES)assert.ok(fs.existsSync(output+'.in'),'The real macOS effect encoder used its FIFO');
+  // A frozen FFmpeg (stopped here with a signal) must end the export with a reason instead of holding it forever.
+  if(process.platform!=='win32')for(const part of ['decoder','encoder']){
+   const stuck=new FxJobs({stallMs:300}),big={...p,export:{outW:1280,outH:720,outFps:24}},{id,frames,width,height}=stuck.begin(big,{kind:'clip',track:'video',clipId:'v'}),state=stuck.jobs.get(id),frozen=part==='decoder'?state.decs[0]:state.enc.p;
+   processes.push(...state.decs,state.enc.p);
+   if(part==='encoder')await stuck.write(id,Buffer.alloc(width*height*4));
+   frozen.kill('SIGSTOP');
+   const work=async()=>{for(let i=0;i<frames;i++)if(part==='decoder')await stuck.read(id,1);else await stuck.write(id,Buffer.alloc(width*height*4));if(part==='encoder')await stuck.end(id);};
+   await assert.rejects(work(),/stopped responding/,'a frozen '+part+' ends the render');
+   await new Promise(resolve=>frozen.exitCode!==null||frozen.signalCode?resolve():frozen.once('close',resolve));
+   assert.equal(frozen.signalCode,'SIGKILL');stuck.clear();
+  }
   console.log('Effect encoder: disk/codec failure reasons survive backpressure; canceled decoders exit and pending reads unblock.');
   console.log('Real lossless effect encoder: all six RGBA frames decode exactly and EOF completes.');
  }finally{jobs.clear();for(const proc of processes)if(proc.exitCode===null)proc.kill('SIGKILL');fs.rmSync(dir,{recursive:true,force:true});}
