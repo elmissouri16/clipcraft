@@ -1,8 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
-import { t } from '../../i18n/index.js';
+import { isRTL, t } from '../../i18n/index.js';
 
-// Floating menu at (x, y). items: [{ label, icon, shortcut, onClick, disabled, hint } |
+// Floating menu at (x, y), growing from there in the reading direction: x is its left edge, or its right edge
+// right to left. items: [{ label, icon, shortcut, onClick, disabled, hint } |
 // { label, icon, submenu: [items], disabled, hint } | 'sep'].
 // Closes on a click outside, Escape, scroll or resize; stays inside the window.
 export default function ContextMenu({ x, y, items, onClose, label = t('menu.clip_menu'), heading, className = '', triggerRef }) {
@@ -15,21 +16,22 @@ export default function ContextMenu({ x, y, items, onClose, label = t('menu.clip
   useLayoutEffect(() => {
     const r = ref.current.getBoundingClientRect();
     setPos({
-      left: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)),
+      left: Math.max(4, Math.min(isRTL() ? x - r.width : x, window.innerWidth - r.width - 4)),
       top: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)),
     });
     ref.current.querySelector('button:not(:disabled)')?.focus();
   }, [x, y]);
 
   // The submenu is position:fixed (measured from its parent item) so the menu's own
-  // scroll overflow cannot clip it; near the right edge it opens to the left instead.
+  // scroll overflow cannot clip it; near the edge it opens to the other side instead.
   useLayoutEffect(() => {
     if (openSub < 0) { setSubPos(null); return; }
     const wrap = ref.current?.querySelector('[data-sub-open="true"]');
     if (!wrap) return;
     const r = wrap.getBoundingClientRect();
     const W = 224;
-    const left = r.right + W + 6 > window.innerWidth ? Math.max(4, r.left - W - 3) : r.right + 3;
+    const after = r.right + 3, before = r.left - W - 3;
+    const left = isRTL() ? (before < 4 ? after : before) : r.right + W + 6 > window.innerWidth ? Math.max(4, before) : after;
     setSubPos({ left, top: Math.max(4, r.top - 5) });
   }, [openSub ]);
 
@@ -43,7 +45,10 @@ export default function ContextMenu({ x, y, items, onClose, label = t('menu.clip
     const r = el.getBoundingClientRect();
     const top=Math.max(4,Math.min(subPos.top,window.innerHeight-r.height-4));
     let left=subPos.left;
-    if(r.right>window.innerWidth-4){const anchor=ref.current?.querySelector('[data-sub-open="true"]')?.getBoundingClientRect();left=Math.max(4,(anchor?.left||window.innerWidth)-r.width-3);}
+    const anchor=ref.current?.querySelector('[data-sub-open="true"]')?.getBoundingClientRect();
+    // Placed before its parent item (right to left), the real width decides where it starts.
+    if(isRTL()&&anchor&&left<anchor.left)left=anchor.left-r.width-3<4?anchor.right+3:anchor.left-r.width-3;
+    else if(r.right>window.innerWidth-4){left=Math.max(4,(anchor?.left||window.innerWidth)-r.width-3);}
     if(Math.abs(top-subPos.top)>1||Math.abs(left-subPos.left)>1)setSubPos({left,top});
   }, [openSub, subPos]);
 
@@ -51,10 +56,10 @@ export default function ContextMenu({ x, y, items, onClose, label = t('menu.clip
     const down = (e) => { if (!ref.current?.contains(e.target) && !triggerRef?.current?.contains(e.target)) onClose('outside'); };
     const key = (e) => {
       const parent=ref.current?.querySelector('[data-sub-open="true"] > button');
-      if(e.key==='ArrowRight'&&document.activeElement?.getAttribute('aria-haspopup')==='menu'&&ref.current?.contains(document.activeElement)){
+      if(e.key===(isRTL()?'ArrowLeft':'ArrowRight')&&document.activeElement?.getAttribute('aria-haspopup')==='menu'&&ref.current?.contains(document.activeElement)){
         e.preventDefault();if(document.activeElement.getAttribute('aria-expanded')!=='true')document.activeElement.click();requestAnimationFrame(()=>subRef.current?.querySelector('button:not(:disabled)')?.focus());
       }
-      if((e.key==='ArrowLeft'||e.key==='Escape')&&subRef.current?.contains(document.activeElement)){
+      if((e.key===(isRTL()?'ArrowRight':'ArrowLeft')||e.key==='Escape')&&subRef.current?.contains(document.activeElement)){
         e.preventDefault();e.stopPropagation();setOpenSub(-1);parent?.focus();return;
       }
       if (e.key === 'Escape') { e.preventDefault();e.stopPropagation(); onClose('escape'); }

@@ -33,7 +33,7 @@ import MediaFavorites from './MediaFavorites.jsx';
 import { FavStar, favFile } from "../../../app/favorites.jsx";
 import { TemplateGrid } from "../../text/components/TextInspector.jsx";
 import { TEXT_TEMPLATES } from "../../text/catalog.js";
-import { t, tn, formatNumber } from '../../../i18n/index.js';
+import { t, tn, fileText, formatNumber } from '../../../i18n/index.js';
 import { catalogLabel, catalogName, filterLabel } from '../../../i18n/catalog.js';
 
 export const TABS = [
@@ -194,7 +194,7 @@ function MediaCard({ m, onAdd, onRemove, onOverlay, onPeek, peeking, onLocate })
           <button className="asset-remove" onClick={() => onRemove(m.id)} aria-label={t('library.remove_name', { name: m.name })} title={t('library.remove_from_the_project_delete')}><Trash2 size={12} /></button>
         )}
       </div>
-      <div className="asset-name">{m.name}</div>
+      <div className="asset-name">{fileText(m.name)}</div>
     </div>
   );
 }

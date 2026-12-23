@@ -1221,6 +1221,35 @@ module.exports = async function smoke(win, app, dir) {
     const until = async (js, ms) => { const end=Date.now()+ms;while(Date.now()<end){if(await q(js))return;await wait(250);}throw Error('Language UI did not become ready: '+js); };
     result.userData=app.getPath('userData');result.noSandbox=app.commandLine.hasSwitch('no-sandbox');
     const uiLang = process.env.FVE_UI_LANGUAGE || 'fr'; // the launcher wrote the same value into settings.json
+    const rtl = uiLang === 'ar';
+    // The interface follows the language's direction: the settings rail and the editor's library stand on the side
+    // reading starts from and a splitter follows the pointer, while time runs left to right in every language.
+    const box = (s) => q(`(() => { const r = document.querySelector(${JSON.stringify(s)}).getBoundingClientRect(); return { left: r.left, right: r.right, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    const before = (a, b) => (rtl ? a.left >= b.right - 1 : a.right <= b.left + 1);
+    const directionCheck = async () => {
+      const out = { dir: await q('document.documentElement.dir'), rail: result.railBefore };
+      await q(`document.querySelector('.modal.about .icon-btn')?.click()`); await wait(150);
+      await q(`document.querySelector('.settings-head > .icon-btn')?.click()`); await wait(150);
+      await q(`document.querySelector('.home-frame-card').click()`);
+      await until(`!!document.querySelector('.timeline .tl-scroll') && !!document.querySelector('.splitter.col')`, 15000);
+      await wait(800); // the new project settles before another one replaces it
+      await q(`window.__fve.load({ id: 'dir', name: 'فيديو', ratio: '16:9', width: 1920, height: 1080, fps: 30, media: [], videoClips: [], overlayClips: [], audioClips: [], effectClips: [], layers: { text: 1, overlay: 1, audio: 1 }, textClips: [{ id: 'a', text: 'مرحبا', start: 0, duration: 2, layer: 0 }, { id: 'b', text: 'Hello', start: 3, duration: 2, layer: 0 }] })`);
+      await until(`document.querySelectorAll('.timeline .clip.text').length === 2`, 15000);
+      out.dock = before(await box('.dock-btn'), await box('.stage')); out.inspector = before(await box('.stage'), await box('.inspector'));
+      out.time = await q(`(() => { const [a, b] = [...document.querySelectorAll('.timeline .clip.text')].map((c) => c.getBoundingClientRect().left); return a < b; })()`);
+      out.islands = await q(`['.timeline', '.stage', '.transport'].every((s) => getComputedStyle(document.querySelector(s)).direction === 'ltr')`);
+      out.name = await q(`getComputedStyle(document.querySelector('.timeline .clip.text bdi')).unicodeBidi`);
+      const from = await box('.splitter.col'), send = (type, x) => win.webContents.sendInputEvent({ type, x, y: from.y, button: 'left', clickCount: 1 });
+      send('mouseMove', from.x); send('mouseDown', from.x);
+      for (let i = 1; i <= 4; i++) { send('mouseMove', from.x + i * 10); await wait(30); }
+      send('mouseUp', from.x + 40); await wait(150);
+      out.dragged = (await box('.splitter.col')).x - from.x;
+      await q(`(() => { const e = document.querySelector('.splitter.col'); e.focus(); e.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); })()`); await wait(150);
+      out.nudged = (await box('.splitter.col')).x - from.x - out.dragged;
+      await shot(`language-${uiLang}-editor.png`);
+      out.ok = out.dir === (rtl ? 'rtl' : 'ltr') && out.rail && out.dock && out.inspector && out.time && out.islands && /isolate|plaintext/.test(out.name) && Math.abs(out.dragged - 40) <= 1 && out.nudged < 0;
+      return out;
+    };
     const fr = JSON.parse(fs.readFileSync(path.join(__dirname, `../../shared/i18n/${uiLang}.json`), 'utf8'));
     const aiPrototype=require('../../electron/agents/extensionAi.cjs').ExtensionAi.prototype,catalog=aiPrototype.catalog,delay=Number(process.env.FVE_LANGUAGE_SETTINGS_DELAY_MS||0);
     try {
@@ -1240,6 +1269,7 @@ module.exports = async function smoke(win, app, dir) {
       await q(`document.querySelector('.set2-rail button[data-section=language]').click()`);
       await until(`!!document.querySelector('.set2-page select') && !!document.querySelector('.set2-page-head h4')`, 15000); // a DOM node result cannot be returned since Electron 45
       result.languagePageTitle = await q(`document.querySelector('.set2-page-head h4')?.textContent || ''`);
+      result.railBefore = before(await box('.set2-rail'), await box('.set2-page'));
       result.selected = await q(`document.querySelector('.set2-page select')?.value || ''`);
       await q(`document.querySelector('.settings .about-btn').click()`);
       await until(`/\\d/.test(document.querySelector('.about-vpill')?.textContent || '')`, 15000);
@@ -1248,7 +1278,8 @@ module.exports = async function smoke(win, app, dir) {
       result.englishLeft = await q(`[...document.querySelectorAll('.modal.about button, .home-top button')].map((b) => b.textContent.trim()).filter((s) => /^(Open project|Import media|Record screen|Releases on GitHub|Source code)$/.test(s))`);
       await q('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))'); await wait(150);
       await shot(`language-${uiLang}.png`);
-      result.ok = result.lang === uiLang && JSON.stringify(result.homeActions) === JSON.stringify(result.expectedActions) && result.newProject === fr['home.new_project'] && result.railLanguage === fr['settings.language'] && result.railGeneral === fr['settings.general'] && result.railOverflow.length === 0 && result.selected === uiLang && result.englishLeft.length === 0 && result.errors.length===0;
+      result.direction = await directionCheck();
+      result.ok = result.lang === uiLang && JSON.stringify(result.homeActions) === JSON.stringify(result.expectedActions) && result.newProject === fr['home.new_project'] && result.railLanguage === fr['settings.language'] && result.railGeneral === fr['settings.general'] && result.railOverflow.length === 0 && result.selected === uiLang && result.englishLeft.length === 0 && result.direction.ok && result.errors.length===0;
     } catch (e) {
       result.error = e.message;
     }

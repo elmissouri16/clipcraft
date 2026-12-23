@@ -3196,10 +3196,10 @@ export default function App() {
           onTrackPick={(sel) => startTrackPick(sel)} onCropEdit={(sel) => startCropEdit(sel)} onColorPick={(sel) => startColorPick(sel)}
           readLive={() => ({ project: projectRef.current, version: loadVersionRef.current })} />}
         {/* Splitters straddle the one-pixel divider between panels (6px wide, centred on it). */}
-        <Splitter which="left" style={{ left: panes.left - 3 }} onStart={startResize} onReset={resetSize} onNudge={nudgeSize} label={t('app.resize_the_left_panel')} />
-        {!agentMode && !panes.rightCollapsed && <Splitter which="right" style={{ right: panes.right - 3 }} onStart={startResize} onReset={resetSize} onNudge={nudgeSize} label={t('app.resize_the_properties_panel')} />}
+        <Splitter which="left" style={{ insetInlineStart: panes.left - 3 }} onStart={startResize} onReset={resetSize} onNudge={nudgeSize} label={t('app.resize_the_left_panel')} />
+        {!agentMode && !panes.rightCollapsed && <Splitter which="right" style={{ insetInlineEnd: panes.right - 3 }} onStart={startResize} onReset={resetSize} onNudge={nudgeSize} label={t('app.resize_the_properties_panel')} />}
       </div>
-      <Splitter which="bottom" style={{ bottom: panes.bottom - 3, ...(agentMode ? { left: panes.left } : {}) }} onStart={startResize} onReset={resetSize} onNudge={nudgeSize} label={t('app.resize_the_timeline')} />
+      <Splitter which="bottom" style={{ bottom: panes.bottom - 3, ...(agentMode ? { insetInlineStart: panes.left } : {}) }} onStart={startResize} onReset={resetSize} onNudge={nudgeSize} label={t('app.resize_the_timeline')} />
 
       <Timeline onExtensionError={showAlert} project={project} time={time} duration={duration} selection={selection} clockRef={clockRef} playing={playing}
         agentRun={agentRun?.runKey === `${project.id}:${projectLoadVersion}` ? agentRun : null}

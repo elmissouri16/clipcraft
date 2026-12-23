@@ -1,4 +1,5 @@
 import { preferenceStorage } from '../state/preferences.js';
+import { isRTL } from '../i18n/index.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 // Panel sizes: drag the borders between the left panel, the player, the properties panel and the
@@ -67,7 +68,8 @@ export function useLayout(mode = 'edit', toolsOpen = false) {
     }
   }, [layout, mode]);
 
-  // Starts dragging one border. which: 'left' | 'right' | 'bottom'.
+  // Starts dragging one border. which: 'left' | 'right' | 'bottom'. The names are those of the left-to-right
+  // layout: right to left the 'left' panel sits on the right, so the pointer's x runs the other way.
   const startDrag = useCallback((which, e) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -76,7 +78,7 @@ export function useLayout(mode = 'edit', toolsOpen = false) {
     const start = clamp(layout);
     document.body.classList.add(which === 'bottom' ? 'resizing-row' : 'resizing-col');
     const move = (ev) => {
-      const dx = ev.clientX - x0;
+      const dx = (ev.clientX - x0) * (isRTL() ? -1 : 1);
       const dy = ev.clientY - y0;
       const next = { ...start };
       // A side panel grows only into the player, never into the other side panel.
@@ -102,7 +104,8 @@ export function useLayout(mode = 'edit', toolsOpen = false) {
   // Arrow keys on a focused border move it by 16 px.
   const nudge = useCallback((which, e) => {
     const step = e.shiftKey ? 64 : 16;
-    const d = { ArrowLeft: -step, ArrowRight: step, ArrowUp: -step, ArrowDown: step }[e.key];
+    const x = isRTL() ? -step : step;
+    const d = { ArrowLeft: -x, ArrowRight: x, ArrowUp: -step, ArrowDown: step }[e.key];
     if (d === undefined) return;
     e.preventDefault();
     e.stopPropagation();

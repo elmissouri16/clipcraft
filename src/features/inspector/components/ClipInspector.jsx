@@ -24,7 +24,7 @@ import { baseAt, editAt, hasAnyKeys, localTime, nextArrival, segmentEase, setSeg
 import { findClipAnywhere, trackedClips } from "../../timeline/track.js";
 import CurveEditor from './CurveEditor.jsx';
 import GraphicPanel from './GraphicPanel.jsx';
-import { t, tn } from '../../../i18n/index.js';
+import { t, tn, fileText } from '../../../i18n/index.js';
 import { catalogLabel, catalogName } from '../../../i18n/catalog.js';
 
 const pct = (v) => `${Math.round(v * 100)}%`;
@@ -269,7 +269,7 @@ export default function ClipInspector({ clip, media, project, set, dispatch, tra
           <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{name}</button>
         ))}
       </div>
-      <div className="info">{media?.name}<br />
+      <div className="info"><bdi>{fileText(media?.name)}</bdi><br />
         <span className="dim">{graphic
           ? t('clip.size_graphic_on_timeline', { width: media?.width ?? '', height: media?.height ?? '', length: clipLen(clip).toFixed(2) })
           : isVideo

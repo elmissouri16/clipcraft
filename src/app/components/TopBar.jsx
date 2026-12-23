@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import { ArrowUpFromLine, AudioLines, Check, ChevronDown, CircleAlert, Film, FolderOpen, Home, LayoutTemplate, Loader2, Save, Settings } from 'lucide-react';
 import ContextMenu from "../../components/ui/ContextMenu.jsx";
 import { shortcutHint, withShortcut } from '../keymap.js';
-import { t } from '../../i18n/index.js';
+import { isRTL, t } from '../../i18n/index.js';
 
 // Once a project has a file, its autosave status takes the place of the Save button.
 // Read at render: the tooltips name the shortcuts, which the user can change.
@@ -23,8 +23,8 @@ export default function TopBar({ agentBadge = null, workspaceMode = 'edit', onWo
   const projectName = String(project.name ?? '').trim() || t('home.untitled');
   const states = saveStates(), status = states[saveState] || states.new;
   const toggleProjectMenu = (e) => {
-    const { left, bottom } = e.currentTarget.getBoundingClientRect();
-    setProjectMenu(open => open ? null : { x: left, y: bottom + 6 });
+    const { left, right, bottom } = e.currentTarget.getBoundingClientRect();
+    setProjectMenu(open => open ? null : { x: isRTL() ? right : left, y: bottom + 6 });
   };
   const closeProjectMenu = (reason) => {
     setProjectMenu(null);
@@ -63,7 +63,7 @@ export default function TopBar({ agentBadge = null, workspaceMode = 'edit', onWo
         <div className="export-split top-export">
           <button className="btn btn-export" onClick={onExport}><ArrowUpFromLine size={15} /> {t('topbar.export')}</button>
           <button className="btn btn-export caret" aria-label={t('topbar.more_export_options')} aria-haspopup="menu"
-            onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.right - 220, y: r.bottom + 6 }); }}>
+            onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: isRTL() ? r.left + 220 : r.right - 220, y: r.bottom + 6 }); }}>
             <ChevronDown size={15} />
           </button>
         </div>

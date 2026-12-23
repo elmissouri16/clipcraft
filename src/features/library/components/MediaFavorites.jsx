@@ -4,7 +4,7 @@ import { formatTime, toFileUrl } from "../../../state/store.js";
 import { FavStar, useFavorites } from "../../../app/favorites.jsx";
 import { StockCard } from './StockLibrary.jsx';
 import { onItemDoubleClick } from '../mediaErrors.js';
-import { t } from '../../../i18n/index.js';
+import { t, fileText } from '../../../i18n/index.js';
 
 // Favorite provider results and imported files are available across projects.
 export default function MediaFavorites({ onStockAdd, onAddFile }) {
@@ -43,7 +43,7 @@ export default function MediaFavorites({ onStockAdd, onAddFile }) {
                   ) : <video src={toFileUrl(it.path) + '#t=0.5'} preload="metadata" muted />}
               {e.type === 'video' && it.duration ? <span className="asset-dur">{formatTime(it.duration).slice(0, 5)}</span> : null}
               <FavStar entry={e} className="tile-star" />
-              {e.source === 'file' && <span className="fav-name">{it.name}</span>}
+              {e.source === 'file' && <span className="fav-name">{fileText(it.name)}</span>}
               {busy[e.key] ? (
                 <span className="stock-busy"><Loader2 size={18} className="spin" /> {t('favorites.adding')}</span>
               ) : !e.missing && (

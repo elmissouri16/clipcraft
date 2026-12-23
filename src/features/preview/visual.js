@@ -184,6 +184,7 @@ function shapePath(ctx, type, w, h, round, text) {
       ctx.font = `900 ${Math.round(h)}px Arial, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      ctx.direction = 'ltr'; // a canvas otherwise follows the page, and the picture must not depend on the interface language
       return { text };
     }
     default:

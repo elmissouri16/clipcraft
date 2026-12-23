@@ -4,7 +4,7 @@ import {ArrowRight,ChevronDown,CheckCircle2,AlertCircle,PanelsTopLeft,Puzzle,Set
 import ContextMenu from '../../../components/ui/ContextMenu.jsx';
 import {SettingsGroup} from '../../../app/components/SettingsLayout.jsx';
 import {useExtensionUi,extensionUiError,extensionUiMessage} from '../useExtensionUi.js';
-import {t} from '../../../i18n/index.js';
+import {isRTL,t} from '../../../i18n/index.js';
 import ExtensionActionIcon from './ExtensionActionIcon.jsx';
 import PluginIdentityIcon from './PluginIdentityIcon.jsx';
 const pendingReads=new Set(),pendingWrites=new Set(),draftSavers=new Set();
@@ -55,7 +55,7 @@ function ToolbarPlugins({actions,busy,run,result,error,onManagePlugins,onPluginP
     aria-haspopup="menu" aria-expanded={!!menu} aria-description={failed?title+' · '+message:undefined} data-failed={failed}
     onClick={event=>{
      const rect=event.currentTarget.getBoundingClientRect();
-     setOpen(false);setMenu(menu?null:{x:rect.right-340,y:rect.bottom+6});
+     setOpen(false);setMenu(menu?null:{x:isRTL()?rect.left+340:rect.right-340,y:rect.bottom+6});
     }}>
    <Puzzle size={15} aria-hidden="true"/>{t('plugins.actions_menu')}<ChevronDown size={13} aria-hidden="true"/>
   </button>

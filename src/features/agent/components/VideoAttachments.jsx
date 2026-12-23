@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Film, X } from 'lucide-react';
 import { formatDuration } from '../videoAttachments.js';
-import { t } from '../../../i18n/index.js';
+import { t, fileText } from '../../../i18n/index.js';
 
 function AttachedVideo({ video, onRemove }) {
   const [preview, setPreview] = useState(null);
@@ -13,7 +13,7 @@ function AttachedVideo({ video, onRemove }) {
   return <div className={`pilot-image pilot-video${preview?.error ? ' is-unavailable' : ''}`} title={preview?.error || t('pilot.reference_video_details', { name: video.name, duration: formatDuration(video.duration), width: video.width, height: video.height })}>
     {preview?.url ? <img src={preview.url} alt={video.name} draggable={false} /> : <span className="pilot-image-placeholder"><Film size={18} /></span>}
     <span className="pilot-video-duration"><Film size={10} />{formatDuration(video.duration)}</span>
-    <span className="pilot-image-name">{video.name}</span>
+    <span className="pilot-image-name">{fileText(video.name)}</span>
     {onRemove && <button type="button" className="pilot-image-remove" aria-label={t('pilot.remove_reference_video', { name: video.name })} onClick={() => onRemove(video.id)}><X size={12} /></button>}
     {preview?.error && <span className="pilot-image-missing">{t('pilot.unavailable')}</span>}
   </div>;

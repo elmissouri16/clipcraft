@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Image, ImageOff, Search, X } from 'lucide-react';
 import { toFileUrl } from '../../../state/store.js';
 import { isLibraryPicture } from '../../graphics/graphicImages.js';
-import { t } from '../../../i18n/index.js';
+import { isRTL, t } from '../../../i18n/index.js';
 
 function Thumbnail({ media }) {
   const [failed, setFailed] = useState(0);
@@ -39,7 +39,7 @@ export default function LibraryImagePicker({ media, value, onChange, label }) {
       const below = window.innerHeight - anchor.bottom - 12, above = anchor.top - 12;
       const up = below < 420 && above > below;
       const height = Math.min(420, Math.max(0, up ? above : below));
-      setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)),
+      setPosition({ left: Math.max(8, Math.min(isRTL() ? anchor.right - width : anchor.left, window.innerWidth - width - 8)),
         top: up ? anchor.top - height - 4 : anchor.bottom + 4, width, height });
     };
     place();
@@ -76,7 +76,8 @@ export default function LibraryImagePicker({ media, value, onChange, label }) {
     if (index < 0 || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const columns = options.filter(option => option.offsetTop === options[0].offsetTop).length || 1;
-    const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[event.key];
+    const forward = isRTL() ? -1 : 1;
+    const offset = { ArrowLeft: -forward, ArrowRight: forward, ArrowUp: -columns, ArrowDown: columns }[event.key];
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : Math.max(0, Math.min(options.length - 1, index + offset));
     options[next]?.focus();
   };

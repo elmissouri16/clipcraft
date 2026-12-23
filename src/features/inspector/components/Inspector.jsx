@@ -17,7 +17,7 @@ import AudioFxControls from "../../audio/components/AudioFx.jsx";
 import EnhanceVoice from "../../audio/components/EnhanceVoice.jsx";
 import { isLookPatch, lookAction, lookResetAction, selectedPictures } from "../../effects/look.js";
 import { clipLenTl, clipStartTl } from "../../timeline/track.js";
-import { t, tn } from '../../../i18n/index.js';
+import { t, tn, fileText } from '../../../i18n/index.js';
 import { catalogName, effectLabel } from '../../../i18n/catalog.js';
 
 function Num({ label, value, onChange, step = 0.1, min, max }) {
@@ -469,7 +469,7 @@ export default function Inspector({ extensionInspectorSet,projectEpoch, collapse
         <div className="fields audio-insp" key={clip.id}>
           <div className="insp-card">
             <div className="insp-card-title">{t('inspector.clip_audio')}</div>
-            <div className="info">{media?.name}</div>
+            <div className="info"><bdi>{fileText(media?.name)}</bdi></div>
             {S({ label: t('clip.volume'), value: clip.volume ?? 1, max: 2, fmt: pct, numScale: 100, onChange: (volume) => set({ volume }) })}
             {S({ label: t('inspector.fade_in'), value: clip.fadeIn || 0, max: 5, step: 0.1, fmt: (v) => `${v.toFixed(1)}s`, onChange: (fadeIn) => set({ fadeIn }) })}
             {S({ label: t('inspector.fade_out'), value: clip.fadeOut || 0, max: 5, step: 0.1, fmt: (v) => `${v.toFixed(1)}s`, onChange: (fadeOut) => set({ fadeOut }) })}

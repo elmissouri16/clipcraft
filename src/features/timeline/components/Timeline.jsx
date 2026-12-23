@@ -21,7 +21,7 @@ import ContextMenu from "../../../components/ui/ContextMenu.jsx";
 import { useClockTime } from '../../preview/useClockTime.js';
 import { timelineViewport, intersectsViewport, filmstripTiles, timelineClipBox, boxesIntersect } from '../viewport.js';
 import { stackRows, visibleRowRange } from '../rows.js';
-import { t, tn } from '../../../i18n/index.js';
+import { t, tn, fileText } from '../../../i18n/index.js';
 import { catalogName, effectLabel, filterLabel } from '../../../i18n/catalog.js';
 
 // Agent spotlight and trail on the timeline (App's agentFocus, docs/agents/agent-editing.md): the clips
@@ -1335,7 +1335,7 @@ function Clip({ pps, selection, track, selTrack, clip, start, length, label, ico
       )}
       {clip.slot && !clip.gap && <span className="rep-badge" title={t('timeline.replaceable_people_put_their_own_video_her')}>⇄</span>}
       {!missingMedia && icon}
-      {(!missingMedia || width >= 44) && <bdi>{label}</bdi>}
+      {(!missingMedia || width >= 44) && <bdi>{fileText(label)}</bdi>}
       {tags?.length > 0 && (
         <span className="clip-tags">
           {tags.map((tag) => (
