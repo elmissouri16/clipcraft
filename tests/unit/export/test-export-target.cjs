@@ -46,7 +46,7 @@ try {
   assert.match(main, /exportTargetProblem\(\{[^}]*confirmed: manual\?\.file \|\| null[^}]*user: !owned \}\)/, 'export:run checks every target');
   assert.match(main, /manualExportTargets\.set\(frameDir, \{ file, sender \}\)/, 'export:begin records the dialog path and its owner');
   assert.doesNotMatch(main, /if \(owned && fs\.existsSync\(target\.file\) && project\.media\.some/, 'the source check is no longer limited to assistant exports');
-  for (const lang of ['en', 'fr', 'es']) {
+  for (const lang of ['en', 'fr', 'es', 'ar']) {
     const dict = JSON.parse(fs.readFileSync(path.join(__dirname, `../../../shared/i18n/${lang}.json`), 'utf8'));
     for (const key of ['main.export_target_exists', 'main.export_target_is_source']) assert.ok(dict[key]?.includes('{name}'), `${lang} ${key}`);
   }

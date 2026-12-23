@@ -233,7 +233,7 @@ function getPublic() {
   };
 }
 
-// UI language: 'system' (follow the OS), 'en', 'fr' or 'es' (electron/system/i18n.cjs). Applies after a restart.
+// UI language: 'system' (follow the OS), 'en', 'fr', 'es' or 'ar' (electron/system/i18n.cjs). Applies after a restart.
 const { LANGUAGE_IDS, t } = require('./i18n.cjs');
 function getLanguagePreference() { const v = read().language; return LANGUAGE_IDS.includes(v) ? v : 'system'; }
 function setLanguagePreference(value) {

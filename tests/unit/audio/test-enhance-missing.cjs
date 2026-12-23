@@ -36,6 +36,6 @@ try {
   assert.deepEqual(enhancedInputs(b), [b.enhance.path]);
   const ui = fs.readFileSync(path.join(root, 'src/features/audio/components/EnhanceVoice.jsx'), 'utf8');
   assert.match(ui, /e\?\.missing && !e\.path[\s\S]*enhance\.the_enhanced_sound_is_missing[\s\S]*enhance\.enhance_again/, 'the section tells the user and offers a new render');
-  for (const lang of ['en', 'fr', 'es']) assert.ok(JSON.parse(fs.readFileSync(path.join(root, `shared/i18n/${lang}.json`), 'utf8'))['enhance.the_enhanced_sound_is_missing'], lang);
+  for (const lang of ['en', 'fr', 'es', 'ar']) assert.ok(JSON.parse(fs.readFileSync(path.join(root, `shared/i18n/${lang}.json`), 'utf8'))['enhance.the_enhanced_sound_is_missing'], lang);
   console.log('missing Voice Enhancer renders: cleared and flagged on open, found again when moved into the cache');
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }

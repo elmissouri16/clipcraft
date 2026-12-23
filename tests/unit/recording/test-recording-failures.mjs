@@ -48,7 +48,7 @@ const voice = readFileSync(new URL('../../../src/features/recording/useRecorder.
 assert.match(voice, /try \{\s*const buf = await new Blob\(chunks\)\.arrayBuffer\(\);[\s\S]*\} catch \(e\) \{\s*setError\(t\('record\.could_not_save_voiceover'/);
 const main = readFileSync(new URL('../../../electron/main.cjs', import.meta.url), 'utf8');
 assert.match(main, /await toM4a\(webm, m4a\);\s*\} catch \(e\) \{[\s\S]*main\.recording_was_empty[\s\S]*main\.original_was_kept/);
-for (const lang of ['en', 'fr', 'es']) {
+for (const lang of ['en', 'fr', 'es', 'ar']) {
   const dict = JSON.parse(readFileSync(new URL(`../../../shared/i18n/${lang}.json`, import.meta.url), 'utf8'));
   for (const key of ['record.part_of_recording_not_saved', 'record.could_not_save_voiceover', 'main.recording_was_empty']) assert.ok(dict[key], `${lang} ${key}`);
 }

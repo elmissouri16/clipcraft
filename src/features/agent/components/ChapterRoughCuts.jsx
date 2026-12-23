@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
 import { activityTime } from '../toolActivity.js';
 import { ToolOutput } from './ToolVisuals.jsx';
-import { t } from '../../../i18n/index.js';
+import { formatNumber, t } from '../../../i18n/index.js';
 
 function RoughCutBeats({ beats, timing }) {
   return <details className="rough-cut-beats">
@@ -19,7 +19,7 @@ function RoughCutBeats({ beats, timing }) {
         })}</div>}
         {row.payoff_sec !== undefined ? <div className="rough-cut-beat-timing">{t('plan.payoff_timing', {
           time: row.payoff_sec.toFixed(2), target: (row.payoff_target_sec ?? row.cue_sec).toFixed(2),
-          delta: new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, signDisplay: 'exceptZero' }).format(row.payoff_offset_sec),
+          delta: formatNumber(row.payoff_offset_sec, { maximumFractionDigits: 2, signDisplay: 'exceptZero' }),
         })}</div> : row.payoff_target_sec !== undefined && <div className="rough-cut-beat-timing">{t('plan.payoff_unmapped')}</div>}
         {row.payoff_review && <div className="rough-cut-beat-timing" dir="auto">{t(row.payoff_review.visible ? 'plan.payoff_seen' : 'plan.payoff_unseen', {
           time: row.payoff_review.time_sec.toFixed(2),
