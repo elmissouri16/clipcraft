@@ -609,8 +609,8 @@
   "app.media_on_locked_layer": "«{name}» se usa en un clip de la capa bloqueada «{layer}».\nDesbloquea esa capa para quitarlo.",
   "app.media_removal_timing_refused": "No se pudo quitar este medio sin alterar la sincronización de los clips. Revisa los clips vinculados y las capas que se desplazan con la pista principal.",
   "app.media_used_by_clips": {
-    "one": "«{name}» se usa en {count} clip de la línea de tiempo.\n¿Quitarlo junto con ese clip? (Ctrl+Z lo deshace)",
-    "other": "«{name}» se usa en {count} clips de la línea de tiempo.\n¿Quitarlo junto con esos clips? (Ctrl+Z lo deshace)"
+    "one": "«{name}» se usa en {count} clip de la línea de tiempo.\n¿Quitarlo junto con ese clip? Puedes deshacerlo con {keys}.",
+    "other": "«{name}» se usa en {count} clips de la línea de tiempo.\n¿Quitarlo junto con esos clips? Puedes deshacerlo con {keys}."
   },
   "app.mirror": "Reflejar",
   "app.mirror_on": "Reflejar (activado)",
@@ -2237,7 +2237,7 @@
   "key-nav.remove_label_keyframe": "Quitar fotograma clave de {label}",
   "keymap.back_1_second": "Retroceder 1 segundo",
   "keymap.copy": "Copiar",
-  "keymap.ctrl_mouse_wheel": "Ctrl + rueda del ratón",
+  "keymap.ctrl_mouse_wheel": "{key} + rueda del ratón",
   "keymap.cut": "Cortar",
   "keymap.delete": "Eliminar",
   "keymap.delete_left_of_playhead": "Eliminar a la izquierda del cabezal",
@@ -3604,11 +3604,11 @@
   "topbar.audio_only_m4a": "Solo audio (M4A)",
   "topbar.audio_only_mp3": "Solo audio (MP3)",
   "topbar.audio_only_wav": "Solo audio (WAV)",
-  "topbar.every_change_is_saved_automatically": "Cada cambio se guarda automáticamente en el archivo del proyecto. Ctrl+Alt+S: guardar como",
+  "topbar.every_change_is_saved_automatically": "Cada cambio se guarda automáticamente en el archivo del proyecto",
   "topbar.export": "Exportar",
   "topbar.more_export_options": "Más opciones de exportación",
   "topbar.not_saved": "Sin guardar",
-  "topbar.not_saved_yet_click_save_once": "Aún sin guardar: haz clic en Guardar (Ctrl+S) una vez y después cada cambio se guardará automáticamente",
+  "topbar.not_saved_yet_click_save_once": "Aún sin guardar: haz clic en Guardar una vez y después cada cambio se guardará automáticamente",
   "topbar.open_project": "Abrir proyecto…",
   "topbar.project_menu": "Menú del proyecto",
   "topbar.project_name": "Nombre del proyecto",

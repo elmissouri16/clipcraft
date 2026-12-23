@@ -1,7 +1,7 @@
 // Keyboard shortcut keymap: key-press combos, defaults, remapping, conflicts and lookup.
 // Usage: node tests/unit/editor/test-keymap.mjs
 import assert from 'node:assert/strict';
-import { SHORTCUT_ACTIONS, comboFromEvent, validCombo, resolveKeymap, overridesFor, assignCombo, actionFor, setActiveKeymap, comboParts, shortcutHint } from '../../../src/app/keymap.js';
+import { SHORTCUT_ACTIONS, comboFromEvent, validCombo, resolveKeymap, overridesFor, assignCombo, actionFor, setActiveKeymap, comboParts, comboText, shortcutHint } from '../../../src/app/keymap.js';
 
 const ev = (key, mods = {}, code = '') => ({ key, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
 // Combos from key presses.
@@ -45,6 +45,16 @@ assert.equal(actionFor(ev('k')), 'split'); assert.equal(actionFor(ev('s')), null
 assert.equal(actionFor(ev('g')), 'fullscreen'); assert.equal(actionFor(ev('f')), null);
 setActiveKeymap({});
 
-assert.deepEqual(comboParts('Shift+ArrowLeft'), ['Shift', '←']);
 assert.ok(SHORTCUT_ACTIONS.every(a => a.label && a.group && a.keys.every(validCombo)));
+
+// A Mac shows its own symbols in menu order; other systems keep the key names.
+const platform = (value) => Object.defineProperty(globalThis, 'navigator', { value: { platform: value }, configurable: true });
+platform('MacIntel');
+assert.equal(comboText('Ctrl+Z'), '⌘Z'); assert.equal(comboText('Ctrl+Shift+Z'), '⇧⌘Z'); assert.equal(comboText('Ctrl+Alt+S'), '⌥⌘S');
+assert.equal(comboText('Ctrl++'), '⌘+'); assert.deepEqual(comboParts('Shift+ArrowLeft'), ['⇧', '←']);
+assert.equal(shortcutHint('delete'), '⌫ / ⌦', 'the key every Mac has comes first');
+assert.equal(shortcutHint('redo'), '⌘Y / ⇧⌘Z');
+platform('Win32');
+assert.deepEqual(comboParts('Shift+ArrowLeft'), ['Shift', '←']);
+assert.equal(comboText('Ctrl+Shift+Z'), 'Ctrl+Shift+Z'); assert.equal(shortcutHint('delete'), 'Del / Backspace');
 console.log('keymap ok: combos, defaults, overrides, conflicts, active lookup');

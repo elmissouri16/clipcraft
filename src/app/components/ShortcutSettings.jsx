@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Plus, RotateCcw, X } from 'lucide-react';
-import { shortcutActions, subscribeShortcuts, SHORTCUT_GROUPS, FIXED_GESTURES, resolveKeymap, overridesFor, assignCombo, comboFromEvent, comboParts, setActiveKeymap } from '../keymap.js';
+import { shortcutActions, subscribeShortcuts, SHORTCUT_GROUPS, FIXED_GESTURES, resolveKeymap, overridesFor, assignCombo, comboFromEvent, comboParts, comboText, setActiveKeymap } from '../keymap.js';
 import { t } from '../../i18n/index.js';
 
 const Combo = ({ combo }) => <span className="shortcut-combo">{comboParts(combo).map((part, i) => <kbd key={i}>{part}</kbd>)}</span>;
@@ -31,7 +31,7 @@ export default function ShortcutSettings({ saved, onSaved }) {
     if (combo === 'Escape') { setRecording(null); return; }
     const { map: next, movedFrom } = assignCombo(map, id, combo);
     setRecording(null);
-    commit(next, movedFrom ? t('shortcuts.combo_moved_from_action_to_action', { combo, from: label(movedFrom), to: label(id) }) : '');
+    commit(next, movedFrom ? t('shortcuts.combo_moved_from_action_to_action', { combo: comboText(combo), from: label(movedFrom), to: label(id) }) : '');
   };
   const defaults = resolveKeymap({},actions);
   const changed = id => JSON.stringify(map[id]) !== JSON.stringify(defaults[id]);
@@ -51,7 +51,7 @@ export default function ShortcutSettings({ saved, onSaved }) {
                 {map[a.id].map(combo => (
                   <span key={combo} className="shortcut-key">
                     <Combo combo={combo} />
-                    <button type="button" className="shortcut-remove" aria-label={t('shortcuts.remove_combo_from_action', { combo, action: a.label })} title={t('home.remove')}
+                    <button type="button" className="shortcut-remove" aria-label={t('shortcuts.remove_combo_from_action', { combo: comboText(combo), action: a.label })} title={t('home.remove')}
                       onClick={() => commit({ ...map, [a.id]: map[a.id].filter(c => c !== combo) })}><X size={11} /></button>
                   </span>
                 ))}
@@ -64,7 +64,7 @@ export default function ShortcutSettings({ saved, onSaved }) {
                   </button>
                 )}
                 {changed(a.id) && (
-                  <button type="button" className="icon-btn sm shortcut-reset" aria-label={t('shortcuts.reset_action_to_default', { action: a.label })} title={defaults[a.id].length ? t('shortcuts.default_keys', { keys: defaults[a.id].join(', ') }) : t('shortcuts.default_none')}
+                  <button type="button" className="icon-btn sm shortcut-reset" aria-label={t('shortcuts.reset_action_to_default', { action: a.label })} title={defaults[a.id].length ? t('shortcuts.default_keys', { keys: defaults[a.id].map(comboText).join(', ') }) : t('shortcuts.default_none')}
                     onClick={() => commit(assignAll(map, a.id, defaults[a.id]),'',{ids:[a.id]})}><RotateCcw size={12} /></button>
                 )}
               </div>

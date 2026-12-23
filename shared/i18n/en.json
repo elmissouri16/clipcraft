@@ -609,8 +609,8 @@
   "app.media_on_locked_layer": "\"{name}\" is used by a clip on the locked layer \"{layer}\".\nUnlock that layer to remove it.",
   "app.media_removal_timing_refused": "This media could not be removed without disrupting clip timing. Check linked clips and layers set to ripple with Main.",
   "app.media_used_by_clips": {
-    "one": "\"{name}\" is used by {count} clip on the timeline.\nRemove it and that clip? (Ctrl+Z undoes it)",
-    "other": "\"{name}\" is used by {count} clips on the timeline.\nRemove it and those clips? (Ctrl+Z undoes it)"
+    "one": "\"{name}\" is used by {count} clip on the timeline.\nRemove it and that clip? You can undo this with {keys}.",
+    "other": "\"{name}\" is used by {count} clips on the timeline.\nRemove it and those clips? You can undo this with {keys}."
   },
   "app.mirror": "Mirror",
   "app.mirror_on": "Mirror (on)",
@@ -2237,7 +2237,7 @@
   "key-nav.remove_label_keyframe": "Remove {label} keyframe",
   "keymap.back_1_second": "Back 1 second",
   "keymap.copy": "Copy",
-  "keymap.ctrl_mouse_wheel": "Ctrl + mouse wheel",
+  "keymap.ctrl_mouse_wheel": "{key} + mouse wheel",
   "keymap.cut": "Cut",
   "keymap.delete": "Delete",
   "keymap.delete_left_of_playhead": "Delete left of playhead",
@@ -3604,11 +3604,11 @@
   "topbar.audio_only_m4a": "Audio only (M4A)",
   "topbar.audio_only_mp3": "Audio only (MP3)",
   "topbar.audio_only_wav": "Audio only (WAV)",
-  "topbar.every_change_is_saved_automatically": "Every change is saved automatically to the project file. Ctrl+Alt+S: save as",
+  "topbar.every_change_is_saved_automatically": "Every change is saved automatically to the project file",
   "topbar.export": "Export",
   "topbar.more_export_options": "More export options",
   "topbar.not_saved": "Not saved",
-  "topbar.not_saved_yet_click_save_once": "Not saved yet: click Save (Ctrl+S) once, then every change is saved automatically",
+  "topbar.not_saved_yet_click_save_once": "Not saved yet: click Save once, then every change is saved automatically",
   "topbar.open_project": "Open project…",
   "topbar.project_menu": "Project menu",
   "topbar.project_name": "Project name",

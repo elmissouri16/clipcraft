@@ -966,7 +966,7 @@ export default function App() {
     const prepared = prepareProjectAction(p, { type: 'removeMedia', id });
     if (prepared.project === p) { showAlert(t('app.media_removal_timing_refused')); return; }
     const used = [p.videoClips, p.overlayClips || [], p.audioClips, p.customClips || []].reduce((n, list) => n + list.filter((c) => c.mediaId === id).length, 0);
-    if (used && !askConfirm(tn('app.media_used_by_clips', used, { name: m.name }), t('home.remove'))) return;
+    if (used && !askConfirm(tn('app.media_used_by_clips', used, { name: m.name, keys: shortcutHint('undo').split(' / ')[0] || t('keymap.undo') }), t('home.remove'))) return;
     finishTimelineTrim.current?.();
     dispatch(prepared.action);
   };

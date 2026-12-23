@@ -40,10 +40,12 @@ export const SHORTCUT_ACTIONS = [
 ];
 // Shortcuts that also work while typing in a field.
 export const WORKS_IN_FIELDS = new Set(['save', 'saveAs']);
-// Mouse gestures shown for reference; they are not remappable.
-export const FIXED_GESTURES = [{ label: t('keymap.zoom_the_timeline'), keys: t('keymap.ctrl_mouse_wheel') }];
-
 const isMac = () => typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent || '');
+// The key held for "Ctrl" gestures, as this computer's keyboard names it.
+export const mainModifier = () => (isMac() ? '⌘' : 'Ctrl');
+// Mouse gestures shown for reference; they are not remappable.
+export const FIXED_GESTURES = [{ label: t('keymap.zoom_the_timeline'), keys: t('keymap.ctrl_mouse_wheel', { key: mainModifier() }) }];
+
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'Fn', 'OS']);
 const NAMED = { ' ': 'Space', Spacebar: 'Space', Esc: 'Escape', Del: 'Delete', Left: 'ArrowLeft', Right: 'ArrowRight', Up: 'ArrowUp', Down: 'ArrowDown' };
 
@@ -138,16 +140,26 @@ export function actionFor(e, map = active) {
   return null;
 }
 
-// Display form: "Ctrl+Shift+S" → ["Ctrl", "Shift", "S"], with arrow glyphs.
+// Display form: "Ctrl+Shift+S" → ["Ctrl", "Shift", "S"], with arrow glyphs. A Mac shows its own key
+// symbols in the order its menus use: ["⇧", "⌘", "S"].
 const GLYPH = { ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓' };
-export const comboParts = combo => (combo === '+' ? ['+'] : combo.endsWith('++') ? [...combo.slice(0, -2).split('+'), '+'] : combo.split('+'))
-  .map(part => part === 'Ctrl' && isMac() ? '⌘' : GLYPH[part] || part);
+const MAC_GLYPH = { Alt: '⌥', Shift: '⇧', Ctrl: '⌘', Backspace: '⌫', Delete: '⌦' };
+const MAC_ORDER = ['Alt', 'Shift', 'Ctrl'];
+export const comboParts = combo => {
+  const parts = combo === '+' ? ['+'] : combo.endsWith('++') ? [...combo.slice(0, -2).split('+'), '+'] : combo.split('+');
+  if (!isMac()) return parts.map(part => GLYPH[part] || part);
+  const key = parts.pop();
+  return [...MAC_ORDER.filter(part => parts.includes(part)), key].map(part => MAC_GLYPH[part] || GLYPH[part] || part);
+};
 
 // Tooltip text with the current keys: label("Split at playhead", "split") →
 // "Split at playhead (S / Ctrl+B)". Unbound actions show the plain label.
 const FRIENDLY = { Delete: 'Del', Escape: 'Esc' };
+export const comboText = combo => comboParts(combo).map(p => FRIENDLY[p] || p).join(isMac() ? '' : '+');
 export function shortcutHint(id, map = active) {
   const combos = (map[id] || []).slice(0, 2);
-  return combos.map(c => comboParts(c).map(p => FRIENDLY[p] || p).join('+').replace('⌘+', '⌘')).join(' / ');
+  // The key marked "delete" on a Mac keyboard is Backspace; most have no forward delete, so it comes second.
+  if (isMac() && combos[0] === 'Delete' && combos[1] === 'Backspace') combos.reverse();
+  return combos.map(comboText).join(' / ');
 }
 export const withShortcut = (text, id, map = active) => { const hint = shortcutHint(id, map); return hint ? t('keymap.label_with_keys', { label: text, keys: hint }) : text; };

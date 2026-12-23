@@ -3,16 +3,17 @@ import {ExtensionActions,useExtensionMenu} from '../../features/plugins/componen
 import { useRef, useState } from 'react';
 import { ArrowUpFromLine, AudioLines, Check, ChevronDown, CircleAlert, Film, FolderOpen, Home, LayoutTemplate, Loader2, Save, Settings } from 'lucide-react';
 import ContextMenu from "../../components/ui/ContextMenu.jsx";
-import { shortcutHint } from '../keymap.js';
+import { shortcutHint, withShortcut } from '../keymap.js';
 import { t } from '../../i18n/index.js';
 
 // Once a project has a file, its autosave status takes the place of the Save button.
-const SAVE_STATES = {
-  new: ['', t('topbar.not_saved_yet_click_save_once')],
+// Read at render: the tooltips name the shortcuts, which the user can change.
+const saveStates = () => ({
+  new: ['', withShortcut(t('topbar.not_saved_yet_click_save_once'), 'save')],
   saving: [t('topbar.saving'), t('topbar.saving_to_the_project_file')],
-  saved: [t('topbar.saved'), t('topbar.every_change_is_saved_automatically')],
+  saved: [t('topbar.saved'), `${t('topbar.every_change_is_saved_automatically')}\n${withShortcut(t('keymap.save_as'), 'saveAs')}`],
   error: [t('topbar.not_saved'), t('topbar.the_project_file_could_not_be_written')],
-};
+});
 
 export default function TopBar({ agentBadge = null, workspaceMode = 'edit', onWorkspaceModeChange, project, onOpen, onSave, onSaveTemplate, saveState = 'new', onExport, onExportAudio, onSettings, onHome, onPluginPanels,onManagePlugins,onExtensionError }) {
   const extensionProjectItems=useExtensionMenu('menu.project',{},onExtensionError);
@@ -20,7 +21,7 @@ export default function TopBar({ agentBadge = null, workspaceMode = 'edit', onWo
   const [projectMenu, setProjectMenu] = useState(null);
   const projectButton = useRef(null);
   const projectName = String(project.name ?? '').trim() || t('home.untitled');
-  const status = SAVE_STATES[saveState] || SAVE_STATES.new;
+  const states = saveStates(), status = states[saveState] || states.new;
   const toggleProjectMenu = (e) => {
     const { left, bottom } = e.currentTarget.getBoundingClientRect();
     setProjectMenu(open => open ? null : { x: left, y: bottom + 6 });

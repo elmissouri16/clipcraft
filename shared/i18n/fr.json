@@ -609,8 +609,8 @@
   "app.media_on_locked_layer": "« {name} » est utilisé par un clip du calque verrouillé « {layer} ».\nDéverrouillez ce calque pour le supprimer.",
   "app.media_removal_timing_refused": "Impossible de retirer ce média sans modifier la synchronisation des clips. Vérifiez les clips liés et les calques qui suivent la piste principale.",
   "app.media_used_by_clips": {
-    "one": "« {name} » est utilisé par {count} clip de la timeline.\nLe supprimer avec ce clip ? (Ctrl+Z annule)",
-    "other": "« {name} » est utilisé par {count} clips de la timeline.\nLe supprimer avec ces clips ? (Ctrl+Z annule)"
+    "one": "« {name} » est utilisé par {count} clip de la timeline.\nLe supprimer avec ce clip ? Vous pourrez annuler avec {keys}.",
+    "other": "« {name} » est utilisé par {count} clips de la timeline.\nLe supprimer avec ces clips ? Vous pourrez annuler avec {keys}."
   },
   "app.mirror": "Miroir",
   "app.mirror_on": "Miroir (activé)",
@@ -2237,7 +2237,7 @@
   "key-nav.remove_label_keyframe": "Supprimer l’image clé {label}",
   "keymap.back_1_second": "Reculer d’une seconde",
   "keymap.copy": "Copier",
-  "keymap.ctrl_mouse_wheel": "Ctrl + molette de la souris",
+  "keymap.ctrl_mouse_wheel": "{key} + molette de la souris",
   "keymap.cut": "Couper",
   "keymap.delete": "Supprimer",
   "keymap.delete_left_of_playhead": "Supprimer à gauche de la tête de lecture",
@@ -3604,11 +3604,11 @@
   "topbar.audio_only_m4a": "Audio seul (M4A)",
   "topbar.audio_only_mp3": "Audio seul (MP3)",
   "topbar.audio_only_wav": "Audio seul (WAV)",
-  "topbar.every_change_is_saved_automatically": "Chaque modification est enregistrée automatiquement dans le fichier du projet. Ctrl+Alt+S : enregistrer sous",
+  "topbar.every_change_is_saved_automatically": "Chaque modification est enregistrée automatiquement dans le fichier du projet",
   "topbar.export": "Exporter",
   "topbar.more_export_options": "Plus d’options d’exportation",
   "topbar.not_saved": "Non enregistré",
-  "topbar.not_saved_yet_click_save_once": "Pas encore enregistré : cliquez une fois sur Enregistrer (Ctrl+S), ensuite chaque modification est enregistrée automatiquement",
+  "topbar.not_saved_yet_click_save_once": "Pas encore enregistré : cliquez une fois sur Enregistrer, ensuite chaque modification est enregistrée automatiquement",
   "topbar.open_project": "Ouvrir un projet…",
   "topbar.project_menu": "Menu du projet",
   "topbar.project_name": "Nom du projet",
