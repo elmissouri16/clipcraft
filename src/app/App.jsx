@@ -1925,6 +1925,11 @@ export default function App() {
 
   // Saves to the project's file (asks where the first time, or always with saveAs). Returns true once saved.
   const manualSavePending=useRef(false);
+  // An extension that fails while preparing a save or close is named, and the user decides.
+  // CraftAI and extensions that ask for a save get the failure as an error instead.
+  const askWithoutExtension = kind => ({ name, reason }) => askConfirm(
+    t(kind === 'save' ? 'plugins.save_step_failed' : 'plugins.close_step_failed', { name, reason: extensionUiError(reason) }),
+    t(kind === 'save' ? 'plugins.save_without_it' : 'plugins.close_without_it'));
   const save = async (saveAs = false, guard = async()=>{},reportError,authorizeCommit) => {
     if(manualSavePending.current)return false;manualSavePending.current=true;
     try{
@@ -1937,7 +1942,7 @@ export default function App() {
     if(!target)return false;if(target.error)throw Error(target.error);
     if(loadVersionRef.current!==epoch||autosave.current!==a)return false;
     await guard();
-    p=await extensionHost.before('save',{source:projectRef.current,destination:{path:target,saveAs},authorizeCommit});await guard(p);
+    p=await extensionHost.before('save',{source:projectRef.current,destination:{path:target,saveAs},authorizeCommit,...(authorizeCommit?{}:{onFailure:askWithoutExtension('save')})});await guard(p);
     clearTimeout(a.fileTimer);a.fileTimer = null;
     const { doc, chat } = await serializeProjectParts(p);
     await a.writing?.catch(() => {});
@@ -1977,7 +1982,7 @@ export default function App() {
     try{
       setPlaying(false);await graphicEdits.flush();const open=screenRef.current==='editor',epoch=loadVersionRef.current,source=projectRef.current,previousFile=autosave.current.file;
       const transition={reason,...(path?{path}:previousFile&&['home','quit'].includes(reason)?{path:previousFile}:{})};
-      const prepared=open?await extensionHost.before('close',{source,transition,allowAgent,agentToken:allowAgent?historyRef.current.agentEdit?.token:undefined,authorizeCommit}):null;
+      const prepared=open?await extensionHost.before('close',{source,transition,allowAgent,agentToken:allowAgent?historyRef.current.agentEdit?.token:undefined,authorizeCommit,...(allowAgent||authorizeCommit?{}:{onFailure:askWithoutExtension('close')})}):null;
       const base=projectRef.current;if(open&&!samePreparationDocument(prepared,base))throw Error('Prepared close target changed');
       const check=()=>{if(loadVersionRef.current!==epoch||screenRef.current!==(open?'editor':'home')||!samePreparationDocument(base,projectRef.current)||historyRef.current.gestureStart||exportRunning.current)throw Error('Project changed during document transition');};
       check();const written=open?await flushAutosave(true):true;check();if(open&&(!written||autosave.current.slotDocDirty))throw Error('Current project could not be preserved; project switch refused');if(guard)await guard(written,prepared);check();
@@ -2359,7 +2364,7 @@ export default function App() {
     let preparationFailed=false;
     if(screenRef.current==='editor'){
       await graphicEdits.flush();const source=projectRef.current;
-      const prepared=await extensionHost.before('close',{source,transition:{reason:'quit',...(autosave.current.file?{path:autosave.current.file}:{})}});
+      const prepared=await extensionHost.before('close',{source,transition:{reason:'quit',...(autosave.current.file?{path:autosave.current.file}:{})},onFailure:askWithoutExtension('close')});
       if(!samePreparationDocument(prepared,projectRef.current))throw Error('Prepared close target changed');
       if(prepared!==source)preparationFailed=!(await flushAutosave(true))||autosave.current.slotDocDirty;
     }

@@ -26,6 +26,7 @@ class ExtensionHooks {
   const doc=input.document;if(!doc||typeof doc.documentId!=='string'||doc.documentId.length>100||doc.name!==undefined&&(typeof doc.name!=='string'||doc.name.length>1000)||!['width','height','fps','duration_sec'].every(key=>Number.isFinite(doc[key])&&doc[key]>=0&&doc[key]<=1e9))throw Error('Invalid preparation document');
   const destination=input.destination;if(destination!==undefined&&(!destination||typeof destination.path!=='string'||!path.isAbsolute(destination.path)||destination.path.length>32768||destination.path.includes('\0')||Object.keys(destination).some(key=>!['path','saveAs','review'].includes(key))||['saveAs','review'].some(key=>destination[key]!==undefined&&typeof destination[key]!=='boolean')))throw Error('Invalid preparation destination');
   const transition=input.transition;if(transition!==undefined&&(!transition||typeof transition!=='object'||Array.isArray(transition)||Object.keys(transition).some(key=>!['reason','path'].includes(key))||!['create','open','home','quit','restore','import'].includes(transition.reason)||transition.path!==undefined&&(typeof transition.path!=='string'||!path.isAbsolute(transition.path)||transition.path.length>32768||transition.path.includes('\0'))))throw Error('Invalid document transition');
+  const skip=new Set(Array.isArray(input.skip)?input.skip.filter(key=>typeof key==='string').slice(0,128):[]);
   if([...this.records.values(),...this.finishing.values()].some(op=>op.owner===owner))throw Error('Another save/export preparation is in progress');
   const op={id:input.id,owner,kind:input.kind,document:doc,destination,transition,observer:OBSERVERS.has(input.kind),jobs:new Set(),controller:new AbortController(),state:'running',error:null,writes:0};
   op.closed=()=>{this.abort(op,Error('Editor closed during preparation'),true).catch(()=>{});};for(const event of ['destroyed','render-process-gone','did-navigate'])owner.on(event,op.closed);
@@ -35,19 +36,25 @@ class ExtensionHooks {
    for(const [index,name] of NAMES[op.kind].entries()){
     const phase=op.observer?'observe':index===0?'validate':'prepare',ref=this.grant(op,phase);
     try{
-     await this.runtime.activate('hook:'+name,{operation:ref});this.assert(op);
+     await this.runtime.activate('hook:'+name,{operation:ref,skip});this.assert(op);
      for(const job of orderedHooks(this.runtime,name)){
+      if(skip.has(job.key))continue;
       if(++op.callbacks>128)throw Error('Too many save/export hooks');this.join(ref,job);
       const hookInstance=job.hookInstances?.get(name);(op.hooks??=[]).push({job,name,instance:hookInstance});
       const document=this.describe?await this.describe(op,job,ref):op.document;this.assert(op);op.document=document;
-      op.currentObserver=op.observer?job:null;
+      op.currentObserver=op.observer?job:null;op.current=job;
       const result=await this.runtime.request(job,{type:'invoke',kind:'hook',name,hookInstance,operation:ref,input:{operationId:op.id,kind:op.kind,phase,document,...(destination?{destination}:{}),...(transition?{transition}:{})}},job.hookOptions?.get(name)??30000,null,op.controller.signal);this.assert(op);
-      if(result!==undefined&&result!==null){if(typeof result!=='object'||Array.isArray(result)||Object.keys(result).some(key=>key!=='cancel')||result.cancel!==undefined&&(typeof result.cancel!=='string'||!result.cancel.trim()||result.cancel.length>1000))throw Error('Hooks return nothing or a plain {cancel: reason} result');if(result.cancel)throw Error(result.cancel);}
+      if(result!==undefined&&result!==null){if(typeof result!=='object'||Array.isArray(result)||Object.keys(result).some(key=>key!=='cancel')||result.cancel!==undefined&&(typeof result.cancel!=='string'||!result.cancel.trim()||result.cancel.length>1000))throw Error('Hooks return nothing or a plain {cancel: reason} result');if(result.cancel)throw Object.assign(Error(result.cancel),{refused:true});}
+      op.current=null;
      }
     }finally{this.grants.delete(ref.grant);}
    }
    this.assert(op);op.state='prepared';return {id:op.id,participants:op.jobs.size,readOnly:op.observer,extensionIds:[...new Set([...op.jobs].map(job=>job.manifest.id))]};
-  }catch(error){if(op.observer&&op.currentObserver)this.runtime.log?.(op.currentObserver,'Document lifecycle observer failed: '+error.message,'error');await this.abort(op,error);throw error;}
+  }catch(error){
+   // Say which extension is responsible: the user cannot act on "x is undefined" while saving.
+   const extension=op.current?{key:op.current.key,id:op.current.manifest.id,name:op.current.manifest.name||op.current.manifest.id}:error.extension;
+   if(extension&&error.name!=='AbortError'){const reason=String(error.message||error);error=Object.assign(Error(extension.name+': '+reason),{extension,reason,refused:error.refused===true});}
+   if(op.observer&&op.currentObserver)this.runtime.log?.(op.currentObserver,'Document lifecycle observer failed: '+error.message,'error');await this.abort(op,error);throw error;}
  }
  record(owner,id){const op=this.records.get(id);if(!op||op.owner!==owner)throw Error('Preparation is no longer available');this.assert(op);return op;}
  acquire(owner,id){

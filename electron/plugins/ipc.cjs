@@ -206,7 +206,12 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
   handle('extensionCommitAcquire',(key,generation,execution,jobOperation,inspector,requestId)=>{const job=extensions.active.get(key),authorized=()=>extensionAuthorized(key,generation,execution,jobOperation,requestId)&&(inspector===undefined||extensions.ui.verifyInspector(job,inspector));if(!authorized())throw Error('Extension editor request stopped');return commits.acquire(getWindow().webContents,[job],authorized);});
   handle('extensionCommitFinish',async(id,applied)=>{const owner=getWindow().webContents;try{await operations.finish(owner,id,applied===true);}finally{commits.finish(owner,id);}return true;});
   ipcMain.on('plugins:extensionCommitApply',(event,id)=>{let allowed=false;try{const owner=getWindow()?.webContents;if(owner&&event.sender===owner&&event.senderFrame===owner.mainFrame&&commits.apply(owner,id)){operations.claimed(owner,id);allowed=true;}}catch{}event.returnValue=allowed;});
-  handle('extensionOperationBegin',input=>operations.begin(getWindow().webContents,input));
+  // A failing extension is an answer, not only an error: the editor names it and may go on without it.
+  // An extension that refuses on purpose ({cancel}) is not offered to be skipped.
+  handle('extensionOperationBegin',async input=>{
+    try{return await operations.begin(getWindow().webContents,input);}
+    catch(error){if(!error.extension||error.refused||!['save','close'].includes(input.kind))throw error;return {failure:{key:error.extension.key,name:error.extension.name,reason:error.reason.slice(0,500)}};}
+  });
   handle('extensionOperationCommit',id=>operations.acquire(getWindow().webContents,id));
   handle('extensionOperationComplete',id=>operations.completeEmpty(getWindow().webContents,id));
   handle('extensionOperationCancel',id=>operations.cancel(getWindow().webContents,id));
@@ -256,7 +261,12 @@ function registerPlugins({ipcMain,app,dialog,getWindow,root,examplesDirectory,bu
     if(res.canceled) return null;
     return changeCatalog(()=>manager.install(res.filePaths[0],folder));
   });
-  handle('enable',(key,enabled)=>manager.setEnabled(key,enabled));
+  handle('enable',async(key,enabled)=>{
+    const rows=await manager.setEnabled(key,enabled);
+    // Turning an extension on again is a fresh start, also after it crashed or was stopped.
+    if(enabled)extensions.suspended.delete(key);
+    return rows;
+  });
   handle('remove',key=>manager.remove(key));
   return manager;
 }

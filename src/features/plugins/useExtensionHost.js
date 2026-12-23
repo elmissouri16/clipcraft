@@ -30,7 +30,7 @@ export function useExtensionHost(options){
  useEffect(()=>window.api.onExtensionExportCanceled?.(({id})=>{const controller=renders.current.get(id);if(controller)controller.abort();else{canceledRenders.current.add(id);if(canceledRenders.current.size>32)canceledRenders.current.delete(canceledRenders.current.values().next().value);}}),[]);
  const cancelBefore=useCallback(id=>{const stage=stages.current.get(id);if(stage){stage.controller.abort();window.api.pluginsExtensionOperationCancel(id).catch(()=>{});}},[]);
  useEffect(()=>window.api.onExtensionOperationCanceled?.(event=>{const stage=stages.current.get(event.id);if(stage)stage.error=event.error;}),[]);
- const before=useCallback(async(kind,{source,signal,allowAgent=false,agentToken,agentSession,destination,operationId,transition,authorizeCommit,validateDraft}={})=>{
+ const attempt=useCallback(async(kind,{source,signal,allowAgent=false,agentToken,agentSession,destination,operationId,transition,authorizeCommit,validateDraft,skip}={})=>{
   if(stages.current.size)throw Error('Another save/export preparation is in progress');
   const current=latest.current,base=current.getHistory(),observeOnly=['opened','created','closed'].includes(kind);if(!current.hasProject&&!observeOnly)throw Error('No project is open');
   source??=base.present;const id=operationId||crypto.randomUUID(),controller=new AbortController(),draft=new ExtensionDraft({...base,present:source},{selection:current.selection?.(),playhead:current.capture().snapshot.playhead}),stage={id,base,source,draft,controller,epoch:current.epoch,error:null};
@@ -40,9 +40,10 @@ export function useExtensionHost(options){
   try{
    if(controller.signal.aborted)throw Object.assign(Error('Preparation canceled'),{name:'AbortError'});
    const document=draft.read('workspace.read');if(document.name.length>1000)delete document.name;
-   const ready=await window.api.pluginsExtensionOperationBegin({id,kind,document,...(destination?{destination}:{}),...(transition?{transition}:{})});
+   const ready=await window.api.pluginsExtensionOperationBegin({id,kind,document,...(destination?{destination}:{}),...(transition?{transition}:{}),...(skip?.length?{skip}:{})});
+   if(ready.failure&&!controller.signal.aborted)return {failure:ready.failure};
    stage.check();validateDraft?.(draft.project);
-   if(!ready.participants||ready.readOnly){stage.check();await window.api.pluginsExtensionOperationComplete(id);finished=true;return source;}
+   if(!ready.participants||ready.readOnly){stage.check();await window.api.pluginsExtensionOperationComplete(id);finished=true;return {project:source};}
    stage.check();lease=await window.api.pluginsExtensionOperationCommit(id);stage.check();
    // Flush any already queued user updates before capturing the exact history.
    flushSync(()=>{});const history=stage.check(),next=carryPreparationMetadata(draft.project,history.present);let result;
@@ -51,10 +52,20 @@ export function useExtensionHost(options){
     let verificationError;const action=prepareExtensionCommit(history,next,()=>{try{stage.check();claimed=live&&window.api.pluginsExtensionCommitApply(lease.id);return claimed;}catch(error){verificationError=error;return false;}},agentToken,{kind:'extension',extensionIds:ready.extensionIds,operationId:id});
     const publish=()=>{flushSync(()=>current.dispatch(action));if(!pluginEditsApplied(latest.current.getHistory(),action))throw verificationError||Error('Preparation stopped or the editor changed before commit');};if(agentSession){agentSession.commit({type:'batch',actions:draft.actions},next,publish);agentSession.receipt('export.prepare',{applied:draft.steps,changed:true,extensionIds:ready.extensionIds},undefined);}else publish();result=latest.current.getHistory().present;
    }
-   await window.api.pluginsExtensionCommitFinish(lease.id,true);finished=true;if(controller.signal.aborted)throw Object.assign(Error('Preparation canceled'),{name:'AbortError'});return result;
+   await window.api.pluginsExtensionCommitFinish(lease.id,true);finished=true;if(controller.signal.aborted)throw Object.assign(Error('Preparation canceled'),{name:'AbortError'});return {project:result};
   }catch(error){if(controller.signal.aborted)throw Object.assign(Error('Preparation canceled'),{name:'AbortError'});throw Error(stage.error||extensionUiError(error));}
   finally{live=false;clearTimeout(preparingTimer);signal?.removeEventListener('abort',abort);if(!finished){if(lease)await window.api.pluginsExtensionCommitFinish(lease.id,claimed).catch(()=>{});await window.api.pluginsExtensionOperationCancel(id).catch(()=>{});}stages.current.delete(id);setPreparing(previous=>previous?.id===id?null:previous);}
  },[cancelBefore]);
+ // A broken extension must not hold the user's project: onFailure may leave it out and try again.
+ const before=useCallback(async(kind,{onFailure,operationId,...options}={})=>{
+  for(const skip=[];;){
+   const {project,failure}=await attempt(kind,{...options,skip,operationId:skip.length?undefined:operationId});
+   if(!failure)return project;
+   if(!onFailure||skip.includes(failure.key))throw Error(failure.name+': '+failure.reason);
+   if(!await onFailure(failure))throw Object.assign(Error('Preparation canceled'),{name:'AbortError'});
+   skip.push(failure.key);
+  }
+ },[attempt]);
 
  const runAgentCommand=useCallback(async(input,{agentToken,isCanceled,commit,onProgress})=>{
   const epoch=latest.current.epoch,session=new ExtensionAgentSession({agentToken,isCanceled,commit,getHistory:()=>latest.current.getHistory(),hasProject:()=>latest.current.hasProject&&latest.current.epoch===epoch,epoch,isBusy:()=>!session.exporting&&latest.current.isAgentCommandBusy?.()});session.onProgress=onProgress;session.check();

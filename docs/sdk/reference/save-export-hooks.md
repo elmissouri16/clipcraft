@@ -4,7 +4,7 @@ Explicit Save, Save as and native video export support validation and preparatio
 by trusted Node extensions. This includes explicit saves/exports requested by an
 agent. Recovery autosaves and background cache writes do not run save/export
 hooks. Document transitions have the separate lifecycle hooks described below.
-App 2.0.0, SDK 0.8.0 and host API 1 remain unchanged.
+App 2.0.1, SDK 0.8.0 and host API 1 remain unchanged.
 
 ## Registration and order
 
@@ -43,7 +43,12 @@ from this summary; complete workspace inspection remains available.
 hooks run, so dismissing a file picker does not activate them.
 
 Return nothing to continue, return `{cancel: 'Reason'}` to stop, or throw an error
-to fail. Other return shapes are rejected. Do not perform document edits in a
+to fail. Other return shapes are rejected. When an extension fails or times out
+during a Save, project switch or quit that the user started, ClipCraft names it and
+offers to continue without it. The whole preparation is then rolled back and run
+again without that extension. A `{cancel}` result is a decision, not a failure, and
+is never skipped. Saves requested by CraftAI or by an extension, and all exports,
+receive the failure as an error. Do not perform document edits in a
 validation hook.
 
 ```ts

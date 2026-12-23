@@ -4321,5 +4321,9 @@
   "plugins.preparing_close": "Preparando el cierre del proyecto…",
   "plugins.notifying_project_hooks": "Ejecutando notificaciones del proyecto…",
   "activity.not_applied_list": "No aplicado: {items}",
+  "plugins.save_step_failed": "«{name}» tuvo un problema antes de guardar.\nSu mensaje: {reason}\nPuedes guardar sin esta extensión. Tu proyecto no se ve afectado, pero sus propios cambios no se incluyen.",
+  "plugins.close_step_failed": "«{name}» tuvo un problema antes de cerrar el proyecto.\nSu mensaje: {reason}\nPuedes cerrar sin esta extensión. Tu proyecto no se ve afectado, pero sus propios cambios no se incluyen.",
+  "plugins.save_without_it": "Guardar sin ella",
+  "plugins.close_without_it": "Cerrar sin ella",
   "plugins.secret_unreadable": "La clave guardada ya no se puede leer en este ordenador. Escríbela de nuevo."
 }

@@ -4321,5 +4321,9 @@
   "plugins.preparing_close": "Preparing project close…",
   "plugins.notifying_project_hooks": "Running project notifications…",
   "activity.not_applied_list": "Not applied: {items}",
+  "plugins.save_step_failed": "“{name}” had a problem before saving.\nIts message: {reason}\nYou can save without it. Your project is not affected, but this extension’s own changes are left out.",
+  "plugins.close_step_failed": "“{name}” had a problem before closing the project.\nIts message: {reason}\nYou can close without it. Your project is not affected, but this extension’s own changes are left out.",
+  "plugins.save_without_it": "Save without it",
+  "plugins.close_without_it": "Close without it",
   "plugins.secret_unreadable": "The saved key can no longer be read on this computer. Enter it again."
 }

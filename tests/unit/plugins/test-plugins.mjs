@@ -96,6 +96,10 @@ try {
  await assert.rejects(ipc.handlers.get('plugins:list')({sender:{},senderFrame:frame}),/only available/);checks++;
  await assert.rejects(ipc.handlers.get('plugins:list')({sender,senderFrame:{}}),/only available/);checks++;
  assert.deepEqual(await ipc.handlers.get('plugins:list')({sender,senderFrame:frame}),[]);checks++;
+ // Turning an extension on again clears an earlier stop or crash, so it can start by itself.
+ const ipcRoot=path.join(root,'ipc-enable'),ipc2={on(){},handlers:new Map(),handle(name,fn){this.handlers.set(name,fn);}},managed=require('../../../electron/plugins/ipc.cjs').registerPlugins({ipcMain:ipc2,app:{getVersion:()=>'2.0.1'},dialog:{},getWindow:()=>({webContents:Object.assign(sender,{send(){}}),isDestroyed:()=>false}),root:ipcRoot});
+ const target=(await managed.install(path.join(examples,'valid'),true))[0].key;managed.extensions.suspended.add(target);
+ await ipc2.handlers.get('plugins:enable')({sender,senderFrame:frame},target,true);assert.equal(managed.extensions.suspended.has(target),false);checks++;
  const malformed=path.join(root,'invalid.tgz');await fs.writeFile(malformed,'invalid archive');
  await assert.rejects(manager.install(malformed));checks++;
  await fs.writeFile(path.join(root,'installed',key,'plugin.json'),'{}');

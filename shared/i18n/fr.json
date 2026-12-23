@@ -4321,5 +4321,9 @@
   "plugins.preparing_close": "Préparation de la fermeture du projet…",
   "plugins.notifying_project_hooks": "Notifications du projet en cours…",
   "activity.not_applied_list": "Non appliqué : {items}",
+  "plugins.save_step_failed": "« {name} » a rencontré un problème avant l’enregistrement.\nSon message : {reason}\nVous pouvez enregistrer sans cette extension. Votre projet n’est pas touché, mais ses propres modifications ne sont pas incluses.",
+  "plugins.close_step_failed": "« {name} » a rencontré un problème avant la fermeture du projet.\nSon message : {reason}\nVous pouvez fermer sans cette extension. Votre projet n’est pas touché, mais ses propres modifications ne sont pas incluses.",
+  "plugins.save_without_it": "Enregistrer sans elle",
+  "plugins.close_without_it": "Fermer sans elle",
   "plugins.secret_unreadable": "La clé enregistrée n’est plus lisible sur cet ordinateur. Saisissez-la à nouveau."
 }

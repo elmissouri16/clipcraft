@@ -58,7 +58,8 @@ cannot veto a completed transition. No notification adds an Undo entry.
 A responsive editor acknowledges a native close request before running hooks,
 so the frozen-renderer five-second fallback cannot interrupt active preparation.
 Long callbacks show the native preparation card with Cancel. Refusal or Cancel
-keeps the window open. A successful preparation is followed by the existing
+keeps the window open. If an extension fails, the user can close without it; see
+[save hooks](save-export-hooks.md#registration-and-order). A successful preparation is followed by the existing
 Save/Don't save/Cancel question when needed. Canceling that question leaves an
 already committed preparation available to Undo. Explicit Don't save retains
 the existing native discard behavior. `didClose` with reason `quit` runs after
