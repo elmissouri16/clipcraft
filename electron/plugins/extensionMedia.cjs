@@ -11,6 +11,20 @@ const SUFFIXES = new Set(['.png','.jpg','.jpeg','.webp','.bmp','.gif','.mp4','.m
 const MAX_BYTES = 512 * 1024 * 1024;
 const check = signal => { if (signal?.aborted) throw Object.assign(Error('Extension media operation canceled'), {name:'AbortError'}); };
 
+// Titles come from online catalogs: any length, any characters. The name is only a label, so make it fit.
+function mediaName(value, suffix) {
+  const clean = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (clean.length <= 240) return clean;
+  const ending = clean.toLowerCase().endsWith(suffix) ? clean.slice(-suffix.length) : '';
+  const letters = [...new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(clean.slice(0, clean.length - ending.length))];
+  let short = '';
+  for (const {segment} of letters) {
+    if (short.length + segment.length + ending.length > 239) break;
+    short += segment;
+  }
+  return short.trimEnd() + '…' + ending;
+}
+
 class ExtensionMedia {
   constructor({root, isActive, inspectFile = inspect, retention}) {
     Object.assign(this, {root, isActive, inspectFile, retention});
@@ -65,8 +79,8 @@ class ExtensionMedia {
       }
       const {size: bytes} = await fsp.stat(file);
       check(importSignal);this.assertOwner(job);
-      const name = typeof input.name === 'string' ? input.name : path.basename(input.path);
-      if (!name || name.length > 240 || /[\u0000-\u001f]/.test(name)) throw Error('Invalid media name');
+      const name = mediaName(typeof input.name === 'string' ? input.name : path.basename(input.path), suffix);
+      if (!name) throw Error('Invalid media name');
       const record = {id, job, directory, file, metadata, name, adopted:false};
       this.records.set(id, record);kept = true;
       return {id, name, ...metadata, bytes};

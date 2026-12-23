@@ -102,7 +102,7 @@ class ExtensionUi {
  entry(kind,id,job){const entry=this.entries.get(kind+':'+id);if(!entry||!this.live(entry)||job&&entry.job!==job)throw Error('UI contribution is unavailable');return entry;}
  async settings(id){
   const {job,data}=this.entry('settings',id),values={};
-  for(const f of data.fields){const value=await this.runtime.storage(job,f.type==='secret'?'secrets.get':'configuration.get',f.key);values[f.key]=f.type==='secret'?{saved:!!value}:value??f.default??(f.type==='boolean'?false:f.type==='number'?0:'');}
+  for(const f of data.fields){const value=await this.runtime.storage(job,f.type==='secret'?'secrets.get':'configuration.get',f.key);values[f.key]=f.type==='secret'?{saved:!!value,...(!value&&job.unreadableSecrets?.has(f.key)?{unreadable:true}:{})}:value??f.default??(f.type==='boolean'?false:f.type==='number'?0:'');}
   this.entry('settings',id,job);return values;
  }
  async update(id,key,value){

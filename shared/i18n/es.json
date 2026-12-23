@@ -4320,5 +4320,6 @@
   "export.vp9_unavailable": "La exportación VP9 y Opus no está disponible en esta versión.",
   "plugins.preparing_close": "Preparando el cierre del proyecto…",
   "plugins.notifying_project_hooks": "Ejecutando notificaciones del proyecto…",
-  "activity.not_applied_list": "No aplicado: {items}"
+  "activity.not_applied_list": "No aplicado: {items}",
+  "plugins.secret_unreadable": "La clave guardada ya no se puede leer en este ordenador. Escríbela de nuevo."
 }

@@ -12,6 +12,19 @@ events.setMaxListeners(32);
 // A stray rejection in authored code (for example detached work that outlives its handler) is
 // reported in the extension's log. It must not end the whole activation.
 process.on('unhandledRejection',reason=>{try{call('log',{level:'error',message:('Unhandled rejection: '+String(reason?.stack||reason)).slice(0,8000)}).catch(()=>{});}catch{}});
+// Report what ended the process before it ends, or the host can only show an exit code. An extension
+// that installed its own handler keeps deciding for itself.
+let crashed=false;
+process.on('uncaughtException',error=>{
+ if(crashed||process.listenerCount('uncaughtException')>1)return;crashed=true;
+ try{port.postMessage({type:'crash',message:failureText(error).slice(0,500),stack:String(error?.stack||error).slice(0,4000)});}catch{}
+ setTimeout(()=>process.exit(1),100);
+});
+// Node appends the list of requiring files to a missing-module message.
+const failureText=error=>String(error?.message||error||'Extension handler failed without an error').split('\nRequire stack:')[0];
+// Authored errors may name a translated text of the editor.
+const errorText=error=>typeof error?.messageKey==='string'?{text:{key:error.messageKey,params:error.messageParams||{}}}:{};
+const activity=id=>{let last=0;return()=>{const now=Date.now();if(now-last<1000)return;last=now;port.postMessage({type:'active',id});};};
 const forget=disposable=>{const index=subscriptions.indexOf(disposable);if(index>=0)subscriptions.splice(index,1);};
 const track=disposable=>{const dispose=disposable.dispose;disposable.dispose=function(...args){forget(disposable);return dispose.apply(this,args);};subscriptions.push(disposable);return disposable;};
 
@@ -210,7 +223,7 @@ async function handleMessage({data:m}){
      throw error;
     }finally{controllers.delete('request:'+m.id);}
    }
-   else {const service=services.get(m.name);if(!service||!Object.hasOwn(service,m.method)||typeof service[m.method]!=='function')throw Error('Unknown service method');value=await scoped(m,control=>service[m.method](m.input,control));}
+   else {const service=services.get(m.name);if(!service||!Object.hasOwn(service,m.method)||typeof service[m.method]!=='function')throw Error('Unknown service method');value=await scoped(m,control=>service[m.method](m.input,{...control,keepAlive:activity(m.id)}));}
   }else if(m.type==='stream-next'){
    const stream=streams.get(m.name);if(!stream?.iterator)throw Error('Stream closed');
    try{value=stream.scope?await contexts.run(stream.scope,()=>stream.iterator.next()):await stream.iterator.next();if(stream.controller.signal.aborted)throw Error('Service stream canceled');if(value.done){await settleScope(stream.scope);streams.delete(m.name);stream.controller.abort();}else value={done:false,value:streamChunk(value.value)};}
@@ -220,5 +233,5 @@ async function handleMessage({data:m}){
   }else if(m.type==='stop'&&disposed){value=true;
   }else if(m.type==='stop'){const closing=[...streams.values()];streams.clear();for(const stream of closing)stream.controller.abort();await Promise.allSettled(closing.map(async stream=>{if(stream.iterator)await returnStream(stream);}));for(const c of controllers.values())c.abort();await deactivate?.();for(const d of subscriptions.splice(0).reverse())await d.dispose?.();disposed=true;for(const p of pending.values())p.reject(Error('Extension disposed'));pending.clear();}
   port.postMessage({type:'result',id:m.id,value});
- }catch(error){const execution=executions.getStore();if(execution)execution.failed=true;call('log',{level:'error',message:String(error?.stack||error).slice(0,8000)}).catch(()=>{});port.postMessage({type:'result',id:m.id,error:String(error?.message||error||'Extension handler failed without an error').slice(0,2000)});}
+ }catch(error){const execution=executions.getStore();if(execution)execution.failed=true;call('log',{level:'error',message:String(error?.stack||error).slice(0,8000)}).catch(()=>{});port.postMessage({type:'result',id:m.id,error:failureText(error).slice(0,2000),...errorText(error)});}
 }

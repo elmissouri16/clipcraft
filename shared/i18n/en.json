@@ -4320,5 +4320,6 @@
   "export.vp9_unavailable": "VP9 and Opus export is unavailable in this build.",
   "plugins.preparing_close": "Preparing project close…",
   "plugins.notifying_project_hooks": "Running project notifications…",
-  "activity.not_applied_list": "Not applied: {items}"
+  "activity.not_applied_list": "Not applied: {items}",
+  "plugins.secret_unreadable": "The saved key can no longer be read on this computer. Enter it again."
 }
