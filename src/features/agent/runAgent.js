@@ -61,13 +61,15 @@ export const SYSTEM_PROMPT = `You are CraftAI inside ClipCraft. Edit the current
 // A setter that later succeeds on the same clips has done the job, and a call that was refused before it
 // ran (wrong arguments) is answered by the next valid call of that tool; neither needs retry_of.
 const SETTERS = /^(set_|edit_text$|trim_clip$|move_clip$)/;
+// Looking at frames again answers a look that failed: the review of changed regions is checked on its own.
+const LOOKS = /^(inspect_frames|get_storyboard)$/;
 const sameTargets = (failure, args) => {
   const named = [args.clip_id, ...(Array.isArray(args.clip_ids) ? args.clip_ids : [])].filter(id => typeof id === 'string' && id);
   return !!failure.targets?.length && failure.targets.every(id => named.includes(id));
 };
 export const clearsFailure = (id, failure, name, args = {}) => {
   if (isEditorWrite(failure.name) && !isEditorWrite(name, args)) return false;
-  if (failure.name === name && (failure.rejected || SETTERS.test(name) && sameTargets(failure, args))) return true;
+  if (failure.name === name && (failure.rejected || LOOKS.test(name) || SETTERS.test(name) && sameTargets(failure, args))) return true;
   return failure.key === editTarget(name, args) || [].concat(args?.retry_of ?? []).includes(id);
 };
 

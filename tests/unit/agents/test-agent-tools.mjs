@@ -379,6 +379,13 @@ assert.ok(!clearsFailure('op-1', failed, 'add_narration', { lines: ['Line one', 
 assert.ok(clearsFailure('op-1', failed, 'edit_text', { clip_id: 't1', anim_in: 'fade', retry_of: 'op-1' }), 'any tool can stand in when it names the failure');
 assert.ok(!clearsFailure('op-1', failed, 'add_sound', { sound_id: 's1' }), 'a call that does not name it never resolves it');
 assert.ok(!clearsFailure('op-1', failed, 'add_sound', { sound_id: 's1', retry_of: 'op-2' }), 'naming another failure does not resolve this one');
+// A failed look at frames is answered by the next look; it never stands in for an edit or another kind of read.
+{
+  const look = { name: 'inspect_frames', key: editTarget('inspect_frames', { media_samples: [] }) };
+  assert.ok(clearsFailure('op-1', look, 'inspect_frames', { times_sec: [1, 2] }));
+  assert.ok(!clearsFailure('op-1', look, 'transcribe', {}));
+  assert.ok(!clearsFailure('op-1', { name: 'transcribe', key: editTarget('transcribe', { source: 'a' }) }, 'transcribe', { source: 'b' }));
+}
 // Failures on clips deleted since stop blocking; clips that never existed are not counted.
 {
   const project = { videoClips: [{ id: 'v1' }], textClips: [{ id: 't1' }], overlayClips: [], audioClips: [] };
