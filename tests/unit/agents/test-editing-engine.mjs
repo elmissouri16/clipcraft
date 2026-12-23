@@ -152,6 +152,19 @@ for (const time of [.5,2.5,4.5]) {
   assert.equal(exportDuration(f.p),10);assert.equal(f.p.textClips[0].start,7);
 }
 {
+  // A transition that covers the whole previous scene leaves no time to stretch: removing it moves
+  // what follows by the time it frees, and never produces an unusable start.
+  const shot=(id,length,transition=null)=>({id,mediaId:'m',in:0,out:length,speed:1,volume:1,transition});
+  const p={...emptyProject(),fps:30,media:[{id:'m',name:'a.mp4',path:'/a',type:'video',duration:60,width:1920,height:1080}],
+    videoClips:[shot('a',3),shot('b',1),shot('c',10,{type:'fade',duration:1,timelineOverlap:1})],
+    textClips:[{id:'early',text:'x',start:1,duration:1},{id:'late',text:'y',start:5,duration:2}],audioClips:[{id:'bed',mediaId:'m',start:0,in:0,out:12,speed:1,volume:1}]};
+  assert.equal(videoLayout(p.videoClips)[2].start,3,'the transition covers all of the second scene');
+  const cleared=retimeTransition(p,'c',null);
+  assert.equal(cleared.error,undefined);assert.equal(videoLayout(cleared.project.videoClips)[2].start,4);
+  assert.deepEqual(cleared.project.textClips.map(c=>c.start),[1,6]);assert.deepEqual(cleared.project.audioClips.map(c=>[c.start,c.in,c.out]),[[0,0,12]],'music under the cut plays on');
+}
+
+{
   const p=base(),next=structuredClone(p);next.media.push({id:'unused',type:'image',path:'/unused.png'});
   assert.deepEqual(changedVisualRegions(p,next),[]);
   next.textClips=[{id:'title',text:'Title',start:1,duration:1,animIn:{id:'pop',dur:.25},animOut:{id:'fade',dur:.2}}];let regions=changedVisualRegions(p,next);

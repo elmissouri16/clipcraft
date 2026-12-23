@@ -1425,7 +1425,7 @@ function rippleWithMain(before, after, action) {
         if (!base) { changed = true; return []; }
       }
       const delta = shiftAt(base.start);
-      let placed = Math.abs(delta) < 1e-7 ? base : { ...base, start: base.start + delta };
+      let placed = Math.abs(delta) < 1e-7 ? base : { ...base, start: Math.max(0, atOrigin(base.start + delta)) };
       // What played inside the old length and now passes the new end stops there with it.
       const length = freeLen(track, placed), overrun = placed.start + length - newEnd;
       if (endsWithMain && track !== 'custom' && overrun > 1e-6 && clip.start + freeLen(track, clip) <= oldEnd + 1e-6) {
@@ -1925,20 +1925,29 @@ export function retimeTransition(p, clipId, transition) {
   const next = videoLayout(videoClips), delta = next[index].start - layout[index].start;
   if (Math.abs(delta) < 1e-10) return { project: placeLayers({ ...p, videoClips }), time_map: null };
   const from = layout[index - 1].start, to = layout[index].start;
+  // The old transition can cover the previous scene completely, or nearly so: then there is no time
+  // to stretch, and what starts with the incoming scene or later simply moves along with it.
+  const shift = () => warpTimeline(p, { from, to, factor: 1, shift: delta, videoClips });
+  if (to - from < 1e-6) return shift();
   const factor = (to - from + delta) / (to - from);
   if (!(factor > 0)) return fail('The transition leaves no time before the incoming scene.');
-  return warpTimeline(p, { from, to, factor, videoClips });
+  const warped = warpTimeline(p, { from, to, factor, videoClips });
+  return warped.error && (factor < 0.25 || factor > 4) ? shift() : warped;
 }
 
-function warpTimeline(p, { from, to, factor, clipId, speed, videoClips }) {
+function warpTimeline(p, { from, to, factor, shift, clipId, speed, videoClips }) {
   const fail = error => ({ project: p, error });
-  const layout = videoLayout(p.videoClips), delta = (to - from) * (factor - 1), epsilon = 1e-7;
-  const map = t => t <= from ? t : t < to ? from + (t - from) * factor : t + delta;
+  const layout = videoLayout(p.videoClips), delta = shift ?? (to - from) * (factor - 1), epsilon = 1e-7;
+  const map = shift !== undefined ? t => t < to - epsilon ? t : t + delta : t => t <= from ? t : t < to ? from + (t - from) * factor : t + delta;
   const used = new Set(Object.values(CLIP_LISTS).flatMap(key => (p[key] || []).flatMap(c => [c.id, c.linkId].filter(Boolean))));
   const fresh = base => { let id = base, i = 1; while (used.has(id)) id = `${base}-${i++}`; used.add(id); return id; };
   const records = new Map(), lists = {};
   let error;
   const slice = (track, c, start, end) => {
+    if (shift !== undefined) {
+      const by = map(start) - start, parts = [{ clip: by ? { ...c, start: atOrigin(c.start + by) } : c, start: start + by, end: end + by, originalStart: start, originalEnd: end }];
+      records.set(c.id, parts); return parts;
+    }
     // Custom clips have their own source clock too. One rate cannot express
     // a clip that crosses into and out of the retimed part of Main.
     const sourceTimed = ['video', 'overlay', 'audio', 'custom'].includes(track);
