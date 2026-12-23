@@ -49,7 +49,7 @@ module.exports=async(win,app,dir)=>{
   const inline=await q('(()=>{const rules=[...document.styleSheets].flatMap(sheet=>[...sheet.cssRules]);const face=rules.find(rule=>rule.type===5&&rule.style.getPropertyValue("src").includes("data:font/woff2"));if(!face)return false;const style=document.createElement("style");style.textContent=\'@font-face{font-family:"ClipCraft Inline Smoke";font-weight:400;src:\'+face.style.getPropertyValue("src")+\';}\';document.head.append(style);return true;})()');
   check('production build supplies an inline font subset for the graphics check',inline);
   const graphic={id:'inline-graphic',type:'video',name:'Inline font',path:path.join(dir,'missing-graphic.mov'),width:16,height:16,fps:30,duration:.2,hasAudio:false,graphic:{key:'',fonts:['ClipCraft Inline Smoke 400'],inputs:{},code:'export default function render({kit}){return kit.svg`<svg viewBox="0 0 640 360"><text x="20" y="80" font-family="ClipCraft Inline Smoke" font-size="60">Ā</text></svg>`;}'}};
-  await q('window.__fve.load('+JSON.stringify({...p,textClips:[],media:[graphic]})+')');
+  await q('window.__fve.load('+JSON.stringify({...p,textClips:[],media:[graphic],overlayClips:[{id:'inline-clip',mediaId:graphic.id,start:0,in:0,out:.2,speed:1}]})+')');
   await until('window.__fve.rawProject().media.some(media=>media.graphic?.fonts?.includes("ClipCraft Inline Smoke 400")&&media.graphic.key&&media.path!=='+JSON.stringify(graphic.path)+')');
   result.inlineGraphic=await q('window.__fve.rawProject().media.find(media=>media.graphic?.fonts?.includes("ClipCraft Inline Smoke 400")).path');
   check('inline-only font reaches a real motion-graphics render under production CSP',fs.existsSync(result.inlineGraphic));

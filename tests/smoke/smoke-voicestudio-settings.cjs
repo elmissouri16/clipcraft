@@ -99,7 +99,7 @@ module.exports = async (win, app, dir) => {
     await q(`document.querySelector('input[aria-label="VoiceStudio address"]').focus()`);await set('input[aria-label="VoiceStudio address"]',studio.url);
     await ui.reveal('[data-extension-action="clipcraft.voicestudio.test"]');
     const buttonPoint=await q(`(()=>{const r=document.querySelector('[data-extension-action="clipcraft.voicestudio.test"]').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
-    win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...buttonPoint});win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...buttonPoint});await until('document.querySelector("[data-extension-actions]")?.textContent.includes("3 voices")');
+    win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...buttonPoint});win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...buttonPoint});await until('document.querySelector("[data-extension-action*=voicestudio]")?.closest("[data-extension-actions]")?.textContent.includes("3 voices")');
     check('Test waits for the normalized address to be committed',await q(`document.querySelector('input[aria-label="VoiceStudio address"]').value==='http://${studio.url}'`));
     await set('input[aria-label="VoiceStudio address"]','file:///tmp/unsafe');await ui.click('[data-extension-action="clipcraft.voicestudio.test"]');await until('!!document.querySelector("[data-extension-settings] [role=alert]")');
     check('native validation rejects invalid addresses without overwriting the saved address',(await q('window.api.pluginsExtensionSettingsRead("clipcraft.voicestudio.settings")')).address==='http://'+studio.url);

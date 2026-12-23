@@ -9,12 +9,12 @@ const allowed = new Set([...Object.getOwnPropertyNames(globalThis), 'require', '
   'ResizeObserver', 'MutationObserver', 'IntersectionObserver', 'Worker', 'CSS', 'DOMParser', 'FontFace', 'ProgressEvent',
   'Image', 'ImageData', 'ImageBitmap', 'ImageDecoder', 'createImageBitmap', 'OffscreenCanvas', 'WebGLRenderingContext',
   'HTMLVideoElement', 'HTMLImageElement', 'HTMLCanvasElement', 'Audio', 'AudioContext', 'MediaStream', 'MediaRecorder', 'VideoFrame',
-  // Optional names inside the bundled three.js.
-  'XRWebGLLayer', 'XRWebGLBinding', '__THREE_DEVTOOLS__']);
+
+ ]);
 const files = [];
 const walk = dir => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
   const file = path.join(dir, entry.name);
-  if (entry.isDirectory()) { if (!['node_modules', 'dist'].includes(entry.name)) walk(file); }
+  if (entry.isDirectory()) { if (!['node_modules', 'dist', 'generated'].includes(entry.name)) walk(file); }
   else if (/\.(jsx?|mjs|cjs)$/.test(entry.name)) files.push(file);
 } };
 for (const dir of ['src', 'electron', 'shared']) walk(path.join(root, dir));
