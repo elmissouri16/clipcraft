@@ -700,7 +700,7 @@ export default function CraftAI({ getProject, getHistoryLength, dispatch, settle
                 <div className="pilot-logo"><Zap size={22} /></div>
                 <h3>{docked && emptyTimeline ? t('pilot.what_will_you_create') : t('pilot.what_should_we_edit')}</h3>
                 <p>{docked ? (!getProject().media.length && emptyTimeline ? t('pilot.import_your_footage_then_describe') : emptyTimeline ? t('pilot.your_media_is_ready_describe_the_story') : t('pilot.describe_a_change_or_attach_clips')) : t('pilot.ask_in_your_own_words')}</p>
-                {docked && <button className="btn btn-primary" onClick={onImport}>{t('home.import_media')}</button>}
+                {docked && !getProject().media.length && <button className="btn btn-primary" onClick={onImport}>{t('home.import_media')}</button>}
                 <div className="pilot-actions">
                   {suggestions.map((a) => {
                     const Icon = a.icon;

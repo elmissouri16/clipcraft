@@ -4,8 +4,10 @@
 // layer in one step, the main track duplicating onto a new overlay layer with times preserved,
 // and JSON save/load round-trips.
 import {
-  emptyProject, historyReducer, layerCount, layerName, layerOf, uid,
+  emptyProject, historyReducer, layerCount, layerName, layerOf, normalizeProject, uid,
 } from "../../../src/state/store.js";
+import { layerLabel } from "../../../src/features/timeline/layerLabel.js";
+import { setLanguage } from "../../../src/i18n/index.js";
 
 const fails = [];
 const ok = (cond, msg) => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${msg}`); if (!cond) fails.push(msg); };
@@ -105,6 +107,21 @@ const ids = (n) => Array.from({ length: n }, () => uid());
   ok(p.videoClips.length === 2, 'the main track itself is untouched');
   s = run(s, [{ type: 'deleteLayer', track: 'video', layer: 0 }]);
   ok(s.present.videoClips.length === 0, 'delete layer on Main clears the main track');
+}
+// ---- Names on screen follow the interface language; agents keep one name in every language.
+{
+  const p = { ...emptyProject(), layerNames: { text: { 1: 'Titres' } } };
+  ok(layerLabel(p, 'overlay', 1) === 'Overlay 2', 'a layer shows its default name');
+  setLanguage('ar');
+  ok(!/[a-z]/i.test(layerLabel(p, 'overlay', 1)) && layerLabel(p, 'text', 1) === 'Titres', 'the default name is translated and the user\'s own name is kept');
+  ok(layerName(p, 'overlay', 1) === 'Overlay 2', 'agents read the same layer name in every language');
+  setLanguage('en');
+}
+// ---- A project file that names only its size keeps that size when its format changes.
+{
+  const { resolution, ...file } = { ...emptyProject(), width: 1920, height: 1080 };
+  ok(normalizeProject(file).resolution === 1080, 'a missing resolution is read from the project size');
+  ok(normalizeProject({ ...file, resolution: 480 }).resolution === 480, 'a stored resolution is kept');
 }
 console.log(fails.length ? `\n${fails.length} FAILURE(S)` : '\nALL PASS');
 process.exit(fails.length ? 1 : 0);

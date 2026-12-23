@@ -3781,6 +3781,7 @@
   "timeline.label_deactivated": "{label} (معطّل)",
   "timeline.lane_magnet_off": "مغناطيس {lane} متوقف",
   "timeline.lane_magnet_on": "مغناطيس {lane} مفعّل",
+  "timeline.layer_label": "{lane} {number}",
   "timeline.layer_menu": "قائمة الطبقة",
   "timeline.layer_menu_for_name": "قائمة الطبقة {name}",
   "timeline.layer_name": "اسم الطبقة",

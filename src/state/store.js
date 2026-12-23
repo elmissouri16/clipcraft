@@ -163,6 +163,8 @@ export function normalizeProject(p) {
   };
   const normalized = {
     ...base, ...p,
+    // A file that names only its size keeps it: the format tools resize from this number.
+    resolution: p.resolution ?? (Math.min(p.width, p.height) || base.resolution),
     // R1 (2026-11-01): the Stickers feature was removed. Projects saved before the removal
     // may still carry stickerClips — they are DROPPED here, so an old file loads cleanly
     // with everything else intact and no sticker lane anywhere.

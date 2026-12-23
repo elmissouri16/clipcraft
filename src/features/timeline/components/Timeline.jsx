@@ -9,7 +9,7 @@ import {
   ArrowLeftRight, ArrowLeftToLine, ArrowRightToLine, AudioLines, Copy, CopyPlus, Eye, EyeOff, Film, Flag, GripVertical, Group, Layers, Link2, Lock, LockOpen, Magnet, Mic, MoreHorizontal, MousePointer2, Music, Pencil, Plus, Scissors, Slice,
   Sparkles, Square, StretchHorizontal, Target, Trash2, TriangleAlert, Type, Undo2, Unlink, Volume2, VolumeX, Redo2, X, ZoomIn, ZoomOut, Captions, ScanLine, MessageSquarePlus, ChevronRight, Loader2,
 } from 'lucide-react';
-import { LAYERED, clipLayer, effectObjects, exportDuration, findClipIn, findLinkPartner, formatTime, freeLen, isLayerLocked, layerCount, layerFollowsMain, layerFree, layerName, layerOf, layerStateOf, playheadTrimTarget, prepareProjectAction, projectTransitionHandles, toFileUrl, trimActions, uid, videoLayout } from "../../../state/store.js";
+import { LAYERED, clipLayer, effectObjects, exportDuration, findClipIn, findLinkPartner, formatTime, freeLen, isLayerLocked, layerCount, layerFollowsMain, layerFree, layerOf, layerStateOf, playheadTrimTarget, prepareProjectAction, projectTransitionHandles, toFileUrl, trimActions, uid, videoLayout } from "../../../state/store.js";
 import { animById, animOf, keyTimes, moveKeys } from '../anim.js';
 import { filterName } from "../../effects/filters.js";
 import { allTransitions, effectInfo } from "../../effects/effects.js";
@@ -21,6 +21,7 @@ import ContextMenu from "../../../components/ui/ContextMenu.jsx";
 import { useClockTime } from '../../preview/useClockTime.js';
 import { timelineViewport, intersectsViewport, filmstripTiles, timelineClipBox, boxesIntersect } from '../viewport.js';
 import { stackRows, visibleRowRange } from '../rows.js';
+import { layerLabel } from '../layerLabel.js';
 import { t, tn, fileText } from '../../../i18n/index.js';
 import { catalogName, effectLabel, filterLabel } from '../../../i18n/catalog.js';
 
@@ -137,7 +138,7 @@ export default function Timeline({
   const setLayer = (track, layer, patch) => dispatch({ type: 'setLayerState', track, layer, patch });
   const layerMenuItems = (m) => {
     const st = layerStateOf(project, m.track, m.layer);
-    const name = layerName(project, m.track, m.layer);
+    const name = layerLabel(project, m.track, m.layer);
     const audioCap = m.track === 'audio' || m.track === 'video' || m.track === 'overlay';
     const items = [
       { label: t(st.locked ? 'timeline.menu_unlock_layer' : 'timeline.menu_lock_layer', { name }), icon: st.locked ? LockOpen : Lock,
@@ -167,7 +168,7 @@ export default function Timeline({
       { label: t('timeline.menu_duplicate_layer', { name }), icon: CopyPlus,
         onClick: () => dispatch({ type: 'duplicateLayer', track: m.track, layer: m.layer, newIds: Array.from({ length: srcCount }, () => uid()) }) },
       { label: t('timeline.rename_layer'), icon: Pencil,
-        onClick: () => setRenaming({ track: m.track, layer: m.layer, draft: layerName(project, m.track, m.layer) }) },
+        onClick: () => setRenaming({ track: m.track, layer: m.layer, draft: layerLabel(project, m.track, m.layer) }) },
       'sep',
       { label: t('timeline.delete_layer'), icon: Trash2, disabled: st.locked, hint: t('timeline.unlock_the_layer_first'),
         onClick: () => dispatch({ type: 'deleteLayer', track: m.track, layer: m.layer }) });
@@ -207,7 +208,7 @@ export default function Timeline({
   const layerCtlRow = (lane, layer, displayRow) => {
     const st = layerStateOf(project, lane, layer);
     const audioCap = lane === 'audio' || lane === 'video' || lane === 'overlay';
-    const name = layerName(project, lane, layer);
+    const name = layerLabel(project, lane, layer);
     const dragHere = layerDrag && layerDrag.track === lane && layerDrag.overRow === displayRow;
     return (
       <div key={layer} className={`tl-layer-row ${st.locked ? 'locked' : ''} ${st.hidden ? 'is-hidden' : ''} ${dragHere ? 'drop-hint' : ''}`}
@@ -252,16 +253,21 @@ export default function Timeline({
   };
   // The inline rename field (a plain render helper, not a component, so the input keeps focus
   // across keystrokes). Enter/blur commits, Esc cancels; an empty name restores the default.
+  // A name left as it was stays the default one, which follows the interface language and the layer's number.
+  const commitLayerRename = (track, layer) => {
+    if (renaming.draft.trim() !== layerLabel(project, track, layer)) dispatch({ type: 'renameLayer', track, layer, name: renaming.draft });
+    setRenaming(null);
+  };
   const layerRenameInput = (track, layer) => (
     <input className="layer-rename" autoFocus value={renaming.draft} aria-label={t('timeline.layer_name')}
       onPointerDown={(e) => e.stopPropagation()}
       onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === 'Enter') { dispatch({ type: 'renameLayer', track, layer, name: renaming.draft }); setRenaming(null); }
+        if (e.key === 'Enter') commitLayerRename(track, layer)
         if (e.key === 'Escape') setRenaming(null);
       }}
-      onBlur={() => { dispatch({ type: 'renameLayer', track, layer, name: renaming.draft }); setRenaming(null); }} />
+      onBlur={() => commitLayerRename(track, layer)} />
   );
   const markers = project.markers || [];
   const magnet = project.magnet || {};
@@ -987,7 +993,7 @@ export default function Timeline({
           {renaming && renaming.track === lane && renaming.layer === layer
             ? layerRenameInput(lane, layer)
             : (count > 1 || (project.layerNames && project.layerNames[lane] && project.layerNames[lane][layer])) && (
-              <span className="layer-band-name">{layerName(project, lane, layer)}</span>
+              <span className="layer-band-name">{layerLabel(project, lane, layer)}</span>
             )}
         </div>
       );

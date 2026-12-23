@@ -23,7 +23,7 @@ import { captureAnnotationContext, createTimelineAttachment } from '../features/
 import { recentEntryFor } from './recents.js';
 import { UNNAMED, projectNameFromFile } from './projectName.js';
 import { entranceEnd } from '../features/text/style.js';
-import { LAYERED, LINK_FILE_SLACK, IMAGE_DEFAULT, openLayer, canRelinkMedia, canvasFor, clipLocked, clipLayer, emptyProject, exportDuration, findClipIn, findLinkPartner, linkPairBatch, freeLen, historyReducer, isLayerLocked, layerCount, layerFree, layerName, layerOf, levelCopyState, lockedMediaUse, reverseSourceUsed, stabilizeSourceUsed, markerNear, normalizeProject, parseEffectKey, pickAttributes, playheadTrimTarget, preparePlayheadTrim, prepareProjectAction, projectDuration, renderable, setPlaybackQuality, toFileUrl, uid, videoClipAt, videoLayout } from "../state/store.js";
+import { LAYERED, LINK_FILE_SLACK, IMAGE_DEFAULT, openLayer, canRelinkMedia, canvasFor, clipLocked, clipLayer, emptyProject, exportDuration, findClipIn, findLinkPartner, linkPairBatch, freeLen, historyReducer, isLayerLocked, layerCount, layerFree, layerOf, levelCopyState, lockedMediaUse, reverseSourceUsed, stabilizeSourceUsed, markerNear, normalizeProject, parseEffectKey, pickAttributes, playheadTrimTarget, preparePlayheadTrim, prepareProjectAction, projectDuration, renderable, setPlaybackQuality, toFileUrl, uid, videoClipAt, videoLayout } from "../state/store.js";
 import HomeScreen, { PRESETS } from './components/HomeScreen.jsx';
 import { ExternalAgentApproval, ExternalAgentBadge } from './components/ExternalAgent.jsx';
 import { useExternalAgent } from './useExternalAgent.js';
@@ -32,6 +32,7 @@ import SequenceDialog from "../features/timeline/components/SequenceDialog.jsx";
 import { mismatchFor, sequencePatchFor, shouldAskSequence } from "../features/timeline/sequence.js";
 import { clipMediaReferences } from '../../shared/clipMediaReferences.mjs';
 import { outerProcessing, reverseUpdates, unreverseUpdates } from "../features/timeline/reverse.js";
+import { layerLabel } from '../features/timeline/layerLabel.js';
 import { sizeFor } from "../features/effects/effects.js";
 import { filterFx, isFilterFx } from "../features/effects/filters.js";
 import ContextMenu from "../components/ui/ContextMenu.jsx";
@@ -959,7 +960,7 @@ export default function App() {
     if (reverseSourceUsed(p, id)) { showAlert(t('app.media_reverse_source', { name: m.name })); return; }
     if (stabilizeSourceUsed(p, id)) { showAlert(t('app.media_stabilize_source', { name: m.name })); return; }
     const lockedUse = lockedMediaUse(p, id);
-    if (lockedUse) { showAlert(t('app.media_on_locked_layer', { name: m.name, layer: layerName(p, lockedUse.track, lockedUse.layer) })); return; }
+    if (lockedUse) { showAlert(t('app.media_on_locked_layer', { name: m.name, layer: layerLabel(p, lockedUse.track, lockedUse.layer) })); return; }
     const prepared = prepareProjectAction(p, { type: 'removeMedia', id });
     if (prepared.project === p) { showAlert(t('app.media_removal_timing_refused')); return; }
     const used = [p.videoClips, p.overlayClips || [], p.audioClips, p.customClips || []].reduce((n, list) => n + list.filter((c) => c.mediaId === id).length, 0);
@@ -1770,7 +1771,7 @@ export default function App() {
         items.push({
           label: t('app.move_to_layer'), icon: Layers,
           submenu: Array.from({ length: count }, (_, layer) => layer).filter((layer) => layer !== cur).map((layer) => ({
-            label: layerName(project, sel.track, layer),
+            label: layerLabel(project, sel.track, layer),
             disabled: !layerFree(project, sel.track, layer, span.start, span.len, c.id) || isLayerLocked(project, sel.track, layer),
             hint: isLayerLocked(project, sel.track, layer) ? t('app.that_layer_is_locked') : t('app.the_clip_would_overlap_a_clip_there'),
             onClick: () => moveSelectionToLayer(sel, layer),

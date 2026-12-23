@@ -3538,6 +3538,7 @@
   "timeline.label_deactivated": "{label} (deactivated)",
   "timeline.lane_magnet_off": "{lane} magnet off",
   "timeline.lane_magnet_on": "{lane} magnet on",
+  "timeline.layer_label": "{lane} {number}",
   "timeline.layer_menu": "Layer menu",
   "timeline.layer_menu_for_name": "Layer menu for {name}",
   "timeline.layer_name": "Layer name",

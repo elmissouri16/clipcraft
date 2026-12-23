@@ -3539,6 +3539,7 @@
   "timeline.missing_media": "Archivo faltante",
   "timeline.lane_magnet_off": "Imán de {lane} desactivado",
   "timeline.lane_magnet_on": "Imán de {lane} activado",
+  "timeline.layer_label": "{lane} {number}",
   "timeline.layer_menu": "Menú de la capa",
   "timeline.layer_menu_for_name": "Menú de la capa {name}",
   "timeline.layer_name": "Nombre de la capa",

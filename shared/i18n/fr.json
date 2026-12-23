@@ -3539,6 +3539,7 @@
   "timeline.missing_media": "Média introuvable",
   "timeline.lane_magnet_off": "Aimant {lane} désactivé",
   "timeline.lane_magnet_on": "Aimant {lane} activé",
+  "timeline.layer_label": "{lane} {number}",
   "timeline.layer_menu": "Menu du calque",
   "timeline.layer_menu_for_name": "Menu du calque {name}",
   "timeline.layer_name": "Nom du calque",
