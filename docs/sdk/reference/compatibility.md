@@ -3,7 +3,7 @@
 This records current development behavior for trusted Node extensions and
 creative packs. ClipCraft is pre-alpha: breaking API changes are allowed and
 stable compatibility, migration guarantees and a v1 freeze are not required.
-App 2.0.0, SDK 0.8.0 and host API 1 are the current version numbers, not a promise
+App 2.0.1, SDK 0.8.0 and host API 1 are the current version numbers, not a promise
 that every development snapshot is interchangeable. Stored-data protections
 below describe the implementation; they do not impose a stable API policy.
 

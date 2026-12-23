@@ -3,7 +3,7 @@ const {readFolder,readArchive,readRegularFile,validateFiles,validateIntake,valid
 const {assertExtensionPaths,extensionDirectory,EXTENSION_LIMITS}=require('../../../shared/pluginExtensionFiles.cjs');
 const {templateFiles}=require('./templates.cjs');
 const schema=import('../../../shared/pluginManifest.mjs');
-const SDK_ROOT=path.resolve(__dirname,'..'),APP_VERSION='2.0.0';
+const SDK_ROOT=path.resolve(__dirname,'..'),APP_VERSION='2.0.1';
 const TEMPLATES=['extension','effect','transition','export-preset','content-pack','text-style-pack','color-pack','motion-pack'];
 class ToolError extends Error {constructor(code,message,details){super(message);this.code=code;if(details)this.details=details;}}
 const fail=(code,message,details)=>{throw new ToolError(code,message,details);};

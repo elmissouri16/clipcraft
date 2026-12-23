@@ -6,7 +6,7 @@ Add **Plugins → Mark opening** to the editor. The command places a named marke
 | --- | --- |
 | A ClipCraft checkout with its dependencies installed, the SDK dependencies installed, and an editable project in the desktop app. | A typed Node extension, a validated installable archive and a marker you can verify in the timeline. |
 
-This guide targets SDK **0.8.0** with ClipCraft **2.0.0**, host API **1**. The SDK is pre-alpha. Build it from the same checkout as the host. Root dependency installation requires Node 22.12 or later. The SDK itself supports Node 20.19 or later.
+This guide targets SDK **0.8.0** with ClipCraft **2.0.1**, host API **1**. The SDK is pre-alpha. Build it from the same checkout as the host. Root dependency installation requires Node 22.12 or later. The SDK itself supports Node 20.19 or later.
 
 ## Start an extension
 

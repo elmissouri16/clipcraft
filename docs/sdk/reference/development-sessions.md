@@ -72,6 +72,6 @@ source maps. Installed activations never enable it through these controls. See
 [debugger contracts](general-contracts.md#development-debugger).
 
 These are editor workbench controls, not new public extension kinds or a new SDK
-version. App 2.0.0, SDK 0.8.0 and host API 1 remain unchanged. Native verification
+version. App 2.0.1, SDK 0.8.0 and host API 1 remain unchanged. Native verification
 is macOS development verification; distribution and other platforms retain their
 separate release gates.

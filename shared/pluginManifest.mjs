@@ -17,7 +17,7 @@ const keys = (v, allowed, where) => {
 };
 const text = (v, where, max = 160) => { if (typeof v !== 'string' || !v.trim() || v.length > max || /[\u0000-\u001f]/.test(v)) fail(`${where} must be plain text (1–${max} characters)`); return v; };
 export const validVersion = v => typeof v === 'string' && /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/.test(v);
-export function validateManifest(input, appVersion='2.0.0', allowEmpty=false){
+export function validateManifest(input, appVersion='2.0.1', allowEmpty=false){
   if(input?.entry!==undefined||input?.permissions?.length||['aiProviders','panels','localTools','actions','exportDestinations'].some(kind=>Object.hasOwn(input?.contributes||{},kind)))fail('legacy executable declarations are retired; use main: dist/extension.cjs and the general extension API');
   if(input?.main!==undefined){
     const ext=extensionManifest(input);

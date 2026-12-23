@@ -70,7 +70,7 @@ The five service/tool examples are not installed automatically. All executable
 features use the same general commands, services, events and UI APIs. Historical
 command/panel recipes are retired. Existing historical packages can coexist with
 same-version Node replacements; each Node fingerprint requires fresh trust.
-Application 2.0.0, SDK 0.8.0 and host API 1 remain unchanged.
+Application 2.0.1, SDK 0.8.0 and host API 1 remain unchanged.
 
 The optional VoiceStudio connector source is documented separately in
 [general examples](../extensions/README.md); the showcase does not install it.

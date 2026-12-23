@@ -12,11 +12,13 @@ Read a consistent snapshot, choose the editing surface that fits the change and 
 ## Reading the project
 
 ```ts
+import type {InspectionPage} from '@clipcraft/plugin-sdk/extension';
+
 const doc = await context.workspace.read();   // name, size, fps, duration_sec, export_duration_sec
 let cursor: number | null = 0;
 let scope: {documentId?: string; projectRevision?: number} = {};
 while (cursor !== null) {
-  const page = await context.workspace.inspect({section: 'clips', lane: 'video', cursor, limit: 100, ...scope});
+  const page: InspectionPage<'clips'> = await context.workspace.inspect({section: 'clips', lane: 'video', cursor, limit: 100, ...scope});
   for (const clip of page.items) { /* id, trackId, start_sec, end_sec, mediaId, properties */ }
   scope = {documentId: page.documentId, projectRevision: page.projectRevision};
   cursor = page.next;

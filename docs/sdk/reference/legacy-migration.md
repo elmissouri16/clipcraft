@@ -1,7 +1,7 @@
 # Historical executable retirement
 
 The pre-v1 public execution model is the trusted general Node host described in
-[host status](extension-host.md). App 2.0.0, SDK 0.8.0 and host API 1 remain
+[host status](extension-host.md). App 2.0.1, SDK 0.8.0 and host API 1 remain
 unchanged. The old executable contracts are no longer a second supported runtime.
 
 ## Public surface

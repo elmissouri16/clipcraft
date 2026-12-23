@@ -2,7 +2,7 @@
 
 These are general trusted Node extension APIs. They add no speech, AI, upload or
 GIF extension kinds. Raw Node access remains available; the host can manage only
-operations issued through its API. App 2.0.0, SDK 0.8.0 and host API 1 are unchanged.
+operations issued through its API. App 2.0.1, SDK 0.8.0 and host API 1 are unchanged.
 
 ## Jobs
 
