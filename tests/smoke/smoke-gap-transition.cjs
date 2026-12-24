@@ -9,6 +9,7 @@ module.exports=async(win,app,dir)=>{
  const check=(name,value)=>{assert.ok(value,name);result.checks.push(name);};
  const save=()=>fs.writeFileSync(path.join(dir,'result.json'),JSON.stringify(result,null,2));
  try{
+  if(process.platform==='linux')win.show(); // a never-shown window keeps its old picture on Linux; this one stays see-through
   await until('!!window.__fve&&!!document.querySelector(".home-frame-card")');await q('document.querySelector(".home-frame-card").click()');await until('!!document.querySelector(".topbar")');
   const W=320,H=180,source=path.join(dir,'white.png');
   execFileSync(ff.ffmpegPath,['-v','error','-y','-f','lavfi','-i',`color=c=white:s=${W}x${H}`,'-frames:v','1',source]);

@@ -23,8 +23,11 @@ function focusPage(contents) {
     contents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
   } catch {}
 }
+// At exactly 0, Linux desktops redraw the window about once a second, so playback, scrolling and layout
+// checks fail. 0.001 is just as invisible and keeps the full frame rate.
+const HIDDEN = process.platform === 'linux' ? 0.001 : 0;
 function show() {
-  this.setOpacity(0);
+  this.setOpacity(HIDDEN);
   this.setIgnoreMouseEvents(true);
   original.showInactive.call(this);
 }

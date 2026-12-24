@@ -6,6 +6,7 @@ module.exports=async(win,app,dir)=>{
  const result={checks:[]},check=(name,value)=>{assert.ok(value,name);result.checks.push(name);};
  const ff=require('../../electron/media/ffmpeg.cjs');
  try{
+  if(process.platform==='linux')win.show(); // a never-shown window keeps its old picture on Linux; this one stays see-through
   await until('!!window.__fve&&!!document.querySelector(".home-frame-card")');await q('document.querySelector(".home-frame-card").click()');await until('!!document.querySelector(".topbar")');
   const make=(name,color)=>{const file=path.join(dir,name+'.mp4');execFileSync(ff.ffmpegPath,['-v','error','-y','-f','lavfi','-i',`color=c=${color}:s=160x90:r=30:d=1`,'-c:v','libx264','-pix_fmt','yuv420p',file]);return file;};
   const red=make('red','red'),green=make('green','0x00ff00'),matte=make('old-matte','black');
