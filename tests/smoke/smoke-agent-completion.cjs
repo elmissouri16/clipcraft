@@ -15,7 +15,8 @@ module.exports=async(win,app,dir)=>{
   const fixture=id=>({id,name:'Completion regression',ratio:'16:9',width:320,height:180,fps:12,media:[{id:'voice',path:wav,type:'audio',duration:4,hasAudio:true}],
     videoClips:[],audioClips:[{id:'a',mediaId:'voice',in:0,out:4,start:0,speed:1}],textClips:[],overlayClips:[],effectClips:[]});
   let mode='captions',shortClock=false;
-  global.setTimeout=(fn,ms,...args)=>original.timer(fn,shortClock&&ms===30*60*1000?800:ms,...args);
+  // Long enough for one tool step or review on a slow computer, shorter than the four 'active' steps together.
+  global.setTimeout=(fn,ms,...args)=>original.timer(fn,shortClock&&ms===30*60*1000?3000:ms,...args);
   local.status=async()=>({ok:true,authenticated:true,version:'completion-fixture'});
   whisper.install=async()=>{};
   whisper.transcribe=async()=>[
@@ -35,7 +36,7 @@ module.exports=async(win,app,dir)=>{
     // One call past the hard backstop (the documented budget plus headroom, electron/main.cjs).
     if(mode==='limit'){const backstop=require('../../electron/agents/contract.cjs').LIMITS.toolCallsPerRequest+100;for(let i=0;i<=backstop;i++)await call('get_project');}
     if(mode==='active'){
-      for(let i=0;i<4;i++){await wait(450);await call('set_project',{name:'Progress '+i});}
+      for(let i=0;i<4;i++){await wait(1000);await call('set_project',{name:'Progress '+i});}
     }else if(mode==='captions'){
       const captions=await call('add_captions',{words_per_caption:6});
       check('caption generation accepts collapsed cached word timestamps',captions.ok);
